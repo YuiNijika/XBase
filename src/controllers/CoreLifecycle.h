@@ -15,6 +15,7 @@
 #include <XBase/Camera.h>
 #include <XBase/Cheats.h>
 #include <XBase/VehicleEffects.h>
+#include <XBase/Bounce.h>
 #include <XBase/WebView.h>
 #include <XBase/Panel.h>
 
@@ -53,6 +54,7 @@ inline const DomainLifecycle kDomains[] = {
     {Domain::Camera,       Noop,               Initialized,                  Camera::NotifyGameInit,  Camera::Process,       Camera::Shutdown},
     {Domain::Cheats,       Cheats::Init,       Initialized,                  Cheats::NotifyGameInit,  Cheats::Process,       Cheats::Shutdown},
     {Domain::VehicleEffects, VehicleEffects::Init, Initialized,              VehicleEffects::NotifyGameInit, VehicleEffects::Process, VehicleEffects::Shutdown},
+    {Domain::Bounce,      Bounce::Init,      Initialized,                     Bounce::NotifyGameInit,   Bounce::Process,       Bounce::Shutdown},
     {Domain::WebView,      WebViewDomainInit, WebView::IsInitialized,       WebView::NotifyGameInit, WebView::Process,     WebView::Shutdown},
     // 面板只在打开时才建网页视图，域本身只负责标记就绪与轮询热键
     {Domain::Panel,        Panel::Init,       Panel::IsInitialized,         Panel::NotifyGameInit,   Panel::Process,        Panel::Shutdown},
@@ -77,6 +79,7 @@ inline Capability DomainCapability(Domain domain) {
     case Domain::Camera: return Capability::Camera;
     case Domain::Cheats: return Capability::Cheats;
     case Domain::VehicleEffects: return Capability::VehicleEffects;
+    case Domain::Bounce: return Capability::Bounce;
     case Domain::WebView: return Capability::WebView;
     case Domain::Panel: return Capability::Panel;
     }

@@ -15,12 +15,14 @@ void ResetPointerState();
 void UpdatePointerInput();
 void SetLabels(const Targeting::Labels& labels);
 bool Refresh(Targeting::Target& target);
+bool ReadAppearance(Targeting::AppearanceSnapshot& snapshot);
 // Draw records commands; only the game-thread Process consumes entity mutations.
 int ConsumeAction(Targeting::Target& target);
 bool SetHealth(Targeting::Kind kind, EntityId id, float health);
 bool Delete(Targeting::Kind kind, EntityId id);
 bool ExecuteAction(const Targeting::Target& target, int action);
-bool ExecuteBinding(const Targeting::Target& target, const Targeting::Binding& binding);
+bool ExecuteBinding(const Targeting::Target& target, const Targeting::Binding& binding,
+    bool allowMenuInput = false);
 void ProcessEffects();
 void ClearEffects();
 

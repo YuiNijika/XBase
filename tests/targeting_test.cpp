@@ -25,6 +25,9 @@ int clears = 0;
 bool menuVisible = false;
 bool modelReused = false;
 bool suppressed = false;
+bool appearanceValid = true;
+bool mutationSucceeds = true;
+std::array<int, 4> vehicleColors{3, 8, 0, 0};
 }
 
 namespace XBase {
@@ -55,11 +58,28 @@ bool Refresh(Target& value) {
     if (modelReused) ++value.modelId;
     return true;
 }
+bool ReadAppearance(AppearanceSnapshot& snapshot) {
+    Target current = snapshot.target;
+    if (!appearanceValid || !Refresh(current) || current.modelId != snapshot.target.modelId) return false;
+    snapshot.target = current;
+    snapshot.colors = vehicleColors;
+    snapshot.colorChannels = game == Runtime::GameTarget::SanAndreas ? 4 : 2;
+    snapshot.upgrades.fill(-1);
+    return true;
+}
 int ConsumeAction(Target& value) { value = command; const int result = pending; pending = 0; return result; }
 bool SetHealth(Kind, EntityId, float) { return true; }
 bool Delete(Kind, EntityId) { return true; }
 bool ExecuteAction(const Target&, int) { return true; }
-bool ExecuteBinding(const Target&, const Binding& binding) { ++executions; executed = binding; return true; }
+bool ExecuteBinding(const Target&, const Binding& binding, bool allowMenuInput) {
+    assert(!menuVisible || allowMenuInput);
+    ++executions;
+    executed = binding;
+    if (mutationSucceeds && binding.action == Action::Colors) {
+        vehicleColors = {static_cast<int>(binding.value), binding.secondary, binding.tertiary, binding.quaternary};
+    }
+    return mutationSucceeds;
+}
 void ProcessEffects() {}
 void ClearEffects() { ++clears; }
 }
@@ -137,6 +157,72 @@ int main() {
     Shutdown();
     assert(!GetConfig().enabled && clears == 2);
 
+    config.vehicleMenu[0] = {Action::Appearance};
+    const auto openAppearance = [&] {
+        menuVisible = false;
+        SetConfig(config);
+        Process();
+        assert(Select(target.kind, target.id));
+        command = target;
+        pending = 1;
+        Process();
+        const auto snapshot = GetAppearance();
+        assert(snapshot.requestId != 0 && !GetSelected(command));
+        return snapshot.requestId;
+    };
+    const auto firstSession = openAppearance();
+    assert(GetAppearance().colors == vehicleColors);
+    menuVisible = true;
+    Process();
+    assert(GetAppearance().requestId == firstSession);
+    assert(!ApplyAppearance(firstSession, {Action::Delete}));
+    assert(!ApplyAppearance(firstSession, {Action::Paintjob, 1}));
+    assert(!ApplyAppearance(firstSession, {Action::Colors, 256}));
+    assert(!ApplyAppearance(firstSession, {Action::Colors, 1.5f}));
+    assert(!ApplyAppearance(firstSession, {Action::Colors, 1, -1}));
+    assert(!ApplyAppearance(firstSession, {Action::Colors, std::numeric_limits<float>::quiet_NaN()}));
+    const int beforeAppearance = executions;
+    assert(ApplyAppearance(firstSession, {Action::Colors, 12, 34}));
+    assert(GetAppearance().result == AppearanceResult::Pending && executions == beforeAppearance);
+    assert(!ApplyAppearance(firstSession, {Action::Colors, 50, 60}));
+    Process();
+    assert(GetAppearance().result == AppearanceResult::Applied && GetAppearance().revision == 1);
+    assert(vehicleColors[0] == 12 && vehicleColors[1] == 34);
+    mutationSucceeds = false;
+    assert(ApplyAppearance(firstSession, {Action::Colors, 50, 60}));
+    Process();
+    assert(GetAppearance().result == AppearanceResult::Failed && GetAppearance().revision == 2);
+    mutationSucceeds = true;
+    CloseAppearance(firstSession);
+    assert(GetAppearance().requestId == 0);
+    const auto secondSession = openAppearance();
+    assert(secondSession != firstSession);
+    CloseAppearance(firstSession);
+    assert(GetAppearance().requestId == secondSession);
+    assert(!ApplyAppearance(firstSession, {Action::Colors, 1, 2}));
+    assert(ApplyAppearance(secondSession, {Action::Colors, 70, 80}));
+    const int beforeInvalidation = executions;
+    modelReused = true;
+    Process();
+    modelReused = false;
+    assert(GetAppearance().requestId == 0 && executions == beforeInvalidation);
+    openAppearance();
+    appearanceValid = false;
+    Process();
+    appearanceValid = true;
+    assert(GetAppearance().requestId == 0);
+    openAppearance();
+    config.enabled = false;
+    SetConfig(config);
+    assert(GetAppearance().requestId == 0);
+    config.enabled = true;
+    openAppearance();
+    NotifyGameInit();
+    assert(GetAppearance().requestId == 0);
+    openAppearance();
+    Shutdown();
+    assert(GetAppearance().requestId == 0);
+
     using XBase::Detail::TargetingBackend::Interaction;
     constexpr float pi = 3.14159265359f;
     constexpr int slots[] = {1, 4, 5, 2, 6, 7};
@@ -156,5 +242,5 @@ int main() {
     interaction.Update(&target, true, false, 0, 0, 2);
     assert(interaction.Update(&target, true, true, 0, 0, 2.2).action == 3);
     assert(!interaction.Update(&target, true, false, 0, 0, 2.3).selected);
-    std::cout << "Targeting config, capabilities, command guards, lifecycle and six radial sectors passed\n";
+    std::cout << "Targeting config, capabilities, command guards, appearance sessions, lifecycle and six radial sectors passed\n";
 }

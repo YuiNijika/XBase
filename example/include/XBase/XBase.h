@@ -9,6 +9,7 @@
 #include "Ped.h"
 #include "Vehicle.h"
 #include "VehicleEffects.h"
+#include "Bounce.h"
 #include "World.h"
 #include "Weapon.h"
 #include "Teleport.h"

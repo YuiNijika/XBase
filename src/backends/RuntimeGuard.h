@@ -12,6 +12,6 @@ void Shutdown();
 // True only while the game is in a state where object access during bullet
 // assist work is safe. Unsafe states include cutscenes, script camera or
 // world transitions, disabled player control and a dead or unavailable player.
-bool IsRuntimeSafe();
+bool IsRuntimeSafe(bool allowMenuInput = false);
 
 } // namespace XBase::Detail::RuntimeGuard

@@ -1,6 +1,7 @@
 #include "RuntimeGuard.h"
 
 #include <XBase/Core.h>
+#include <XBase/Hooks.h>
 
 #include "common.h"
 #include "CCamera.h"
@@ -38,6 +39,7 @@ bool s_ownsReadDirFile = false;
 bool s_ownsFileRead = false;
 bool s_ownsFileClose = false;
 unsigned int s_lastUnsafeTick = 0;
+unsigned int s_lastMenuUnsafeTick = 0;
 
 bool PathExists(const std::string& path) {
     return GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES;
@@ -101,14 +103,17 @@ void RemoveHook(std::uintptr_t address, bool& owned) {
     owned = false;
 }
 
-bool IsUnsafeWorldState() {
+bool IsUnsafeWorldState(bool allowMenuInput) {
     if (!Core::IsWorldReady()) return true;
     if (CCutsceneMgr::ms_running || CCutsceneMgr::ms_numCutsceneObjs > 0) return true;
     if (TheCamera.m_bWideScreenOn || TheCamera.m_bStartingSpline) return true;
     if (!TheCamera.m_pRwCamera) return true;
 
     CPad* pad = CPad::GetPad(0);
-    if (!pad || pad->DisablePlayerControls != 0) return true;
+    if (!pad) return true;
+    const bool menuBlocked = allowMenuInput && Hooks::IsMenuVisible()
+        && pad->DisablePlayerControls == 1;
+    if (pad->DisablePlayerControls != 0 && !menuBlocked) return true;
 
     if (!CPools::ms_pPedPool) return true;
     CPlayerPed* player = FindPlayerPed();
@@ -134,6 +139,7 @@ bool Init() {
         reinterpret_cast<void**>(&s_originalFileClose), s_ownsFileClose);
 
     s_lastUnsafeTick = 0;
+    s_lastMenuUnsafeTick = 0;
     return s_ownsReadDirFile && s_ownsFileRead && s_ownsFileClose;
 }
 
@@ -145,15 +151,17 @@ void Shutdown() {
     s_originalFileRead = nullptr;
     s_originalFileClose = nullptr;
     s_lastUnsafeTick = 0;
+    s_lastMenuUnsafeTick = 0;
 }
 
-bool IsRuntimeSafe() {
+bool IsRuntimeSafe(bool allowMenuInput) {
     const unsigned int now = static_cast<unsigned int>(CTimer::m_snTimeInMilliseconds);
-    if (IsUnsafeWorldState()) {
-        s_lastUnsafeTick = now;
+    unsigned int& lastUnsafeTick = allowMenuInput ? s_lastMenuUnsafeTick : s_lastUnsafeTick;
+    if (IsUnsafeWorldState(allowMenuInput)) {
+        lastUnsafeTick = now;
         return false;
     }
-    if (s_lastUnsafeTick != 0 && now - s_lastUnsafeTick < kResumeDelayMs) return false;
+    if (lastUnsafeTick != 0 && now - lastUnsafeTick < kResumeDelayMs) return false;
     return true;
 }
 

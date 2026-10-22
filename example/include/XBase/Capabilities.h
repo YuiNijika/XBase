@@ -22,10 +22,11 @@ enum class Capability {
     Camera,
     Cheats,
     VehicleEffects,
-    Hooks,
-    Ui,
-    WebView,
-    Panel,
+ Hooks,
+ Ui,
+ WebView,
+ Panel,
+ Bounce,
 };
 
 enum class FeatureCapability {
@@ -121,6 +122,8 @@ enum class FeatureCapability {
     VisualHudRadar,
     VisualFilter,
     VisualRadarOptions,
+ BounceVehicles,
+ BouncePeople,
 };
 
 // Domain queries are retained for compatibility. New integrations should use

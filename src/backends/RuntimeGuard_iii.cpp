@@ -9,7 +9,7 @@ bool Init() {
 void Shutdown() {
 }
 
-bool IsRuntimeSafe() {
+bool IsRuntimeSafe(bool) {
     return true;
 }
 

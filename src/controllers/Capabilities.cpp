@@ -13,6 +13,7 @@ CapabilitySupport GetCapabilitySupport(Capability capability) {
     case Capability::Camera:
     case Capability::Cheats:
     case Capability::VehicleEffects:
+    case Capability::Bounce:
     case Capability::Hooks:
     case Capability::Ui:
     case Capability::WebView:
@@ -42,6 +43,7 @@ CapabilitySupport GetCapabilitySupport(Capability capability) {
     case Capability::Overlay:
         return CapabilitySupport::Partial;
     case Capability::Hooks:
+    case Capability::Bounce:
     case Capability::Ui:
     case Capability::WebView:
     case Capability::Panel:
@@ -67,6 +69,7 @@ CapabilitySupport GetCapabilitySupport(Capability capability) {
     case Capability::BulletAssist:
         return CapabilitySupport::Partial;
     case Capability::Hooks:
+    case Capability::Bounce:
     case Capability::Ui:
     case Capability::WebView:
     case Capability::Panel:
@@ -130,6 +133,8 @@ CapabilitySupport GetCapabilitySupport(FeatureCapability capability) {
     case FeatureCapability::VehiclePaintjob:
     case FeatureCapability::VehicleUpgrades:
     case FeatureCapability::VehicleCheats:
+    case FeatureCapability::BounceVehicles:
+    case FeatureCapability::BouncePeople:
     case FeatureCapability::WorldTime:
     case FeatureCapability::WorldWeather:
     case FeatureCapability::WorldWeatherEffects:
@@ -217,6 +222,8 @@ CapabilitySupport GetCapabilitySupport(FeatureCapability capability) {
     case FeatureCapability::TeleportBasic:
     case FeatureCapability::VisualHudRadar:
     case FeatureCapability::VisualFilter:
+    case FeatureCapability::BounceVehicles:
+    case FeatureCapability::BouncePeople:
         return CapabilitySupport::Supported;
     case FeatureCapability::PlayerRuntimeEffects:
     case FeatureCapability::VehicleBasic:
@@ -266,6 +273,8 @@ CapabilitySupport GetCapabilitySupport(FeatureCapability capability) {
     case FeatureCapability::TeleportBasic:
     case FeatureCapability::VisualHudRadar:
     case FeatureCapability::VisualFilter:
+    case FeatureCapability::BounceVehicles:
+    case FeatureCapability::BouncePeople:
     // 透视边界框只依赖对象池与世界转屏幕，不需要挂钩
     case FeatureCapability::BulletAssistPedBounds:
     case FeatureCapability::BulletAssistVehicleBounds:

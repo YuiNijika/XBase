@@ -173,6 +173,31 @@ bool Refresh(Targeting::Target& target) {
     return player && RefreshTarget(target, player, player->GetPosition());
 }
 
+bool ReadAppearance(Targeting::AppearanceSnapshot& snapshot) {
+    if (!RuntimeGuard::IsRuntimeSafe(true)) return false;
+    Targeting::Target target = snapshot.target;
+    CPlayerPed* player = FindPlayerPed();
+    if (!player || target.kind != Targeting::Kind::Vehicle
+        || !RefreshTarget(target, player, player->GetPosition())
+        || target.modelId != snapshot.target.modelId) return false;
+    CVehicle* vehicle = CPools::GetVehicle(static_cast<int>(target.id.value - 1u));
+    snapshot.target = target;
+    snapshot.colors = {vehicle->m_nPrimaryColor, vehicle->m_nSecondaryColor, 0, 0};
+    snapshot.colorChannels = 2;
+    snapshot.paintjob = -1;
+    snapshot.upgrades.fill(-1);
+#if defined(GTASA)
+    snapshot.colors[2] = vehicle->m_nTertiaryColor;
+    snapshot.colors[3] = vehicle->m_nQuaternaryColor;
+    snapshot.colorChannels = 4;
+    snapshot.paintjob = vehicle->GetRemapIndex();
+    for (std::size_t i = 0; i < snapshot.upgrades.size(); ++i) {
+        snapshot.upgrades[i] = vehicle->m_anUpgrades[i];
+    }
+#endif
+    return true;
+}
+
 int ConsumeAction(Targeting::Target& target) {
     std::lock_guard<std::mutex> lock(s_commandMutex);
     const int action = s_command;
@@ -531,9 +556,9 @@ void ProcessEffects() {
     }), s_healthLimits.end());
 }
 
-bool ExecuteBinding(const Targeting::Target& target, const Targeting::Binding& binding) {
+bool ExecuteBinding(const Targeting::Target& target, const Targeting::Binding& binding, bool allowMenuInput) {
     using Targeting::Action;
-    if (!RuntimeGuard::IsRuntimeSafe() || !target.id || !std::isfinite(binding.value)) return false;
+    if (!RuntimeGuard::IsRuntimeSafe(allowMenuInput) || !target.id || !std::isfinite(binding.value)) return false;
     const auto actions = Targeting::GetActions(target.kind);
     const auto info = std::find_if(actions.begin(), actions.end(), [&](const Targeting::ActionInfo& item) {
         return item.action == binding.action && item.supported;

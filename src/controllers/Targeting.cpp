@@ -20,6 +20,55 @@ EntityId s_selectedId{};
 Target s_selectedTarget{};
 bool s_hasSelectedTarget = false;
 Labels s_labels;
+AppearanceSnapshot s_appearance;
+Binding s_appearanceBinding;
+std::uint32_t s_nextAppearanceId = 0;
+
+void ClearAppearanceUnlocked() {
+    s_appearance = {};
+    s_appearanceBinding = {};
+}
+
+void ProcessAppearanceUnlocked() {
+    if (s_appearance.requestId == 0) return;
+    if (!Detail::TargetingBackend::ReadAppearance(s_appearance)) {
+        ClearAppearanceUnlocked();
+        return;
+    }
+    if (s_appearance.result != AppearanceResult::Pending) return;
+    const Binding binding = s_appearanceBinding;
+    bool applied = Detail::TargetingBackend::ExecuteBinding(s_appearance.target, binding, true);
+    s_appearanceBinding = {};
+    if (!Detail::TargetingBackend::ReadAppearance(s_appearance)) {
+        ClearAppearanceUnlocked();
+        return;
+    }
+    const int value = static_cast<int>(binding.value);
+    switch (binding.action) {
+    case Action::Colors:
+        applied &= s_appearance.colors[0] == value && s_appearance.colors[1] == binding.secondary;
+        if (s_appearance.colorChannels == 4) {
+            applied &= s_appearance.colors[2] == binding.tertiary
+                && s_appearance.colors[3] == binding.quaternary;
+        }
+        break;
+    case Action::Paintjob: applied &= s_appearance.paintjob == value; break;
+    case Action::AddUpgrade:
+    case Action::RemoveUpgrade: {
+        const bool installed = std::find(s_appearance.upgrades.begin(), s_appearance.upgrades.end(), value)
+            != s_appearance.upgrades.end();
+        applied &= installed == (binding.action == Action::AddUpgrade);
+        break;
+    }
+    case Action::RemoveAllUpgrades:
+        applied &= std::all_of(s_appearance.upgrades.begin(), s_appearance.upgrades.end(),
+            [](int model) { return model < 0; });
+        break;
+    default: applied = false; break;
+    }
+    s_appearance.result = applied ? AppearanceResult::Applied : AppearanceResult::Failed;
+    ++s_appearance.revision;
+}
 
 void ClearSelectionUnlocked() {
     s_selectedId = {};
@@ -68,6 +117,8 @@ std::vector<ActionInfo> GetActions(Kind kind) {
     add(Action::Unlock, "targeting.unlock");
     add(Action::Lock, "targeting.action.lock");
     add(Action::Colors, "targeting.action.colors", Parameter::Colors, 0, 255, 0,
+        HasCapability(FeatureCapability::VehicleColors));
+    add(Action::Appearance, "targeting.action.appearance", Parameter::None, 0, 0, 0,
         HasCapability(FeatureCapability::VehicleColors));
     add(Action::Explode, "targeting.action.explode");
     add(Action::Engine, "targeting.action.engine", Parameter::Toggle);
@@ -127,6 +178,7 @@ void SetConfig(const Config& config) {
     Detail::TargetingBackend::ResetPointerState();
     ClearSelectionUnlocked();
     if (!s_config.enabled) {
+        ClearAppearanceUnlocked();
         Hooks::SetMiddleInputSuppressed(false);
         s_targets.clear();
         Detail::TargetingBackend::ResetPointerState();
@@ -137,6 +189,42 @@ void SetConfig(const Config& config) {
 Config GetConfig() {
     std::lock_guard<std::mutex> lock(s_targetsMutex);
     return s_config;
+}
+
+AppearanceSnapshot GetAppearance() {
+    std::lock_guard<std::mutex> lock(s_targetsMutex);
+    return s_appearance;
+}
+
+bool ApplyAppearance(std::uint32_t requestId, const Binding& binding) {
+    std::lock_guard<std::mutex> lock(s_targetsMutex);
+    if (requestId == 0 || requestId != s_appearance.requestId
+        || s_appearance.result == AppearanceResult::Pending || !std::isfinite(binding.value)) return false;
+    switch (binding.action) {
+    case Action::Colors:
+    case Action::Paintjob:
+    case Action::AddUpgrade:
+    case Action::RemoveUpgrade:
+    case Action::RemoveAllUpgrades: break;
+    default: return false;
+    }
+    const auto actions = GetActions(Kind::Vehicle);
+    const auto found = std::find_if(actions.begin(), actions.end(), [&](const ActionInfo& info) {
+        return info.action == binding.action && info.supported;
+    });
+    if (found == actions.end() || binding.value < found->minimum || binding.value > found->maximum
+        || std::floor(binding.value) != binding.value) return false;
+    if (binding.action == Action::Colors
+        && (binding.secondary < 0 || binding.secondary > 255 || binding.tertiary < 0
+            || binding.tertiary > 255 || binding.quaternary < 0 || binding.quaternary > 255)) return false;
+    s_appearanceBinding = binding;
+    s_appearance.result = AppearanceResult::Pending;
+    return true;
+}
+
+void CloseAppearance(std::uint32_t requestId) {
+    std::lock_guard<std::mutex> lock(s_targetsMutex);
+    if (requestId != 0 && requestId == s_appearance.requestId) ClearAppearanceUnlocked();
 }
 
 void SetLabels(const Labels& labels) {
@@ -153,6 +241,7 @@ void Process() {
         Hooks::SetMiddleInputSuppressed(false);
         return;
     }
+    ProcessAppearanceUnlocked();
     Hooks::SetMiddleInputSuppressed(
         s_config.mouseSelect && !Hooks::IsMenuVisible() && !Hooks::IsKeyboardCaptureActive());
     if (s_hasSelectedTarget) {
@@ -200,7 +289,20 @@ void Process() {
         const auto slot = std::find(std::begin(slots), std::end(slots), action);
         if (slot != std::end(slots)) {
             const Menu& menu = commandTarget.kind == Kind::Vehicle ? s_config.vehicleMenu : s_config.pedMenu;
-            Detail::TargetingBackend::ExecuteBinding(commandTarget, menu[slot - std::begin(slots)]);
+            const Binding& binding = menu[slot - std::begin(slots)];
+            if (binding.action == Action::Appearance && commandTarget.kind == Kind::Vehicle
+                && HasCapability(FeatureCapability::VehicleColors)) {
+                ClearAppearanceUnlocked();
+                s_appearance.target = commandTarget;
+                if (Detail::TargetingBackend::ReadAppearance(s_appearance)) {
+                    if (++s_nextAppearanceId == 0) ++s_nextAppearanceId;
+                    s_appearance.requestId = s_nextAppearanceId;
+                } else {
+                    ClearAppearanceUnlocked();
+                }
+            } else {
+                Detail::TargetingBackend::ExecuteBinding(commandTarget, binding);
+            }
         }
         ClearSelectionUnlocked();
     }
@@ -236,6 +338,7 @@ void Draw() {
 void Shutdown() {
     std::lock_guard<std::mutex> lock(s_targetsMutex);
     s_config = {};
+    ClearAppearanceUnlocked();
     Hooks::SetMiddleInputSuppressed(false);
     s_targets.clear();
     Detail::TargetingBackend::ResetPointerState();
@@ -246,6 +349,7 @@ void Shutdown() {
 void NotifyGameInit() {
     std::lock_guard<std::mutex> lock(s_targetsMutex);
     s_targets.clear();
+    ClearAppearanceUnlocked();
     Detail::TargetingBackend::ResetPointerState();
     Detail::TargetingBackend::ClearEffects();
     ClearSelectionUnlocked();

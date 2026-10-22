@@ -1,6 +1,7 @@
 #include "RuntimeGuard.h"
 
 #include <XBase/Core.h>
+#include <XBase/Hooks.h>
 
 #include "common.h"
 #include "CCamera.h"
@@ -18,8 +19,9 @@ namespace {
 constexpr unsigned int kResumeDelayMs = 750;
 
 unsigned int s_lastUnsafeTick = 0;
+unsigned int s_lastMenuUnsafeTick = 0;
 
-bool IsUnsafeWorldState() {
+bool IsUnsafeWorldState(bool allowMenuInput) {
     if (!Core::IsWorldReady()) return true;
     if (CCutsceneMgr::ms_running || CCutsceneMgr::ms_cutsceneProcessing) return true;
     if (CCutsceneMgr::ms_numCutsceneObjs > 0) return true;
@@ -27,7 +29,10 @@ bool IsUnsafeWorldState() {
     if (!TheCamera.m_pRwCamera) return true;
 
     CPad* pad = CPad::GetPad(0);
-    if (!pad || pad->DisablePlayerControls != 0) return true;
+    if (!pad) return true;
+    const bool menuBlocked = allowMenuInput && Hooks::IsMenuVisible()
+        && pad->DisablePlayerControls == 1;
+    if (pad->DisablePlayerControls != 0 && !menuBlocked) return true;
 
     if (!CPools::ms_pPedPool) return true;
     CPlayerPed* player = FindPlayerPed();
@@ -43,20 +48,23 @@ bool IsUnsafeWorldState() {
 
 bool Init() {
     s_lastUnsafeTick = 0;
+    s_lastMenuUnsafeTick = 0;
     return true;
 }
 
 void Shutdown() {
     s_lastUnsafeTick = 0;
+    s_lastMenuUnsafeTick = 0;
 }
 
-bool IsRuntimeSafe() {
+bool IsRuntimeSafe(bool allowMenuInput) {
     const unsigned int now = CTimer::m_snTimeInMilliseconds;
-    if (IsUnsafeWorldState()) {
-        s_lastUnsafeTick = now;
+    unsigned int& lastUnsafeTick = allowMenuInput ? s_lastMenuUnsafeTick : s_lastUnsafeTick;
+    if (IsUnsafeWorldState(allowMenuInput)) {
+        lastUnsafeTick = now;
         return false;
     }
-    if (s_lastUnsafeTick != 0 && now - s_lastUnsafeTick < kResumeDelayMs) return false;
+    if (lastUnsafeTick != 0 && now - lastUnsafeTick < kResumeDelayMs) return false;
     return true;
 }
 
