@@ -2,7 +2,9 @@ import { KSM, type KSMJsonValue } from "kasumi-bridge"
 
 import {
   DEFAULT_LAUNCH_CONFIG,
+  normalizeFrameGen,
   normalizeLaunchConfig,
+  normalizeSeriesS,
 } from "@/lib/launch-config"
 import { parentDirectory } from "@/lib/path-utils"
 import { initializeKasumiBridge } from "@/lib/runtime"
@@ -94,8 +96,8 @@ function normalizeGta6Runtime(
     victoryPath: text(value.victoryPath, DEFAULT_GTA6_RUNTIME.victoryPath),
     profile: selectedProfile,
     dlssMode: normalizeDlssMode(value.dlssMode, selectedProfile),
-    frameGen: 2,
-    seriesS: true,
+    frameGen: normalizeFrameGen(value.frameGen, selectedProfile),
+    seriesS: normalizeSeriesS(value.seriesS),
   }
 }
 

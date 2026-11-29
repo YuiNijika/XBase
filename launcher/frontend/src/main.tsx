@@ -4,12 +4,14 @@ import { KSM } from 'kasumi-bridge'
 import './index.css'
 import App from './App.tsx'
 import { DEFAULT_LAUNCH_CONFIG } from './lib/launch-config.ts'
+import { initializeAppearance } from './lib/palette.ts'
 import {
   closeWindow,
   initializeKasumiBridge,
   inspectGta6,
 } from './lib/runtime.ts'
 
+initializeAppearance()
 const bridgeReady = initializeKasumiBridge()
 
 function smokeLog(message: string): void {

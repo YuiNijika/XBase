@@ -59,6 +59,34 @@ function normalizeDlssMode(
   return mode
 }
 
+export function normalizeFrameGen(
+  value: unknown,
+  selectedProfile: LaunchProfile,
+): number {
+  if (selectedProfile === "fsr") {
+    return 2
+  }
+  const numeric =
+    typeof value === "number"
+      ? value
+      : typeof value === "string"
+        ? Number(value)
+        : Number.NaN
+  if (!Number.isFinite(numeric)) {
+    return DEFAULT_LAUNCH_CONFIG.frameGen
+  }
+  const multiplier = Math.trunc(numeric)
+  return multiplier >= 2 && multiplier <= 6
+    ? multiplier
+    : DEFAULT_LAUNCH_CONFIG.frameGen
+}
+
+export function normalizeSeriesS(value: unknown): boolean {
+  return typeof value === "boolean"
+    ? value
+    : DEFAULT_LAUNCH_CONFIG.seriesS
+}
+
 export function normalizeLaunchConfig(value: unknown): Gta6LaunchConfig {
   const source =
     value && typeof value === "object"
@@ -82,8 +110,8 @@ export function normalizeLaunchConfig(value: unknown): Gta6LaunchConfig {
     gamePath,
     profile: selectedProfile,
     dlssMode: normalizeDlssMode(source.dlssMode, selectedProfile),
-    frameGen: 2,
-    seriesS: true,
+    frameGen: normalizeFrameGen(source.frameGen, selectedProfile),
+    seriesS: normalizeSeriesS(source.seriesS),
   }
 }
 

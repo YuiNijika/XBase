@@ -162,18 +162,18 @@ function normalizePayload(value: unknown): ModCatalogPage {
   }
 }
 
-function parseResponseBody(
-  body:
-    | { kind: "empty" }
-    | { kind: "text"; text: string }
-    | { kind: "json"; value: unknown }
-    | { kind: "file"; file: string; bytes: number },
-): unknown {
-  if (body.kind === "json") {
-    return body.value
+function parseResponseBody(body: unknown): unknown {
+  if (typeof body === "string") {
+    return body.trim() ? (JSON.parse(body) as unknown) : null
   }
-  if (body.kind === "text") {
-    return JSON.parse(body.text) as unknown
+  if (body && typeof body === "object") {
+    const payload = body as Record<string, unknown>
+    if (payload.kind === "json") {
+      return payload.value
+    }
+    if (payload.kind === "text" && typeof payload.text === "string") {
+      return payload.text.trim() ? (JSON.parse(payload.text) as unknown) : null
+    }
   }
   throw new Error("MOD 接口返回了无法解析的响应。")
 }
@@ -209,7 +209,6 @@ export async function fetchModCatalog(
   const response = await KSM.http.request({
     url: `${MOD_API_URL}?${suffix}`,
     method: "GET",
-    response: "json",
     timeoutMs: 20000,
   })
   if (response.status < 200 || response.status >= 300) {

@@ -336,10 +336,19 @@ export default function App() {
       const result = await launchGameProfile(current)
       setLastLaunchPid(result.pid)
       setMenuLoadedPid(null)
+      const runtimeConfig = current.gta6
+      const frameLabel =
+        runtimeConfig?.profile === "fsr"
+          ? "FSR3 · 2×"
+          : `DLSS · ${runtimeConfig?.frameGen ?? 2}×`
+      const upscaleLabel =
+        runtimeConfig?.dlssMode === "off"
+          ? "关闭升频"
+          : `${(runtimeConfig?.dlssMode ?? "balanced").toUpperCase()} 升频`
       pushNotice(
         "success",
         "GTA6 已交给 VIctory",
-        `进程 PID ${result.pid}，首次加载可能需要一些时间。`,
+        `进程 PID ${result.pid} · ${frameLabel} · ${upscaleLabel}`,
       )
     } catch (error) {
       pushNotice("error", "启动 GTA6 失败", formatError(error))
