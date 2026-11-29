@@ -14,4 +14,7 @@ IDirect3DDevice9* GetD3D9Device();
 // 当前 ImGui 显示尺寸，通常等于游戏后缓冲像素，未就绪时返回零
 void GetDisplaySize(float& width, float& height);
 
+// 游戏自身记录的全屏状态，用于识别转换层伪装成窗口模式的独占全屏
+bool IsGameFullscreen();
+
 } // namespace XBase::Detail::Hooks

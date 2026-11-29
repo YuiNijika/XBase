@@ -11,6 +11,8 @@
 #include <XBase/Version.h>
 
 #include "PanelAbi.h"
+#include "../plugins/PluginEngine.h"
+#include "../plugins/PluginHost.h"
 
 #include <cstring>
 #include <mutex>
@@ -63,6 +65,7 @@ void DispatchGameInit() {
 void DispatchProcess() {
     // 领域分发只在共享库里跑一次，mod 不要再各调一遍
     XBase::Core::Process();
+    XBase::Plugins::Process(XBase::Hooks::GetFrameDeltaSeconds());
     for (const HostSink& sink : SnapshotSinks()) {
         if (sink.onProcess) sink.onProcess(sink.userData);
     }
@@ -73,6 +76,7 @@ int Acquire(const char*) {
     ++g_refCount;
     if (g_started) return 1;
     g_started = true;
+    XBase::Plugins::SetHost(XBase::Plugins::CreateRuntimeHost());
     XBase::Core::Init(XBase::Core::AllDomains);
     XBase::Host::Install({DispatchGameInit, DispatchProcess});
     return 1;
@@ -331,6 +335,66 @@ void PanelSetHotkey(int key, unsigned int modifiers) {
     XBase::Panel::Abi::SetHotkeyRaw(key, modifiers);
 }
 
+int PluginsDirectory(char* buffer, std::uint32_t capacity) {
+    return CopyText(XBase::Platform::PluginsDirectory(), buffer, capacity);
+}
+
+int SetHostServices(const XBaseHostServices* services) {
+    if (!services) {
+        XBase::Plugins::SetHost(XBase::Plugins::CreateRuntimeHost());
+        XBase::Core::SetEnabledDomains(XBase::Core::AllDomains);
+        return 1;
+    }
+    if (services->abiVersion > XBASE_ABI_VERSION) return 0;
+    if (services->size < sizeof(XBaseHostServices)) return 0;
+    std::unique_ptr<XBase::Plugins::Host> host = XBase::Plugins::CreateAbiHost(*services);
+    if (!host) return 0;
+    XBase::Plugins::SetHost(std::move(host));
+    // 宿主接管游戏逻辑与渲染后，运行时只保留唯一的 Panel/WebView 域，
+    // 避免 gameplay 与 Overlay 在宿主和运行时各跑一遍。
+    XBase::Core::SetEnabledDomains(
+        XBase::Core::DomainBit(XBase::Core::Domain::Panel)
+        | XBase::Core::DomainBit(XBase::Core::Domain::WebView));
+    return 1;
+}
+
+void ClearHostServices() {
+    XBase::Plugins::SetHost(XBase::Plugins::CreateRuntimeHost());
+    // 宿主卸载后，共享运行时重新拥有 Panel/WebView/Overlay 等全部领域。
+    XBase::Core::SetEnabledDomains(XBase::Core::AllDomains);
+}
+
+void PluginsRender() {
+    XBase::Plugins::Render();
+}
+
+int PluginsListJson(char* buffer, std::uint32_t capacity) {
+    return CopyText(XBase::Plugins::ListJson(), buffer, capacity);
+}
+
+int PluginsStatusJson(const char* pluginId, char* buffer, std::uint32_t capacity) {
+    return CopyText(
+        XBase::Plugins::StatusJson(pluginId ? pluginId : ""),
+        buffer,
+        capacity);
+}
+
+int PluginsReload(const char* pluginId) {
+    if (!pluginId || !*pluginId) return 0;
+    XBase::Plugins::QueueReload(pluginId);
+    return 1;
+}
+
+int PluginsSetEnabled(const char* pluginId, int enabled) {
+    if (!pluginId || !*pluginId) return 0;
+    XBase::Plugins::QueueSetEnabled(pluginId, enabled != 0);
+    return 1;
+}
+
+int PluginsOpenLog(const char* pluginId) {
+    return pluginId && XBase::Plugins::OpenLog(pluginId) ? 1 : 0;
+}
+
 XBaseRuntime BuildTable() {
     XBaseRuntime table{};
     table.size = sizeof(XBaseRuntime);
@@ -393,6 +457,15 @@ XBaseRuntime BuildTable() {
     table.panelHide = &PanelHide;
     table.panelIsVisible = &PanelIsVisible;
     table.panelSetHotkey = &PanelSetHotkey;
+    table.pluginsDirectory = &PluginsDirectory;
+    table.setHostServices = &SetHostServices;
+    table.clearHostServices = &ClearHostServices;
+    table.pluginsRender = &PluginsRender;
+    table.pluginsListJson = &PluginsListJson;
+    table.pluginsStatusJson = &PluginsStatusJson;
+    table.pluginsReload = &PluginsReload;
+    table.pluginsSetEnabled = &PluginsSetEnabled;
+    table.pluginsOpenLog = &PluginsOpenLog;
     return table;
 }
 

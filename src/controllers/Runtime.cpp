@@ -1,7 +1,11 @@
 #include <XBase/Runtime.h>
 
+#if defined(XBASE_WITH_PLUGIN_SDK)
 #include "GameVersion.h"
 #include "plugin.h"
+#elif defined(XBASE_BACKEND_VI)
+#include "vi/Profile.h"
+#endif
 
 #include <windows.h>
 
@@ -9,6 +13,14 @@ namespace XBase::Runtime {
 namespace {
 
 bool IsSupportedGameVersion() {
+#if defined(XBASE_BACKEND_VI)
+    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    if (!base) return false;
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    return Detail::VI::MatchProfile(*nt) != nullptr;
+#else
     const unsigned int version = plugin::GetGameVersion();
 #if defined(XBASE_BACKEND_SA)
     return version == GAME_10US_HOODLUM || version == GAME_10US_COMPACT;
@@ -17,6 +29,7 @@ bool IsSupportedGameVersion() {
 #else
     (void)version;
     return false;
+#endif
 #endif
 }
 
@@ -41,6 +54,8 @@ GameTarget GetGameTarget() {
     return GameTarget::ViceCity;
 #elif defined(XBASE_BACKEND_III)
     return GameTarget::III;
+#elif defined(XBASE_BACKEND_VI)
+    return GameTarget::VI;
 #else
     return GameTarget::Unknown;
 #endif
@@ -54,6 +69,8 @@ const char* GetGameKey() {
         return "vc";
     case GameTarget::III:
         return "iii";
+    case GameTarget::VI:
+        return "vi";
     case GameTarget::Unknown:
     default:
         return "unknown";
@@ -68,6 +85,8 @@ const char* GetGameName() {
         return "GTA Vice City";
     case GameTarget::III:
         return "GTA III";
+    case GameTarget::VI:
+        return "GTA VI";
     case GameTarget::Unknown:
     default:
         return "Unknown";

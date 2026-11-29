@@ -8,3 +8,4 @@ panel/node_modules/
 panel/dist/
 panel/test-results/
 panel/playwright-report/
+__pycache__/

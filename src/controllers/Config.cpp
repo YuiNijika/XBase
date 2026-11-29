@@ -3,12 +3,15 @@
 #include <XBase/Log.h>
 #include <XBase/Platform.h>
 
+#include <mutex>
+
 namespace {
 
 struct ConfigState {
     std::string filePath;
     XBase::Json::Value root;
     bool modified = false;
+    std::mutex mutex;
 };
 
 ConfigState& State() {
@@ -86,6 +89,7 @@ void InitForMod(const char* modName) {
 }
 
 void Init(const std::string& filePath) {
+    std::lock_guard<std::mutex> lock(State().mutex);
     if (filePath.empty()) {
         MigrateLegacyFile("config.json");
     }
@@ -111,6 +115,7 @@ void Init(const std::string& filePath) {
 }
 
 void Save() {
+    std::lock_guard<std::mutex> lock(State().mutex);
     if (!State().modified) return;
     Json::Value::Save(State().root, State().filePath);
     State().modified = false;
@@ -118,50 +123,64 @@ void Save() {
 }
 
 const std::string& GetFilePath() {
-    return State().filePath;
+    static thread_local std::string snapshot;
+    {
+        std::lock_guard<std::mutex> lock(State().mutex);
+        snapshot = State().filePath;
+    }
+    return snapshot;
 }
 
 std::string GetString(const std::string& key, const std::string& def) {
+    std::lock_guard<std::mutex> lock(State().mutex);
     auto* v = Resolve(key);
     return v ? v->AsString(def) : def;
 }
 
 int GetInt(const std::string& key, int def) {
+    std::lock_guard<std::mutex> lock(State().mutex);
     auto* v = Resolve(key);
     return v ? v->AsInt(def) : def;
 }
 
 float GetFloat(const std::string& key, float def) {
+    std::lock_guard<std::mutex> lock(State().mutex);
     auto* v = Resolve(key);
     return v ? static_cast<float>(v->AsNumber(def)) : def;
 }
 
 bool GetBool(const std::string& key, bool def) {
+    std::lock_guard<std::mutex> lock(State().mutex);
     auto* v = Resolve(key);
     return v ? v->AsBool(def) : def;
 }
 
 void SetString(const std::string& key, const std::string& value) {
+    std::lock_guard<std::mutex> lock(State().mutex);
     auto* v = ResolveMutable(key);
     if (v) { *v = Json::Value(value); State().modified = true; }
 }
 
 void SetInt(const std::string& key, int value) {
+    std::lock_guard<std::mutex> lock(State().mutex);
     auto* v = ResolveMutable(key);
     if (v) { *v = Json::Value(value); State().modified = true; }
 }
 
 void SetFloat(const std::string& key, float value) {
+    std::lock_guard<std::mutex> lock(State().mutex);
     auto* v = ResolveMutable(key);
     if (v) { *v = Json::Value(static_cast<double>(value)); State().modified = true; }
 }
 
 void SetBool(const std::string& key, bool value) {
+    std::lock_guard<std::mutex> lock(State().mutex);
     auto* v = ResolveMutable(key);
     if (v) { *v = Json::Value(value); State().modified = true; }
 }
 
 bool HasKey(const std::string& key) {
+    std::lock_guard<std::mutex> lock(State().mutex);
     return Resolve(key) != nullptr;
 }
 

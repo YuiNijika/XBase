@@ -9,8 +9,10 @@
 #include "CRadar.h"
 #include "CMenuManager.h"
 #include "extensions/ScriptCommands.h"
+#include <algorithm>
 #include <cmath>
 #include <deque>
+#include <vector>
 #include <windows.h>
 
 namespace {
@@ -150,20 +152,95 @@ namespace {
         s_events.clear();
     }
 
-    Types::ProofState s_savedProofs;
-    CVehicle* s_savedVehicle = nullptr;
-    bool s_hasSavedProofs = false;
+    Types::ProofState ReadProofState(CVehicle* vehicle) {
+        Types::ProofState state;
+        if (!vehicle) return state;
+        state.bullet = vehicle->bBulletProof;
+        state.collision = vehicle->bCollisionProof;
+        state.explosion = vehicle->bExplosionProof;
+        state.fire = vehicle->bFireProof;
+        state.melee = vehicle->bMeleeProof;
+#if defined(GTAVC)
+        state.nonPlayer = vehicle->bImmuneToNonPlayerDamage;
+#elif defined(GTA3)
+        state.nonPlayer = vehicle->bOnlyDamagedByPlayer;
+#elif defined(GTASA)
+        state.nonPlayer = vehicle->bInvulnerable;
+#endif
+        return state;
+    }
 
-    void RestoreProofs() {
-        if (s_hasSavedProofs && s_savedVehicle && IsVehicleInPool(s_savedVehicle)) {
-            s_savedVehicle->bBulletProof = s_savedProofs.bullet;
-            s_savedVehicle->bCollisionProof = s_savedProofs.collision;
-            s_savedVehicle->bExplosionProof = s_savedProofs.explosion;
-            s_savedVehicle->bFireProof = s_savedProofs.fire;
-            s_savedVehicle->bMeleeProof = s_savedProofs.melee;
+    void WriteProofState(CVehicle* vehicle, const Types::ProofState& state) {
+        if (!vehicle) return;
+        vehicle->bBulletProof = state.bullet;
+        vehicle->bCollisionProof = state.collision;
+        vehicle->bExplosionProof = state.explosion;
+        vehicle->bFireProof = state.fire;
+        vehicle->bMeleeProof = state.melee;
+#if defined(GTAVC)
+        vehicle->bImmuneToNonPlayerDamage = state.nonPlayer;
+#elif defined(GTA3)
+        vehicle->bOnlyDamagedByPlayer = state.nonPlayer;
+#elif defined(GTASA)
+        vehicle->bInvulnerable = state.nonPlayer;
+#endif
+    }
+
+    struct TrackedVehicleState {
+        CVehicle* vehicle = nullptr;
+        Types::ProofState proofs;
+        bool proofsApplied = false;
+        bool heavyApplied = false;
+        bool watertightApplied = false;
+    };
+
+    std::vector<TrackedVehicleState> s_trackedVehicles;
+
+    TrackedVehicleState* FindTrackedVehicle(CVehicle* vehicle) {
+        for (TrackedVehicleState& tracked : s_trackedVehicles) {
+            if (tracked.vehicle == vehicle) return &tracked;
         }
-        s_savedVehicle = nullptr;
-        s_hasSavedProofs = false;
+        return nullptr;
+    }
+
+    TrackedVehicleState& EnsureTrackedVehicle(CVehicle* vehicle) {
+        if (TrackedVehicleState* tracked = FindTrackedVehicle(vehicle)) return *tracked;
+        TrackedVehicleState tracked;
+        tracked.vehicle = vehicle;
+        tracked.proofs = ReadProofState(vehicle);
+        s_trackedVehicles.push_back(tracked);
+        return s_trackedVehicles.back();
+    }
+
+    void RestoreTrackedVehicle(TrackedVehicleState& tracked) {
+        if (!tracked.vehicle || !IsVehicleInPool(tracked.vehicle)) return;
+        if (tracked.proofsApplied) WriteProofState(tracked.vehicle, tracked.proofs);
+        if (tracked.heavyApplied) {
+            plugin::Command<plugin::Commands::SET_CAR_HEAVY>(
+                CPools::GetVehicleRef(tracked.vehicle), false);
+        }
+        if (tracked.watertightApplied) {
+            plugin::Command<plugin::Commands::SET_CAR_WATERTIGHT>(
+                CPools::GetVehicleRef(tracked.vehicle), false);
+        }
+    }
+
+    void RestoreAllTrackedVehicles() {
+        for (TrackedVehicleState& tracked : s_trackedVehicles) {
+            RestoreTrackedVehicle(tracked);
+        }
+        s_trackedVehicles.clear();
+    }
+
+    void RestoreOtherVehicles(CVehicle* keep) {
+        for (auto it = s_trackedVehicles.begin(); it != s_trackedVehicles.end();) {
+            if (it->vehicle == keep) {
+                ++it;
+                continue;
+            }
+            RestoreTrackedVehicle(*it);
+            it = s_trackedVehicles.erase(it);
+        }
     }
 
     void RestoreDisableParticles() {
@@ -260,33 +337,68 @@ namespace {
 
     void ProcessRuntimeOptions(CVehicle* vehicle) {
         if (!vehicle) {
-            RestoreProofs();
+            RestoreAllTrackedVehicles();
             return;
         }
 
-        if (s_runtimeOptions.noDamage) {
-            if (!s_hasSavedProofs || s_savedVehicle != vehicle) {
-                RestoreProofs();
-                s_savedProofs = GetProofState();
-                s_savedVehicle = vehicle;
-                s_hasSavedProofs = true;
-            }
-            Types::ProofState proofs;
-            proofs.bullet = true;
-            proofs.collision = true;
-            proofs.explosion = true;
-            proofs.fire = true;
-            proofs.melee = true;
-            SetProofState(proofs);
+        // 换车时先还原上一辆，避免无伤、加重、防水残留在所有坐过的载具上
+        RestoreOtherVehicles(vehicle);
+
+        if (!s_runtimeOptions.noDamage && !s_runtimeOptions.heavy && !s_runtimeOptions.watertight) {
+            RestoreAllTrackedVehicles();
         } else {
-            RestoreProofs();
+            TrackedVehicleState& tracked = EnsureTrackedVehicle(vehicle);
+
+            if (s_runtimeOptions.noDamage) {
+                Types::ProofState proofs;
+                proofs.bullet = true;
+                proofs.collision = true;
+                proofs.explosion = true;
+                proofs.fire = true;
+                proofs.melee = true;
+                proofs.nonPlayer = true;
+                WriteProofState(vehicle, proofs);
+                tracked.proofsApplied = true;
+            } else if (tracked.proofsApplied) {
+                WriteProofState(vehicle, tracked.proofs);
+                tracked.proofsApplied = false;
+            }
+
+            if (s_runtimeOptions.heavy) {
+                plugin::Command<plugin::Commands::SET_CAR_HEAVY>(
+                    CPools::GetVehicleRef(vehicle), true);
+                tracked.heavyApplied = true;
+            } else if (tracked.heavyApplied) {
+                plugin::Command<plugin::Commands::SET_CAR_HEAVY>(
+                    CPools::GetVehicleRef(vehicle), false);
+                tracked.heavyApplied = false;
+            }
+
+            if (s_runtimeOptions.watertight) {
+                plugin::Command<plugin::Commands::SET_CAR_WATERTIGHT>(
+                    CPools::GetVehicleRef(vehicle), true);
+                tracked.watertightApplied = true;
+            } else if (tracked.watertightApplied) {
+                plugin::Command<plugin::Commands::SET_CAR_WATERTIGHT>(
+                    CPools::GetVehicleRef(vehicle), false);
+                tracked.watertightApplied = false;
+            }
+
+            if (!tracked.proofsApplied && !tracked.heavyApplied && !tracked.watertightApplied) {
+                s_trackedVehicles.erase(
+                    std::remove_if(
+                        s_trackedVehicles.begin(),
+                        s_trackedVehicles.end(),
+                        [vehicle](const TrackedVehicleState& item) {
+                            return item.vehicle == vehicle;
+                        }),
+                    s_trackedVehicles.end());
+            }
         }
 
         if (s_runtimeOptions.autoUnflip && vehicle->IsUpsideDown()) {
             Unflip();
         }
-        SetHeavy(s_runtimeOptions.heavy);
-        SetWatertight(s_runtimeOptions.watertight);
         if (s_runtimeOptions.speedLock) {
             float speed = vehicle->m_vecMoveSpeed.Magnitude();
             if (speed > s_runtimeOptions.speed) {
@@ -396,13 +508,13 @@ bool PollEvent(VehicleEvent& event) {
 }
 
 void NotifyGameInit() {
-    RestoreProofs();
+    RestoreAllTrackedVehicles();
     RestoreDisableParticles();
     ResetSpawnSession();
 }
 
 void Shutdown() {
-    RestoreProofs();
+    RestoreAllTrackedVehicles();
     RestoreDisableParticles();
     ResetSpawnSession();
     s_autoDriveEnabled = false;
@@ -527,25 +639,11 @@ void SetLocked(bool enable) {
 }
 
 Types::ProofState GetProofState() {
-    Types::ProofState state;
-    CVehicle* vehicle = GetCurrentObject();
-    if (!vehicle) return state;
-    state.bullet = vehicle->bBulletProof;
-    state.collision = vehicle->bCollisionProof;
-    state.explosion = vehicle->bExplosionProof;
-    state.fire = vehicle->bFireProof;
-    state.melee = vehicle->bMeleeProof;
-    return state;
+    return ReadProofState(GetCurrentObject());
 }
 
 void SetProofState(const Types::ProofState& state) {
-    CVehicle* vehicle = GetCurrentObject();
-    if (!vehicle) return;
-    vehicle->bBulletProof = state.bullet;
-    vehicle->bCollisionProof = state.collision;
-    vehicle->bExplosionProof = state.explosion;
-    vehicle->bFireProof = state.fire;
-    vehicle->bMeleeProof = state.melee;
+    WriteProofState(GetCurrentObject(), state);
 }
 
 bool GetVisible() {

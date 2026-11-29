@@ -33,6 +33,7 @@
 #include "Package.h"
 #include "Panel.h"
 #include "Runtime.h"
+#include "VI.h"
 #include "Theme.h"
 #include "UI.h"
 #include "WebView.h"

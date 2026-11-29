@@ -101,6 +101,16 @@ struct WebViewState {
     std::string sourceHtml;
     Rect bounds{};
     bool boundsApplied = false;
+    // 记录真正落到宿主窗口上的客户区尺寸，游戏最小化或改分辨率后要能发现并重算
+    int appliedLeft = 0;
+    int appliedTop = 0;
+    int appliedWidth = 0;
+    int appliedHeight = 0;
+    int appliedClientWidth = 0;
+    int appliedClientHeight = 0;
+    bool windowSuspended = false;
+    bool hiddenByInactive = false;
+    unsigned long long lastPlacementAt = 0;
     float zoom = 1.0f;
     XBase::WebView::StateCallback stateCallback = nullptr;
     XBase::WebView::MessageHandler messageHandler = nullptr;
@@ -115,6 +125,8 @@ struct WebViewState {
 
     // 独占全屏下改用抓帧贴图呈现
     bool previewReady = false;
+    bool previewLogged = false;
+    bool captureErrorLogged = false;
     bool captureMode = false;
     bool menuWasVisible = false;
     bool captureActive = false;
@@ -132,6 +144,11 @@ float lastForwardedMoveX = 0.0f;
 float lastForwardedMoveY = 0.0f;
 bool forwardedMoveValid = false;
 bool previousMouseDown = false;
+// 贴图模式下网页拿不到系统键盘，按键与文字统一通过 DevTools 协议注入
+bool panelTextFocused = false;
+unsigned long long lastFocusPollAt = 0;
+bool focusPollInFlight = false;
+bool devToolsUnavailable = false;
 int cursorShows = 0;
 };
 
@@ -332,11 +349,76 @@ void NotifyStateChanged() {
     }
 }
 
+bool ReadSwapChainParameters(D3DPRESENT_PARAMETERS& parameters) {
+    IDirect3DDevice9* device = XBase::Detail::Hooks::GetD3D9Device();
+    if (!device) return false;
+    IDirect3DSwapChain9* chain = nullptr;
+    if (FAILED(device->GetSwapChain(0, &chain)) || !chain) return false;
+    const bool ok = SUCCEEDED(chain->GetPresentParameters(&parameters));
+    chain->Release();
+    return ok;
+}
+
+// 独占全屏下 DWM 不合成子窗口，HWND 覆盖层只会在任务栏缩略图里出现
+bool IsExclusiveFullscreen() {
+    D3DPRESENT_PARAMETERS parameters{};
+    if (ReadSwapChainParameters(parameters) && !parameters.Windowed) return true;
+    // d3d8to9 等转换层会把全屏交换链报告成窗口模式，但游戏本身仍按全屏呈现；
+    // 此时原生子窗口不会出现在显示器上，必须继续走抓帧回显
+    return XBase::Detail::Hooks::IsGameFullscreen();
+}
+
+// 独占全屏时窗口叠层不可见，必须改用抓帧贴图；窗口模式下仍保留原生窗口输入。
+// 需要强制验证贴图通路时可设置环境变量 XBASE_WEBVIEW_TEXTURE=1。
+bool TexturePresentationRequested() {
+    static const bool texture = [] {
+        wchar_t value[16]{};
+        const DWORD length = GetEnvironmentVariableW(L"XBASE_WEBVIEW_TEXTURE", value, 16);
+        if (length == 0 || length >= 16) return false;
+        return value[0] != L'0' && value[0] != L'\0';
+    }();
+    return texture;
+}
+
+bool UseTexturePresentation() {
+    return TexturePresentationRequested() || IsExclusiveFullscreen();
+}
+
+// 最小化或窗口过小时不能按缩略尺寸摆放宿主，否则恢复后网页面板会缩成一个小块
+bool GameWindowCanHost() {
+    const HWND window = ActiveState().gameWindow;
+    if (!window || !IsWindow(window) || IsIconic(window)) return false;
+    RECT client{};
+    if (!GetClientRect(window, &client)) return false;
+    return client.right - client.left >= 320 && client.bottom - client.top >= 240;
+}
+
 void ApplyBoundsLocked() {
     if (!ActiveState().hostWindow || !ActiveState().gameWindow) return;
+    if (!IsWindow(ActiveState().hostWindow) || !IsWindow(ActiveState().gameWindow)) return;
 
     RECT client{};
     if (!GetClientRect(ActiveState().gameWindow, &client)) return;
+    const int clientWidth = client.right - client.left;
+    const int clientHeight = client.bottom - client.top;
+
+    if (!GameWindowCanHost()) {
+        if (!ActiveState().windowSuspended) {
+            ActiveState().windowSuspended = true;
+            XBase::Log::Info("WebView: 游戏窗口最小化或过小，暂停宿主窗口布局");
+        }
+        if (IsWindowVisible(ActiveState().hostWindow)) {
+            ShowWindow(ActiveState().hostWindow, SW_HIDE);
+        }
+        ActiveState().boundsApplied = false;
+        ActiveState().appliedClientWidth = 0;
+        ActiveState().appliedClientHeight = 0;
+        return;
+    }
+    if (ActiveState().windowSuspended) {
+        ActiveState().windowSuspended = false;
+        XBase::Log::Info("WebView: 游戏窗口已恢复，重新布局宿主窗口");
+    }
 
     float displayWidth = 0.0f;
     float displayHeight = 0.0f;
@@ -345,9 +427,9 @@ void ApplyBoundsLocked() {
     // 宿主使用 ImGui 显示坐标传入矩形，按客户区比例换算成子窗口坐标
     float scaleX = 1.0f;
     float scaleY = 1.0f;
-    if (displayWidth > 1.0f && displayHeight > 1.0f && client.right > 0 && client.bottom > 0) {
-        scaleX = static_cast<float>(client.right) / displayWidth;
-        scaleY = static_cast<float>(client.bottom) / displayHeight;
+    if (displayWidth > 1.0f && displayHeight > 1.0f && clientWidth > 0 && clientHeight > 0) {
+        scaleX = static_cast<float>(clientWidth) / displayWidth;
+        scaleY = static_cast<float>(clientHeight) / displayHeight;
     }
 
     int left = static_cast<int>(ActiveState().bounds.left * scaleX);
@@ -356,62 +438,91 @@ void ApplyBoundsLocked() {
     int height = static_cast<int>((ActiveState().bounds.bottom - ActiveState().bounds.top) * scaleY);
     if (width <= 0) width = 1;
     if (height <= 0) height = 1;
-    if (left + width > client.right) width = client.right - left;
-    if (top + height > client.bottom) height = client.bottom - top;
-    if (width <= 0) width = 1;
-    if (height <= 0) height = 1;
 
+    const bool capture = ActiveState().captureMode;
+    int screenLeft = 0;
+    int screenTop = 0;
+    if (capture) {
+        // 全屏回显时原生窗口不参与显示，挪到屏幕外可避免遮挡；窗口仍保持 WS_VISIBLE，
+        // 浏览器才会继续离屏渲染供抓帧使用
+        screenLeft = -20000;
+        screenTop = -20000;
+    } else {
+        if (left < 0) left = 0;
+        if (top < 0) top = 0;
+        if (left + width > clientWidth) width = clientWidth - left;
+        if (top + height > clientHeight) height = clientHeight - top;
+        if (width <= 0) width = 1;
+        if (height <= 0) height = 1;
+        POINT origin{0, 0};
+        if (!ClientToScreen(ActiveState().gameWindow, &origin)) {
+            origin.x = 0;
+            origin.y = 0;
+        }
+        screenLeft = origin.x + left;
+        screenTop = origin.y + top;
+    }
+
+    const bool geometryUnchanged =
+        ActiveState().boundsApplied
+        && screenLeft == ActiveState().appliedLeft
+        && screenTop == ActiveState().appliedTop
+        && width == ActiveState().appliedWidth
+        && height == ActiveState().appliedHeight
+        && clientWidth == ActiveState().appliedClientWidth
+        && clientHeight == ActiveState().appliedClientHeight;
+    const bool hostVisible = IsWindowVisible(ActiveState().hostWindow) != FALSE;
+    if (geometryUnchanged && ActiveState().visible == hostVisible) {
+        return;
+    }
+
+    // 顶层窗口会参与 DWM 合成，能稳定压在游戏的交换链之上
     SetWindowPos(
-        ActiveState().hostWindow, nullptr,
-        left, top, width, height,
-        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        ActiveState().hostWindow, HWND_TOPMOST,
+        screenLeft, screenTop, width, height,
+        SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 
     if (ActiveState().controller) {
         RECT bounds{0, 0, width, height};
         ActiveState().controller->put_Bounds(bounds);
     }
     ActiveState().boundsApplied = true;
+    ActiveState().appliedLeft = screenLeft;
+    ActiveState().appliedTop = screenTop;
+    ActiveState().appliedWidth = width;
+    ActiveState().appliedHeight = height;
+    ActiveState().appliedClientWidth = clientWidth;
+    ActiveState().appliedClientHeight = clientHeight;
 
-    static RECT lastLogged{};
-    if (client.right != lastLogged.right || client.bottom != lastLogged.bottom
-        || left != lastLogged.left || top != lastLogged.top
-        || width != (lastLogged.right - lastLogged.left)
-        || height != (lastLogged.bottom - lastLogged.top)) {
-        lastLogged.left = left;
-        lastLogged.top = top;
-        lastLogged.right = left + width;
-        lastLogged.bottom = top + height;
-        char message[192]{};
-        std::snprintf(message, sizeof(message),
-            "WebView bounds client=%dx%d display=%.0fx%.0f rect=%d,%d %dx%d",
-            static_cast<int>(client.right), static_cast<int>(client.bottom),
-            displayWidth, displayHeight, left, top, width, height);
-        XBase::Log::Info(message);
-    }
-}
-
-// 独占全屏下 DWM 不合成子窗口，HWND 覆盖层永远不可见
-bool IsExclusiveFullscreen() {
-    IDirect3DDevice9* device = XBase::Detail::Hooks::GetD3D9Device();
-    if (!device) return false;
-    IDirect3DSwapChain9* chain = nullptr;
-    if (FAILED(device->GetSwapChain(0, &chain)) || !chain) return false;
-    D3DPRESENT_PARAMETERS parameters{};
-    const bool exclusive = SUCCEEDED(chain->GetPresentParameters(&parameters)) && !parameters.Windowed;
-    chain->Release();
-    return exclusive;
+    char message[224]{};
+    std::snprintf(message, sizeof(message),
+        "WebView bounds client=%dx%d display=%.0fx%.0f rect=%d,%d %dx%d capture=%d",
+        clientWidth, clientHeight, displayWidth, displayHeight, screenLeft, screenTop, width, height,
+        capture ? 1 : 0);
+    XBase::Log::Info(message);
 }
 
 void ApplyVisibleLocked() {
     if (!ActiveState().hostWindow) return;
-    // 独占全屏下抓帧模式不接受焦点，否则游戏会失去键盘输入
-    const bool captureMode = IsExclusiveFullscreen();
+    // 贴图回显模式不接受焦点，否则游戏会失去键盘输入
+    const bool captureMode = UseTexturePresentation();
     if (ActiveState().controller) {
         ActiveState().controller->put_IsVisible(ActiveState().visible ? TRUE : FALSE);
     }
-    ShowWindow(ActiveState().hostWindow, ActiveState().visible ? SW_SHOWNOACTIVATE : SW_HIDE);
+    const bool canShow = ActiveState().visible && GameWindowCanHost();
+    ShowWindow(ActiveState().hostWindow, canShow ? SW_SHOWNOACTIVATE : SW_HIDE);
+    if (canShow) {
+        SetWindowPos(
+            ActiveState().hostWindow, HWND_TOPMOST,
+            0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
     if (ActiveState().visible) {
         if (!captureMode) {
+            // 顶层宿主需要成为前台窗口，网页才能拿到键盘与输入法
+            if (GetForegroundWindow() != ActiveState().hostWindow) {
+                SetForegroundWindow(ActiveState().hostWindow);
+            }
             SetFocus(ActiveState().hostWindow);
             if (ActiveState().controller) {
                 ActiveState().controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -420,6 +531,9 @@ void ApplyVisibleLocked() {
             SetFocus(ActiveState().gameWindow);
         }
     } else if (ActiveState().gameWindow) {
+        if (GetForegroundWindow() == ActiveState().hostWindow) {
+            SetForegroundWindow(ActiveState().gameWindow);
+        }
         SetFocus(ActiveState().gameWindow);
     }
 }
@@ -470,6 +584,8 @@ void ReleaseControllerLocked() {
     }
     ActiveState().captureInFlight = false;
     ActiveState().previewReady = false;
+    ActiveState().previewLogged = false;
+    ActiveState().captureErrorLogged = false;
     ActiveState().textureWidth = 0;
     ActiveState().textureHeight = 0;
     ActiveState().previousMouseDown = false;
@@ -477,6 +593,9 @@ void ReleaseControllerLocked() {
     ActiveState().lastForwardedMoveX = 0.0f;
     ActiveState().lastForwardedMoveY = 0.0f;
     ActiveState().forwardedMoveValid = false;
+    ActiveState().panelTextFocused = false;
+    ActiveState().lastFocusPollAt = 0;
+    ActiveState().focusPollInFlight = false;
 
     // 销毁异步宿主时，焦点/鼠标捕获不一定会随子窗口同步回到游戏窗口。
     // 清掉 WebView 注入的输入状态与 ShowCursor 计数，避免下一次回到游戏鼠标失效。
@@ -486,6 +605,12 @@ void ReleaseControllerLocked() {
     while (ActiveState().cursorShows > 0) {
         ShowCursor(FALSE);
         --ActiveState().cursorShows;
+    }
+    if (ActiveState().hostWindow
+        && GetForegroundWindow() == ActiveState().hostWindow
+        && ActiveState().gameWindow
+        && IsWindow(ActiveState().gameWindow)) {
+        SetForegroundWindow(ActiveState().gameWindow);
     }
     DestroyHostWindow();
     if (ActiveState().gameWindow && IsWindow(ActiveState().gameWindow)
@@ -498,6 +623,11 @@ void ReleaseControllerLocked() {
     ActiveState().canGoBack = false;
     ActiveState().canGoForward = false;
     ActiveState().boundsApplied = false;
+    ActiveState().appliedClientWidth = 0;
+    ActiveState().appliedClientHeight = 0;
+    ActiveState().windowSuspended = false;
+    ActiveState().hiddenByInactive = false;
+    ActiveState().lastPlacementAt = 0;
 }
 
 // 同一个 XBase WebView 运行时只允许一个可见/创建中的视图。
@@ -511,26 +641,24 @@ void CloseOtherInstances(XBase::WebView::WebViewId keepId) {
 
     // XMenu 与 XBaseRuntime.dll 可能各自带有一份静态 WebView 代码，
     // 通过进程内窗口消息把另一份实现持有的宿主也关闭掉。
-    HWND gameWindow = ActiveState().gameWindow;
-    if (!gameWindow) {
-        gameWindow = XBase::Detail::Hooks::GetGameWindow();
-    }
-    if (gameWindow) {
-        struct CloseContext {
-            HWND keep;
-        } context{keepWindow};
-        EnumChildWindows(
-            gameWindow,
-            [](HWND window, LPARAM parameter) -> BOOL {
-                auto* context = reinterpret_cast<CloseContext*>(parameter);
-                if (window == context->keep || !GetPropW(window, kHostWindowMarker)) {
-                    return TRUE;
-                }
-                SendMessageW(window, HostCloseMessage(), 0, 0);
+    struct CloseContext {
+        HWND keep;
+    } context{keepWindow};
+    EnumWindows(
+        [](HWND window, LPARAM parameter) -> BOOL {
+            auto* context = reinterpret_cast<CloseContext*>(parameter);
+            if (window == context->keep) {
                 return TRUE;
-            },
-            reinterpret_cast<LPARAM>(&context));
-    }
+            }
+            DWORD processId = 0;
+            GetWindowThreadProcessId(window, &processId);
+            if (processId != GetCurrentProcessId() || !GetPropW(window, kHostWindowMarker)) {
+                return TRUE;
+            }
+            SendMessageW(window, HostCloseMessage(), 0, 0);
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&context));
 
     std::vector<XBase::WebView::WebViewId> ids;
     if (keepId != XBase::WebView::DefaultInstance) {
@@ -576,6 +704,90 @@ void ExecuteScript(const std::string& script) {
     std::lock_guard<std::mutex> lock(ActiveState().mutex);
     if (!ActiveState().webview) return;
     ActiveState().webview->ExecuteScript(WideFrom(script).c_str(), nullptr);
+}
+
+std::string JsonEscape(const std::string& value) {
+    std::string escaped;
+    escaped.reserve(value.size() + 8);
+    for (const char character : value) {
+        switch (character) {
+        case '\\': escaped += "\\\\"; break;
+        case '"': escaped += "\\\""; break;
+        case '\n': escaped += "\\n"; break;
+        case '\r': escaped += "\\r"; break;
+        case '\t': escaped += "\\t"; break;
+        default:
+            if (static_cast<unsigned char>(character) < 0x20) {
+                char buffer[8]{};
+                std::snprintf(buffer, sizeof(buffer), "\\u%04x",
+                    static_cast<unsigned int>(static_cast<unsigned char>(character)));
+                escaped += buffer;
+            } else {
+                escaped += character;
+            }
+            break;
+        }
+    }
+    return escaped;
+}
+
+// DevTools 协议注入的是浏览器可信输入，能触发 React 的 pointer/keyboard 默认行为，
+// 比手工 dispatchEvent 更接近真实键鼠，滑杆、输入框和焦点都能正常工作。
+bool CallDevToolsProtocol(const char* method, const std::string& parameters) {
+    ICoreWebView2* webview = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(ActiveState().mutex);
+        if (!ActiveState().webview || ActiveState().devToolsUnavailable) return false;
+        webview = ActiveState().webview;
+        webview->AddRef();
+    }
+    const HRESULT hr = webview->CallDevToolsProtocolMethod(
+        WideFrom(method).c_str(), WideFrom(parameters).c_str(), nullptr);
+    webview->Release();
+    if (FAILED(hr)) {
+        std::lock_guard<std::mutex> lock(ActiveState().mutex);
+        if (!ActiveState().devToolsUnavailable) {
+            ActiveState().devToolsUnavailable = true;
+            char message[160]{};
+            std::snprintf(message, sizeof(message),
+                "WebView: DevTools 输入通道不可用 hr=0x%08X，改用脚本注入",
+                static_cast<unsigned int>(hr));
+            XBase::Log::Warn(message);
+        }
+        return false;
+    }
+    return true;
+}
+
+void DispatchMouseToPage(
+    const char* type, float x, float y, const char* button, int buttons, int clickCount) {
+    char parameters[256]{};
+    std::snprintf(parameters, sizeof(parameters),
+        "{\"type\":\"%s\",\"x\":%.2f,\"y\":%.2f,\"button\":\"%s\",\"buttons\":%d,\"clickCount\":%d}",
+        type, static_cast<double>(x), static_cast<double>(y), button, buttons, clickCount);
+    CallDevToolsProtocol("Input.dispatchMouseEvent", parameters);
+}
+
+void InsertTextToPage(const std::string& text) {
+    if (text.empty()) return;
+    const std::string parameters = "{\"text\":\"" + JsonEscape(text) + "\"}";
+    CallDevToolsProtocol("Input.insertText", parameters);
+}
+
+void DispatchKeyToPage(
+    int virtualKey, const char* key, const char* code, int modifiers, const char* text) {
+    char parameters[384]{};
+    std::snprintf(parameters, sizeof(parameters),
+        "{\"type\":\"%s\",\"windowsVirtualKeyCode\":%d,\"nativeVirtualKeyCode\":%d,"
+        "\"key\":\"%s\",\"code\":\"%s\",\"modifiers\":%d%s%s}",
+        text ? "keyDown" : "rawKeyDown", virtualKey, virtualKey, key, code, modifiers,
+        text ? ",\"text\":\"" : "", text ? text : "");
+    CallDevToolsProtocol("Input.dispatchKeyEvent", parameters);
+    std::snprintf(parameters, sizeof(parameters),
+        "{\"type\":\"keyUp\",\"windowsVirtualKeyCode\":%d,\"nativeVirtualKeyCode\":%d,"
+        "\"key\":\"%s\",\"code\":\"%s\",\"modifiers\":%d}",
+        virtualKey, virtualKey, key, code, modifiers);
+    CallDevToolsProtocol("Input.dispatchKeyEvent", parameters);
 }
 
 bool DecodeImageToRgba(const std::vector<unsigned char>& data, unsigned char*& pixels, int& width, int& height) {
@@ -712,10 +924,46 @@ public:
             int height = 0;
             if (DecodeImageToRgba(data, pixels, width, height)) {
                 std::lock_guard<std::mutex> lock(ActiveState().mutex);
-                UploadTextureLocked(pixels, width, height);
+                if (UploadTextureLocked(pixels, width, height) && !ActiveState().previewLogged) {
+                    ActiveState().previewLogged = true;
+                    XBase::Log::Info(
+                        "WebView: 抓帧回显已就绪，画面 "
+                        + std::to_string(width) + "x" + std::to_string(height));
+                }
                 stbi_image_free(pixels);
             }
         }
+        if (FAILED(errorCode) && !ActiveState().captureErrorLogged) {
+            std::lock_guard<std::mutex> lock(ActiveState().mutex);
+            ActiveState().captureErrorLogged = true;
+            char message[128]{};
+            std::snprintf(message, sizeof(message),
+                "WebView: 抓帧失败 hr=0x%08X", static_cast<unsigned int>(errorCode));
+            XBase::Log::Warn(message);
+        }
+        return S_OK;
+    }
+private:
+    WebViewState* state_;
+};
+
+// 贴图模式下系统键盘留在游戏窗口，页面拿不到输入焦点状态，
+// 这里低频查询一次，供热键判断“用户正在输入文字”并让路。
+class FocusPollHandler final : public ICoreWebView2ExecuteScriptCompletedHandler {
+public:
+    explicit FocusPollHandler(WebViewState* state) : state_(state) {}
+    XBASE_WEBVIEW_HANDLER_BODY(ICoreWebView2ExecuteScriptCompletedHandler)
+
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT errorCode, LPCWSTR result) override {
+        ScopedState scope(state_, FindInstanceId(state_));
+        bool focused = false;
+        if (SUCCEEDED(errorCode) && result) {
+            const std::wstring text(result);
+            focused = text.find(L"true") != std::wstring::npos;
+        }
+        std::lock_guard<std::mutex> lock(ActiveState().mutex);
+        ActiveState().panelTextFocused = focused;
+        ActiveState().focusPollInFlight = false;
         return S_OK;
     }
 private:
@@ -758,6 +1006,39 @@ void StartCapture() {
         return;
     }
     ActiveState().captureStream = stream;
+}
+
+void PollPanelTextFocus() {
+    ICoreWebView2* webview = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(ActiveState().mutex);
+        if (!ActiveState().webview || !ActiveState().visible || !ActiveState().captureMode
+            || ActiveState().focusPollInFlight) {
+            return;
+        }
+        const unsigned long long now =
+            static_cast<unsigned long long>(XBase::Platform::MonotonicMilliseconds());
+        if (ActiveState().lastFocusPollAt != 0
+            && now - ActiveState().lastFocusPollAt < 150) {
+            return;
+        }
+        ActiveState().lastFocusPollAt = now;
+        ActiveState().focusPollInFlight = true;
+        webview = ActiveState().webview;
+        webview->AddRef();
+    }
+
+    static const wchar_t* kFocusScript =
+        L"(function(){var e=document.activeElement;"
+        L"return !!(e&&(e.tagName==='INPUT'||e.tagName==='TEXTAREA'||e.isContentEditable));})()";
+    auto* handler = new FocusPollHandler(&ActiveState());
+    const HRESULT hr = webview->ExecuteScript(kFocusScript, handler);
+    handler->Release();
+    webview->Release();
+    if (FAILED(hr)) {
+        std::lock_guard<std::mutex> lock(ActiveState().mutex);
+        ActiveState().focusPollInFlight = false;
+    }
 }
 
 // 网页子窗口持有焦点时按键不会到达游戏窗口，转发给 XBase 输入系统以便菜单热键继续工作
@@ -1103,9 +1384,12 @@ bool EnsureHostWindow() {
         classRegistered = true;
     }
 
+    // 游戏窗口的交换链会盖住 GDI 子窗口，宿主必须是独立顶层窗口；
+    // 用工具窗口样式避开任务栏，并以游戏窗口为 owner 随其最小化
     ActiveState().hostWindow = CreateWindowExW(
-        0, HostWindowClassName().c_str(), L"",
-        WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+        HostWindowClassName().c_str(), L"",
+        WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
         0, 0, 1, 1,
         ActiveState().gameWindow, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!ActiveState().hostWindow) {
@@ -1210,6 +1494,20 @@ WebViewId CurrentInstance() {
 }
 
 bool IsRuntimeAvailable(WebViewId id) {
+#if defined(XBASE_BACKEND_III)
+    // GTA III 独占全屏时交换链会永久盖住覆盖窗口，只有窗口化/无边框模式
+    // 才允许加载 WebView2，避免创建浏览器进程后仍然看不到面板。
+    if (XBase::Hooks::GetWindowMode() == XBase::Hooks::WindowMode::Fullscreen) {
+        static bool notified = false;
+        if (!notified) {
+            notified = true;
+            XBase::Log::Info(
+                "WebView: GTA III 需要窗口化或无边框模式才能使用 WebView2，"
+                "当前为独占全屏，界面回退 ImGui");
+        }
+        return false;
+    }
+#endif
     WebViewState* state = FindState(id);
     if (!state) return false;
     ScopedState scope(state, id);
@@ -1301,16 +1599,19 @@ void ProcessCapture() {
     const bool menuVisible = XBase::Hooks::IsMenuVisible();
     bool wantCapture = false;
     bool modeChanged = false;
+    bool captureMode = false;
     {
         std::lock_guard<std::mutex> lock(ActiveState().mutex);
         if (ActiveState().lastModeCheckAt == 0 || now - ActiveState().lastModeCheckAt >= kCaptureModeCheckMs) {
             ActiveState().lastModeCheckAt = now;
-            const bool exclusive = IsExclusiveFullscreen();
+            // 独占全屏或显式请求时改走贴图回显
+            const bool exclusive = UseTexturePresentation();
             if (exclusive != ActiveState().captureMode) {
                 ActiveState().captureMode = exclusive;
                 modeChanged = true;
             }
         }
+        captureMode = ActiveState().captureMode;
         if (ActiveState().captureMode && ActiveState().initialized && ActiveState().visible && !ActiveState().captureInFlight) {
             // 菜单开着就按交互期算，否则用户停下来看面板，画面就停在几秒前的样子
             const bool active = menuVisible
@@ -1325,8 +1626,22 @@ void ProcessCapture() {
             ApplyBoundsLocked();
         }
     }
+    if (modeChanged) {
+        D3DPRESENT_PARAMETERS parameters{};
+        const bool hasPresent = ReadSwapChainParameters(parameters);
+        char message[224]{};
+        std::snprintf(message, sizeof(message),
+            "WebView: 呈现模式切换 capture=%d windowed=%d gameFullscreen=%d",
+            captureMode ? 1 : 0,
+            hasPresent ? static_cast<int>(parameters.Windowed) : -1,
+            XBase::Detail::Hooks::IsGameFullscreen() ? 1 : 0);
+        XBase::Log::Info(message);
+    }
     if (wantCapture) {
         StartCapture();
+    }
+    if (captureMode) {
+        PollPanelTextFocus();
     }
 }
 
@@ -1339,6 +1654,79 @@ void ProcessKeyboardFallback() {
     XBase::Detail::Input::PollFromSystem();
 }
 
+// 游戏窗口尺寸、最小化状态或句柄变化后重新摆放宿主，避免面板停在旧尺寸或缩略尺寸上
+void ProcessPlacement() {
+    if (!ActiveState().hostWindow) return;
+    if (!IsWindow(ActiveState().hostWindow)) return;
+
+    const HWND gameWindow = XBase::Detail::Hooks::GetGameWindow();
+    if (gameWindow && gameWindow != ActiveState().gameWindow) {
+        if (ActiveState().gameWindow) {
+            XBase::Log::Info("WebView: 游戏窗口句柄变化，迁移宿主窗口");
+        }
+        SetWindowLongPtrW(
+            ActiveState().hostWindow, GWLP_HWNDPARENT,
+            reinterpret_cast<LONG_PTR>(gameWindow));
+        ActiveState().gameWindow = gameWindow;
+        ActiveState().boundsApplied = false;
+        ActiveState().appliedClientWidth = 0;
+        ActiveState().appliedClientHeight = 0;
+    }
+    if (!ActiveState().gameWindow || !IsWindow(ActiveState().gameWindow)) return;
+
+    if (!GameWindowCanHost()) {
+        if (IsWindowVisible(ActiveState().hostWindow)) {
+            ShowWindow(ActiveState().hostWindow, SW_HIDE);
+        }
+        ActiveState().boundsApplied = false;
+        ActiveState().appliedClientWidth = 0;
+        ActiveState().appliedClientHeight = 0;
+        return;
+    }
+
+    RECT client{};
+    if (!GetClientRect(ActiveState().gameWindow, &client)) return;
+    const int clientWidth = client.right - client.left;
+    const int clientHeight = client.bottom - client.top;
+    if (!ActiveState().boundsApplied
+        || clientWidth != ActiveState().appliedClientWidth
+        || clientHeight != ActiveState().appliedClientHeight) {
+        ApplyBoundsLocked();
+    }
+
+    if (!ActiveState().visible) {
+        ActiveState().hiddenByInactive = false;
+        return;
+    }
+
+    // 游戏被其他程序切到后台时收起置顶窗口，回到游戏后再恢复，避免浮在别的应用之上
+    const HWND foreground = GetForegroundWindow();
+    const bool gameActive = foreground == ActiveState().gameWindow
+        || foreground == ActiveState().hostWindow;
+    if (!gameActive) {
+        if (IsWindowVisible(ActiveState().hostWindow)) {
+            ShowWindow(ActiveState().hostWindow, SW_HIDE);
+        }
+        ActiveState().hiddenByInactive = true;
+        return;
+    }
+    ActiveState().hiddenByInactive = false;
+
+    if (!IsWindowVisible(ActiveState().hostWindow)) {
+        ShowWindow(ActiveState().hostWindow, SW_SHOWNOACTIVATE);
+    }
+
+    // 定期重新确认置顶，避免被其他置顶窗口压住
+    const unsigned long long now = static_cast<unsigned long long>(Platform::MonotonicMilliseconds());
+    if (ActiveState().lastPlacementAt == 0 || now - ActiveState().lastPlacementAt >= 500) {
+        ActiveState().lastPlacementAt = now;
+        SetWindowPos(
+            ActiveState().hostWindow, HWND_TOPMOST,
+            0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+}
+
 // 游戏在游玩状态会隐藏系统光标，面板以原生窗口显示时需要把光标重新显示出来，
 // 独占全屏抓帧预览不占屏幕，保持游戏自己的光标状态
 void ProcessCursorVisibility() {
@@ -1346,7 +1734,8 @@ void ProcessCursorVisibility() {
     HWND hostWindow = nullptr;
     {
         std::lock_guard<std::mutex> lock(ActiveState().mutex);
-        panelShown = ActiveState().initialized && ActiveState().visible && !ActiveState().captureMode;
+        // 贴图回显时游戏已经隐藏了系统光标，面板仍需要一个可点击的指针
+        panelShown = ActiveState().initialized && ActiveState().visible;
         hostWindow = ActiveState().hostWindow;
     }
 
@@ -1357,17 +1746,32 @@ void ProcessCursorVisibility() {
             ++ActiveState().cursorShows;
         }
 
-        // 游戏在游玩状态会把光标形状设成空，落在面板上时补回箭头形状，
-        // 否则只有点击让网页子窗口拿到焦点后光标才可见
-        if (hostWindow && IsWindow(hostWindow)) {
+        // 游戏在游玩状态会把光标形状设成空，落在面板上时补回箭头形状。
+        // 贴图模式下宿主窗口在屏幕外，命中区域必须按面板矩形换算，不能用宿主窗口。
+        if (hostWindow && IsWindow(hostWindow) && ActiveState().gameWindow) {
             POINT cursor{};
             RECT client{};
-            if (GetCursorPos(&cursor) && GetClientRect(hostWindow, &client)) {
-                POINT topLeft{client.left, client.top};
-                POINT bottomRight{client.right, client.bottom};
-                if (ClientToScreen(hostWindow, &topLeft) && ClientToScreen(hostWindow, &bottomRight)) {
-                    const RECT screenRect{topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
-                    if (PtInRect(&screenRect, cursor)) {
+            if (GetCursorPos(&cursor) && GetClientRect(ActiveState().gameWindow, &client)) {
+                const int clientWidth = client.right - client.left;
+                const int clientHeight = client.bottom - client.top;
+                float displayWidth = 0.0f;
+                float displayHeight = 0.0f;
+                XBase::Detail::Hooks::GetDisplaySize(displayWidth, displayHeight);
+                float scaleX = 1.0f;
+                float scaleY = 1.0f;
+                if (displayWidth > 1.0f && displayHeight > 1.0f
+                    && clientWidth > 0 && clientHeight > 0) {
+                    scaleX = static_cast<float>(clientWidth) / displayWidth;
+                    scaleY = static_cast<float>(clientHeight) / displayHeight;
+                }
+                POINT origin{0, 0};
+                if (ClientToScreen(ActiveState().gameWindow, &origin)) {
+                    const RECT panelRect{
+                        origin.x + static_cast<LONG>(ActiveState().bounds.left * scaleX),
+                        origin.y + static_cast<LONG>(ActiveState().bounds.top * scaleY),
+                        origin.x + static_cast<LONG>(ActiveState().bounds.right * scaleX),
+                        origin.y + static_cast<LONG>(ActiveState().bounds.bottom * scaleY)};
+                    if (PtInRect(&panelRect, cursor)) {
                         SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)));
                     }
                 }
@@ -1388,6 +1792,7 @@ void Process() {
     ProcessMenuTransition();
     ProcessCreation();
     ProcessCapture();
+    ProcessPlacement();
     ProcessKeyboardFallback();
     ProcessCursorVisibility();
 
@@ -1401,6 +1806,7 @@ void Process() {
         ProcessMenuTransition();
         ProcessCreation();
         ProcessCapture();
+        ProcessPlacement();
         ProcessKeyboardFallback();
         ProcessCursorVisibility();
     }
@@ -1591,6 +1997,9 @@ void SetVisible(bool visible) {
     std::lock_guard<std::mutex> lock(ActiveState().mutex);
     if (ActiveState().visible == visible) return;
     ActiveState().visible = visible;
+    if (!visible) {
+        ActiveState().panelTextFocused = false;
+    }
     if (visible) {
         if (!runtimeAvailable) {
             ActiveState().visible = false;
@@ -1692,24 +2101,113 @@ bool UsesCaptureMode() {
     return ActiveState().initialized && ActiveState().captureMode;
 }
 
+bool IsTextInputFocused() {
+    std::lock_guard<std::mutex> lock(ActiveState().mutex);
+    return ActiveState().initialized && ActiveState().panelTextFocused;
+}
+
+// 贴图模式下键盘仍由游戏窗口接收，这里把 ImGui 收到的字符和编辑键转进网页。
+// 面板显示期间游戏输入已被背景输入模式拦下，不会同时操作游戏角色。
+void ForwardCaptureKeyboard() {
+    {
+        std::lock_guard<std::mutex> lock(ActiveState().mutex);
+        if (!ActiveState().captureMode || !ActiveState().visible || !ActiveState().webview) {
+            return;
+        }
+    }
+
+    ImGuiIO& io = ImGui::GetIO();
+    const int modifiers = (io.KeyAlt ? 1 : 0) | (io.KeyCtrl ? 2 : 0)
+        | (io.KeySuper ? 4 : 0) | (io.KeyShift ? 8 : 0);
+
+    if (io.KeyCtrl) {
+        // 浏览器默认的编辑快捷键由可信按键事件触发，不在这里手工改 value
+        if (ImGui::IsKeyPressed(ImGuiKey_V, false)) {
+            const char* clipboard = ImGui::GetClipboardText();
+            if (clipboard) InsertTextToPage(clipboard);
+        } else if (ImGui::IsKeyPressed(ImGuiKey_A, false)) {
+            DispatchKeyToPage(65, "a", "KeyA", modifiers, nullptr);
+        } else if (ImGui::IsKeyPressed(ImGuiKey_C, false)) {
+            DispatchKeyToPage(67, "c", "KeyC", modifiers, nullptr);
+        } else if (ImGui::IsKeyPressed(ImGuiKey_X, false)) {
+            DispatchKeyToPage(88, "x", "KeyX", modifiers, nullptr);
+        } else if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+            DispatchKeyToPage(90, "z", "KeyZ", modifiers, nullptr);
+        } else if (ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
+            DispatchKeyToPage(89, "y", "KeyY", modifiers, nullptr);
+        }
+        return;
+    }
+    if (io.KeyAlt) return;
+
+    if (!io.InputQueueCharacters.empty()) {
+        std::wstring characters;
+        characters.reserve(io.InputQueueCharacters.Size);
+        for (const ImWchar character : io.InputQueueCharacters) {
+            if (character >= 0x20 && character != 0x7F) {
+                characters.push_back(static_cast<wchar_t>(character));
+            }
+        }
+        if (!characters.empty()) {
+            InsertTextToPage(XBase::Platform::WideToUtf8(characters));
+        }
+    }
+
+    struct KeyMapping {
+        ImGuiKey key;
+        int virtualKey;
+        const char* name;
+        const char* code;
+        bool repeat;
+        const char* text;
+    };
+    static const KeyMapping mappings[] = {
+        {ImGuiKey_Backspace, 8, "Backspace", "Backspace", true, nullptr},
+        {ImGuiKey_Delete, 46, "Delete", "Delete", true, nullptr},
+        {ImGuiKey_Enter, 13, "Enter", "Enter", false, "\r"},
+        {ImGuiKey_KeypadEnter, 13, "Enter", "NumpadEnter", false, "\r"},
+        {ImGuiKey_Tab, 9, "Tab", "Tab", false, nullptr},
+        {ImGuiKey_Escape, 27, "Escape", "Escape", false, nullptr},
+        {ImGuiKey_LeftArrow, 37, "ArrowLeft", "ArrowLeft", true, nullptr},
+        {ImGuiKey_UpArrow, 38, "ArrowUp", "ArrowUp", true, nullptr},
+        {ImGuiKey_RightArrow, 39, "ArrowRight", "ArrowRight", true, nullptr},
+        {ImGuiKey_DownArrow, 40, "ArrowDown", "ArrowDown", true, nullptr},
+        {ImGuiKey_Home, 36, "Home", "Home", false, nullptr},
+        {ImGuiKey_End, 35, "End", "End", false, nullptr},
+        {ImGuiKey_PageUp, 33, "PageUp", "PageUp", false, nullptr},
+        {ImGuiKey_PageDown, 34, "PageDown", "PageDown", false, nullptr},
+    };
+    for (const KeyMapping& mapping : mappings) {
+        if (ImGui::IsKeyPressed(mapping.key, mapping.repeat)) {
+            DispatchKeyToPage(
+                mapping.virtualKey, mapping.name, mapping.code, modifiers, mapping.text);
+        }
+    }
+}
+
 void DrawPanel(const Rect& bounds) {
     const float width = bounds.right - bounds.left;
     const float height = bounds.bottom - bounds.top;
     if (width <= 0.0f || height <= 0.0f) return;
 
-    std::lock_guard<std::mutex> lock(ActiveState().mutex);
-    ImGui::SetCursorScreenPos(ImVec2(bounds.left, bounds.top));
-    if (ActiveState().texture && ActiveState().previewReady) {
-        ImGui::Image(reinterpret_cast<ImTextureID>(ActiveState().texture), ImVec2(width, height));
-        return;
+    bool hasPreview = false;
+    {
+        std::lock_guard<std::mutex> lock(ActiveState().mutex);
+        ImGui::SetCursorScreenPos(ImVec2(bounds.left, bounds.top));
+        if (ActiveState().texture && ActiveState().previewReady) {
+            ImGui::Image(reinterpret_cast<ImTextureID>(ActiveState().texture), ImVec2(width, height));
+            hasPreview = true;
+        }
     }
-
-    ImDrawList* drawList = ImGui::GetWindowDrawList();
-    const ImVec2 minimum(bounds.left, bounds.top);
-    const ImVec2 maximum(bounds.left + width, bounds.top + height);
-    drawList->AddRectFilled(minimum, maximum, IM_COL32(18, 20, 26, 235));
-    drawList->AddText(ImVec2(minimum.x + 14.0f, minimum.y + 14.0f), IM_COL32(190, 196, 210, 255), "...");
-    ImGui::Dummy(ImVec2(width, height));
+    if (!hasPreview) {
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        const ImVec2 minimum(bounds.left, bounds.top);
+        const ImVec2 maximum(bounds.left + width, bounds.top + height);
+        drawList->AddRectFilled(minimum, maximum, IM_COL32(18, 20, 26, 235));
+        drawList->AddText(ImVec2(minimum.x + 14.0f, minimum.y + 14.0f), IM_COL32(190, 196, 210, 255), "...");
+        ImGui::Dummy(ImVec2(width, height));
+    }
+    ForwardCaptureKeyboard();
 }
 
 void ForwardPanelInput(const Rect& bounds, Vec2 mouse, bool mouseDown, float wheelDelta) {
@@ -1730,6 +2228,7 @@ void ForwardPanelInput(const Rect& bounds, Vec2 mouse, bool mouseDown, float whe
     const float y = std::clamp((mouse.y - bounds.top) * pageHeight / height, 0.0f, pageHeight - 1.0f);
 
     const bool clickEdge = mouseDown && !ActiveState().previousMouseDown;
+    const bool releaseEdge = !mouseDown && ActiveState().previousMouseDown;
     ActiveState().previousMouseDown = mouseDown;
 
     const unsigned long long now = static_cast<unsigned long long>(Platform::MonotonicMilliseconds());
@@ -1742,15 +2241,19 @@ void ForwardPanelInput(const Rect& bounds, Vec2 mouse, bool mouseDown, float whe
         ActiveState().lastForwardedMoveY = y;
         ActiveState().lastForwardedMoveAt = now;
         ActiveState().forwardedMoveValid = true;
-        char script[512]{};
-        std::snprintf(script, sizeof(script),
-            "(function(){var e=document.elementFromPoint(%.1f,%.1f);if(!e)return;"
-            "e.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,cancelable:true,clientX:%.1f,clientY:%.1f,view:window}));})()",
-            x, y, x, y);
-        ExecuteScript(script);
+        if (ActiveState().devToolsUnavailable) {
+            char script[512]{};
+            std::snprintf(script, sizeof(script),
+                "(function(){var e=document.elementFromPoint(%.1f,%.1f);if(!e)return;"
+                "e.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,cancelable:true,clientX:%.1f,clientY:%.1f,view:window}));})()",
+                x, y, x, y);
+            ExecuteScript(script);
+        } else {
+            DispatchMouseToPage("mouseMoved", x, y, "none", mouseDown ? 1 : 0, 0);
+        }
     }
 
-    if (clickEdge) {
+    if (clickEdge && ActiveState().devToolsUnavailable) {
         char script[512]{};
         std::snprintf(script, sizeof(script),
             "(function(){var e=document.elementFromPoint(%.1f,%.1f);if(!e)return;"
@@ -1762,7 +2265,24 @@ void ForwardPanelInput(const Rect& bounds, Vec2 mouse, bool mouseDown, float whe
             x, y, x, y);
         ExecuteScript(script);
     }
-    if (wheelDelta != 0.0f) {
+    if (!ActiveState().devToolsUnavailable) {
+        if (clickEdge) {
+            DispatchMouseToPage("mousePressed", x, y, "left", 1, 1);
+            // 点击可能把焦点移到输入框，立刻重新探测，避免热键误判
+            ActiveState().lastFocusPollAt = 0;
+        }
+        if (releaseEdge) {
+            DispatchMouseToPage("mouseReleased", x, y, "left", 0, 1);
+        }
+        if (wheelDelta != 0.0f) {
+            char parameters[192]{};
+            std::snprintf(parameters, sizeof(parameters),
+                "{\"type\":\"mouseWheel\",\"x\":%.2f,\"y\":%.2f,\"deltaX\":0,\"deltaY\":%.2f}",
+                static_cast<double>(x), static_cast<double>(y),
+                static_cast<double>(-wheelDelta * 120.0f));
+            CallDevToolsProtocol("Input.dispatchMouseEvent", parameters);
+        }
+    } else if (wheelDelta != 0.0f) {
         char script[128]{};
         std::snprintf(script, sizeof(script), "window.scrollBy(0,%.0f);", static_cast<double>(-wheelDelta * 120.0f));
         ExecuteScript(script);
@@ -1901,6 +2421,13 @@ bool UsesCaptureMode(WebViewId id) {
     if (!state) return false;
     ScopedState scope(state, id);
     return UsesCaptureMode();
+}
+
+bool IsTextInputFocused(WebViewId id) {
+    WebViewState* state = FindState(id);
+    if (!state) return false;
+    ScopedState scope(state, id);
+    return IsTextInputFocused();
 }
 
 void DrawPanel(WebViewId id, const Rect& bounds) {

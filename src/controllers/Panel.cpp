@@ -14,6 +14,10 @@
 #include <XBase/WebBridge.h>
 #include <XBase/WebView.h>
 
+#if defined(XBASE_RUNTIME_DLL)
+#include "../plugins/PluginEngine.h"
+#endif
+
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
@@ -37,6 +41,15 @@ constexpr const char* kVirtualHost = "xbase.panel";
 constexpr const char* kPageFile = "index.html";
 constexpr const char* kPanelFolder = "Library\\panel\\";
 constexpr Input::Hotkey kPanelHotkey{Input::Key::P, 0};
+
+bool HostOwnsRender() {
+#if defined(XBASE_RUNTIME_DLL)
+    const XBase::Plugins::Host* host = XBase::Plugins::CurrentHost();
+    return host && host->HostDrivesRender();
+#else
+    return false;
+#endif
+}
 
 struct Binding {
     ValueRead read;
@@ -429,7 +442,7 @@ Section ParseSection(const Json::Value& value) {
     section.label = value["label"].AsString();
     section.hint = value["hint"].AsString();
     section.columns = value["columns"].AsInt(1);
-    section.inlineLayout = value["inline"].AsBool(false);
+    section.inlineLayout = value["inline"].AsBool(value["inlineLayout"].AsBool(false));
     section.capability = CapabilityFromJson(value["capability"]);
 
     const Json::Value& controls = value["controls"];
@@ -512,66 +525,85 @@ Json::Value OnSchema(const Json::Value&) {
 
 Json::Value OnGet(const Json::Value& params) {
     const std::string id = params["id"].AsString();
-    std::lock_guard<std::mutex> lock(g_mutex);
-    const Binding* binding = FindBinding(id);
-    if (!binding || !binding->read) {
-        return FailedValue("未绑定的控件: " + id);
+    ValueRead read;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        const Binding* binding = FindBinding(id);
+        if (!binding || !binding->read) {
+            return FailedValue("未绑定的控件: " + id);
+        }
+        read = binding->read;
     }
 
     Json::Value result;
     result.Set("ok", Json::Value(true));
-    result.Set("value", Json::Value(binding->read()));
+    result.Set("value", Json::Value(read()));
     return result;
 }
 
 Json::Value OnSet(const Json::Value& params) {
     const std::string id = params["id"].AsString();
-    std::lock_guard<std::mutex> lock(g_mutex);
-    Binding* binding = FindBinding(id);
-    if (!binding || !binding->write) {
-        return FailedValue("未绑定的控件: " + id);
-    }
-
     const Json::Value& value = params["value"];
     const double next = value.IsBool() ? (value.AsBool() ? 1.0 : 0.0) : value.AsNumber(0.0);
-    binding->write(next);
+    ValueWrite write;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        Binding* binding = FindBinding(id);
+        if (!binding || !binding->write) {
+            return FailedValue("未绑定的控件: " + id);
+        }
+        write = binding->write;
+    }
+    write(next);
     return OkValue();
 }
 
 Json::Value OnGetText(const Json::Value& params) {
     const std::string id = params["id"].AsString();
-    std::lock_guard<std::mutex> lock(g_mutex);
-    const Binding* binding = FindBinding(id);
-    if (!binding || !binding->textRead) {
-        return FailedValue("未绑定的文本控件: " + id);
+    TextRead read;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        const Binding* binding = FindBinding(id);
+        if (!binding || !binding->textRead) {
+            return FailedValue("未绑定的文本控件: " + id);
+        }
+        read = binding->textRead;
     }
 
     Json::Value result;
     result.Set("ok", Json::Value(true));
-    result.Set("value", Json::Value(binding->textRead()));
+    result.Set("value", Json::Value(read()));
     return result;
 }
 
 Json::Value OnSetText(const Json::Value& params) {
     const std::string id = params["id"].AsString();
-    std::lock_guard<std::mutex> lock(g_mutex);
-    Binding* binding = FindBinding(id);
-    if (!binding || !binding->textWrite) {
-        return FailedValue("未绑定的文本控件: " + id);
+    const std::string value = params["value"].AsString();
+    TextWrite write;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        Binding* binding = FindBinding(id);
+        if (!binding || !binding->textWrite) {
+            return FailedValue("未绑定的文本控件: " + id);
+        }
+        write = binding->textWrite;
     }
-
-    binding->textWrite(params["value"].AsString());
+    write(value);
     return OkValue();
 }
 
 Json::Value OnRun(const Json::Value& params) {
     const std::string id = params["id"].AsString();
-    std::lock_guard<std::mutex> lock(g_mutex);
-    Binding* binding = FindBinding(id);
-    if (!binding || !binding->run) {
-        return FailedValue("未绑定的控件: " + id);
+    ActionFn run;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        Binding* binding = FindBinding(id);
+        if (!binding || !binding->run) {
+            return FailedValue("未绑定的控件: " + id);
+        }
+        run = binding->run;
     }
-    binding->run();
+    run();
     return OkValue();
 }
 
@@ -907,6 +939,11 @@ bool Mount(const ModSpec& spec) {
     return true;
 }
 
+bool MountJson(const char* specJson) {
+    if (!specJson || !specJson[0]) return false;
+    return Mount(SpecFromJson(Json::Value::Parse(specJson)));
+}
+
 void Unmount(const std::string& modId) {
     if (modId.empty()) return;
 
@@ -1037,7 +1074,7 @@ bool Show(const std::string& modId) {
         g_webViewId = WebView::Create();
     }
 
-    if (!Hooks::IsInitialized() && !Hooks::Init()) {
+    if (!Hooks::IsInitialized() && !HostOwnsRender() && !Hooks::Init()) {
         // XMenu 可能已经在另一个静态 XBase 副本里持有 D3D 钩子；
         // 此时继续创建 WebView，窗口模式仍可直接显示，不能阻止 Panel 打开。
         Log::Warn("Panel: 当前模块未持有渲染钩子，继续创建 WebView");
@@ -1183,13 +1220,13 @@ void UnmountName(const char* modId) {
 }
 
 int BindValueRaw(const char* controlId, double (*read)(void*), void (*write)(double, void*), void* userData) {
-    if (!controlId || !read || !write) return 0;
+    if (!controlId || (!read && !write)) return 0;
 
     std::lock_guard<std::mutex> lock(g_mutex);
     Binding* binding = FindBinding(controlId);
     if (!binding) return 0;
-    binding->read = [read, userData] { return read(userData); };
-    binding->write = [write, userData](double value) { write(value, userData); };
+    if (read) binding->read = [read, userData] { return read(userData); };
+    if (write) binding->write = [write, userData](double value) { write(value, userData); };
     return 1;
 }
 
@@ -1208,21 +1245,25 @@ int BindTextRaw(
     int (*read)(char*, std::uint32_t, void*),
     void (*write)(const char*, void*),
     void* userData) {
-    if (!controlId || !read || !write) return 0;
+    if (!controlId || (!read && !write)) return 0;
 
     std::lock_guard<std::mutex> lock(g_mutex);
     Binding* binding = FindBinding(controlId);
     if (!binding) return 0;
-    binding->textRead = [read, userData] {
-        const int needed = read(nullptr, 0, userData);
-        if (needed <= 1) return std::string();
-        std::string value(static_cast<std::size_t>(needed - 1), '\0');
-        read(value.data(), static_cast<std::uint32_t>(value.size() + 1), userData);
-        return value;
-    };
-    binding->textWrite = [write, userData](const std::string& value) {
-        write(value.c_str(), userData);
-    };
+    if (read) {
+        binding->textRead = [read, userData] {
+            const int needed = read(nullptr, 0, userData);
+            if (needed <= 1) return std::string();
+            std::string value(static_cast<std::size_t>(needed - 1), '\0');
+            read(value.data(), static_cast<std::uint32_t>(value.size() + 1), userData);
+            return value;
+        };
+    }
+    if (write) {
+        binding->textWrite = [write, userData](const std::string& value) {
+            write(value.c_str(), userData);
+        };
+    }
     return 1;
 }
 

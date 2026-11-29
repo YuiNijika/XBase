@@ -1,0 +1,16 @@
+{
+  "name": "@xbase/plugin-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Type definitions and build helper for XBase XPlugins",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "npm run build:template && npm run build:performance",
+    "build:template": "tsc -p template/tsconfig.json",
+    "build:performance": "tsc -p ../../plugins/performance/tsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0"
+  }
+}

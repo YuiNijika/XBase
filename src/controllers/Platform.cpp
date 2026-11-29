@@ -3,12 +3,16 @@
 #include <chrono>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <vector>
 #include <windows.h>
 #include <shellapi.h>
 #include <urlmon.h>
+#include <winhttp.h>
+
+#pragma comment(lib, "winhttp.lib")
 
 #pragma comment(lib, "urlmon.lib")
 
@@ -182,6 +186,16 @@ std::string ModDirectory(const char* modName) { return RuntimeDirectory(modName)
 std::string ModConfigPath(const char* modName) { return RuntimeConfigPath(modName); }
 std::string ModLogPath(const char* modName) { return RuntimeLogPath(modName); }
 
+std::string PluginsDirectory() {
+    return XBaseDirectory() + "Plugins\\";
+}
+
+std::string PluginDirectory(const char* pluginId) {
+    const std::string id = (pluginId && pluginId[0]) ? pluginId : "";
+    if (id.empty()) return PluginsDirectory();
+    return PluginsDirectory() + id + "\\";
+}
+
 bool IsWindows10OrNewer() {
     // RtlGetVersion 不受兼容性清单影响，能拿到真实版本号
     struct OsVersionInfo {
@@ -211,8 +225,30 @@ bool IsModuleLoaded(const char* moduleName) {
 
 bool EnsureDirectory(const std::string& path) {
     if (path.empty()) return false;
-    if (CreateDirectoryW(Utf8ToWide(path).c_str(), nullptr)) return true;
-    return GetLastError() == ERROR_ALREADY_EXISTS;
+    const std::wstring wide = Utf8ToWide(path);
+    if (wide.empty()) return false;
+
+    // CreateFile 的目录参数经常是 XBase\Mods\Name 这样的多级路径；
+    // 单层 CreateDirectory 在干净安装下会因父目录不存在而失败。
+    std::wstring current;
+    current.reserve(wide.size());
+    for (std::size_t index = 0; index < wide.size(); ++index) {
+        current.push_back(wide[index]);
+        const bool separator = wide[index] == L'\\' || wide[index] == L'/';
+        const bool driveRoot = index == 2 && wide.size() > 2 && wide[1] == L':';
+        if ((!separator && index + 1 != wide.size()) || driveRoot) continue;
+
+        const DWORD attributes = GetFileAttributesW(current.c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES) {
+            if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) return false;
+            continue;
+        }
+        if (!CreateDirectoryW(current.c_str(), nullptr) &&
+            GetLastError() != ERROR_ALREADY_EXISTS) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool DirectoryExists(const std::string& path) {
@@ -231,24 +267,82 @@ bool DownloadText(const char* url, std::string& output) {
     output.clear();
     if (!url || !url[0]) return false;
 
-    IStream* stream = nullptr;
-    if (FAILED(URLOpenBlockingStreamW(nullptr, Utf8ToWide(url).c_str(), &stream, 0, nullptr)) || !stream) {
+    const std::wstring wideUrl = Utf8ToWide(url);
+    if (wideUrl.empty()) return false;
+
+    URL_COMPONENTS components{};
+    components.dwStructSize = sizeof(components);
+    wchar_t host[256]{};
+    wchar_t path[4096]{};
+    components.lpszHostName = host;
+    components.dwHostNameLength = static_cast<DWORD>(std::size(host));
+    components.lpszUrlPath = path;
+    components.dwUrlPathLength = static_cast<DWORD>(std::size(path));
+    if (!WinHttpCrackUrl(wideUrl.c_str(), 0, 0, &components)) return false;
+
+    HINTERNET session = WinHttpOpen(
+        L"XBase/1.0",
+        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+        WINHTTP_NO_PROXY_NAME,
+        WINHTTP_NO_PROXY_BYPASS,
+        0);
+    if (!session) return false;
+    WinHttpSetTimeouts(session, 5000, 5000, 5000, 10000);
+
+    HINTERNET connection = WinHttpConnect(session, host, components.nPort, 0);
+    if (!connection) {
+        WinHttpCloseHandle(session);
         return false;
     }
 
-    char buffer[4096];
-    ULONG bytesRead = 0;
+    const DWORD flags = components.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
+    HINTERNET request = WinHttpOpenRequest(
+        connection,
+        L"GET",
+        path,
+        nullptr,
+        WINHTTP_NO_REFERER,
+        WINHTTP_DEFAULT_ACCEPT_TYPES,
+        flags);
+    if (!request) {
+        WinHttpCloseHandle(connection);
+        WinHttpCloseHandle(session);
+        return false;
+    }
+
     bool success = true;
-    do {
-        const HRESULT result = stream->Read(buffer, sizeof(buffer), &bytesRead);
-        if (FAILED(result)) {
+    if (!WinHttpSendRequest(
+            request,
+            WINHTTP_NO_ADDITIONAL_HEADERS,
+            0,
+            WINHTTP_NO_REQUEST_DATA,
+            0,
+            0,
+            0)
+        || !WinHttpReceiveResponse(request, nullptr)) {
+        success = false;
+    }
+
+    char buffer[4096];
+    DWORD bytesRead = 0;
+    while (success) {
+        DWORD available = 0;
+        if (!WinHttpQueryDataAvailable(request, &available)) {
+            success = false;
+            break;
+        }
+        if (available == 0) break;
+        const DWORD chunk = available < sizeof(buffer) ? available : static_cast<DWORD>(sizeof(buffer));
+        if (!WinHttpReadData(request, buffer, chunk, &bytesRead)) {
             success = false;
             break;
         }
         output.append(buffer, bytesRead);
-    } while (bytesRead != 0);
+    }
 
-    stream->Release();
+    WinHttpCloseHandle(request);
+    WinHttpCloseHandle(connection);
+    WinHttpCloseHandle(session);
     if (!success || output.empty()) {
         output.clear();
         return false;
@@ -351,7 +445,8 @@ bool ReadModuleResource(int resourceId, std::string& output) {
         return false;
     }
 
-    HRSRC resource = FindResourceA(module, MAKEINTRESOURCEA(resourceId), RT_RCDATA);
+    HRSRC resource = FindResourceA(module, MAKEINTRESOURCEA(resourceId),
+        MAKEINTRESOURCEA(10));
     if (!resource) return false;
     HGLOBAL loaded = LoadResource(module, resource);
     if (!loaded) return false;

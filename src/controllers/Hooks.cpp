@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <cstring>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -44,6 +45,7 @@ std::uint64_t g_nextDrawCallbackId = 1;
 bool g_menuVisible = false;
 bool g_backgroundInputActive = false;
 bool g_backgroundRenderActive = false;
+std::atomic<bool> g_notificationRenderActive{false};
 float g_wheelDelta = 0.0f;
 std::atomic<bool> g_wheelSuppressed{false};
 std::atomic<bool> g_middleSuppressed{false};
@@ -197,6 +199,7 @@ const std::vector<std::function<void()>>& SnapshotDrawCallbacks() {
 struct InputPatchSnapshot {
     uintptr_t address = 0;
     std::array<unsigned char, 5> bytes{};
+    std::array<unsigned char, 5> applied{};
     std::size_t size = 0;
     bool captured = false;
 };
@@ -205,7 +208,14 @@ std::array<InputPatchSnapshot, 4> g_inputPatches;
 
 void CaptureInputPatch(InputPatchSnapshot& patch) {
     if (patch.captured || patch.address == 0 || patch.size == 0) return;
-    plugin::patch::GetRaw(patch.address, patch.bytes.data(), patch.size);
+    std::array<unsigned char, 5> current{};
+    plugin::patch::GetRaw(patch.address, current.data(), patch.size);
+    if (std::memcmp(current.data(), patch.applied.data(), patch.size) == 0) {
+        // 另一个模块（例如共享运行时的面板）已经写入同样的补丁，本模块只借用，不负责还原
+        patch.captured = false;
+        return;
+    }
+    patch.bytes = current;
     patch.captured = true;
 }
 
@@ -216,12 +226,31 @@ void RestoreInputPatch(InputPatchSnapshot& patch) {
 }
 
 void ConfigureInputPatches() {
+    // 共享运行时在宿主接管渲染时不会走 InitRenderRuntime，必须保证补丁表在首次封锁时就已配置
+    static bool configured = false;
+    if (configured) return;
+    configured = true;
 #if defined(GTASA)
-    g_inputPatches = {{{0x6194A0, {}, 1, false}, {0x541DD7, {}, 5, false}, {0x4EB731, {}, 1, false}, {0x4EB75A, {}, 1, false}}};
+    g_inputPatches = {{
+        {0x6194A0, {}, {0xC3}, 1, false},
+        {0x541DD7, {}, {0x90, 0x90, 0x90, 0x90, 0x90}, 5, false},
+        {0x4EB731, {}, {0xEB}, 1, false},
+        {0x4EB75A, {}, {0xEB}, 1, false},
+    }};
 #elif defined(GTAVC)
-    g_inputPatches = {{{0x6020A0, {}, 1, false}, {0x4AB6CA, {}, 5, false}, {}, {}}};
+    g_inputPatches = {{
+        {0x6020A0, {}, {0xC3}, 1, false},
+        {0x4AB6CA, {}, {0x90, 0x90, 0x90, 0x90, 0x90}, 5, false},
+        {},
+        {},
+    }};
 #elif defined(GTA3)
-    g_inputPatches = {{{0x580D20, {}, 1, false}, {0x49272F, {}, 5, false}, {}, {}}};
+    g_inputPatches = {{
+        {0x580D20, {}, {0xC3}, 1, false},
+        {0x49272F, {}, {0x90, 0x90, 0x90, 0x90, 0x90}, 5, false},
+        {},
+        {},
+    }};
 #else
     g_inputPatches = {};
 #endif
@@ -853,6 +882,7 @@ void MaintainWindowMode() {
 }
 
 void ApplyGameInputBlock(bool blocked, bool allowReleaseGate = true) {
+    ConfigureInputPatches();
     if (allowReleaseGate && !blocked && g_gameInputBlocked && AnyMenuKeyDown()) {
         blocked = true;
     }
@@ -897,7 +927,10 @@ bool WantsInput() {
 }
 
 bool WantsRender() {
-    return g_menuVisible || g_backgroundInputActive || g_backgroundRenderActive;
+    return g_menuVisible
+        || g_backgroundInputActive
+        || g_backgroundRenderActive
+        || g_notificationRenderActive.load(std::memory_order_acquire);
 }
 
 void ReleaseCursor() {
@@ -1271,6 +1304,7 @@ void Shutdown() {
     g_menuVisible = false;
     g_backgroundInputActive = false;
     g_backgroundRenderActive = false;
+    g_notificationRenderActive.store(false, std::memory_order_release);
     ApplyGameInputBlock(false, false);
 
     if (g_window && g_originalWndProc) {
@@ -1444,6 +1478,14 @@ bool IsBackgroundRenderActive() {
 #endif
 }
 
+void SetNotificationRenderActive(bool active) {
+    g_notificationRenderActive.store(active, std::memory_order_release);
+}
+
+bool IsNotificationRenderActive() {
+    return g_notificationRenderActive.load(std::memory_order_acquire);
+}
+
 void MaintainInputState() {
 #if defined(XBASE_WITH_KIERO)
     ApplyGameInputBlock(WantsInput());
@@ -1581,6 +1623,14 @@ void GetDisplaySize(float& width, float& height) {
         width = size.x;
         height = size.y;
     }
+#endif
+}
+
+bool IsGameFullscreen() {
+#if defined(XBASE_WITH_KIERO)
+    return RsGlobal.ps != nullptr && RsGlobal.ps->fullScreen != FALSE;
+#else
+    return false;
 #endif
 }
 

@@ -8,6 +8,8 @@
 #include "CStreaming.h"
 #include "CCamera.h"
 #include "CCutsceneMgr.h"
+#include "CTheScripts.h"
+#include "CUserDisplay.h"
 #include "FxManager_c.h"
 #include "FxSystem_c.h"
 #include "extensions/ScriptCommands.h"
@@ -20,6 +22,7 @@ std::vector<FxSystem_c*> s_particleSystems;
 std::string s_activeAnimationGroup;
 std::string s_pendingAnimationGroup;
 DWORD s_pendingAnimationRemoveAt = 0;
+int s_lastMissionId = 0;
 
 struct CutsceneRestoreState {
     bool owned = false;
@@ -288,9 +291,36 @@ const char* GetMissionStatus() {
 
 bool FailMission() {
     if (!FindPlayerPed()) return false;
-    *reinterpret_cast<int*>(0xC8D4C0) = 3;
-    *reinterpret_cast<bool*>(0x96918C) = true;
+    // FailCurrentMission 是引擎用来中止当前任务脚本的官方开关
+    CTheScripts::FailCurrentMission = 1;
+    s_lastMissionId = 0;
     return true;
+}
+
+bool AbortMission() {
+    return FailMission();
+}
+
+bool PassMission() {
+    if (!FindPlayerPed()) return false;
+    if (!CTheScripts::IsPlayerOnAMission()) return false;
+    // 依次走引擎的任务通过流程：登记通过、播放通过音效、结束当前任务
+    if (s_lastMissionId > 0) {
+        plugin::Command<plugin::Commands::REGISTER_MISSION_PASSED>(s_lastMissionId);
+    }
+    plugin::Command<plugin::Commands::PLAY_MISSION_PASSED_TUNE>();
+    plugin::Command<plugin::Commands::MISSION_HAS_FINISHED>();
+    s_lastMissionId = 0;
+    return true;
+}
+
+bool SetMissionTimerFrozen(bool frozen) {
+    CUserDisplay::OnscnTimer.m_bPaused = frozen;
+    return true;
+}
+
+bool IsMissionTimerFrozen() {
+    return CUserDisplay::OnscnTimer.m_bPaused;
 }
 
 bool StartMission(int missionId) {
@@ -307,6 +337,7 @@ bool StartMission(int missionId) {
     // 通缉状态会跟随任务脚本 先清空再载入
     player->SetWantedLevel(0);
     plugin::Command<plugin::Commands::LOAD_AND_LAUNCH_MISSION_INTERNAL>(missionId);
+    s_lastMissionId = missionId;
     return true;
 }
 

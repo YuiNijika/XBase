@@ -1,7 +1,9 @@
 #include <XBase/Json.h>
 #include <XBase/Platform.h>
-#include <sstream>
+#include <charconv>
 #include <cctype>
+#include <cmath>
+#include <cstring>
 
 namespace XBase::Json {
 
@@ -36,6 +38,22 @@ const Value& Value::operator[](size_t index) const {
     if (type != Array) return nullValue;
     const auto& arr = std::get<std::vector<Value>>(data);
     return index < arr.size() ? arr[index] : nullValue;
+}
+
+Value& Value::operator[](const std::string& key) {
+    if (type != Object) {
+        type = Object;
+        data = std::unordered_map<std::string, Value>();
+    }
+    return std::get<std::unordered_map<std::string, Value>>(data)[key];
+}
+
+Value& Value::operator[](size_t index) {
+    static Value nullValue;
+    if (type != Array) return nullValue;
+    auto& arr = std::get<std::vector<Value>>(data);
+    if (index >= arr.size()) return nullValue;
+    return arr[index];
 }
 
 Value& Value::Set(const std::string& key, const Value& val) {
@@ -86,6 +104,14 @@ std::string Escape(const std::string& s) {
     return out;
 }
 
+std::string FormatNumber(double value) {
+    if (!std::isfinite(value)) return "null";
+    char buffer[64]{};
+    const std::to_chars_result result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+    if (result.ec != std::errc{}) return "0";
+    return std::string(buffer, result.ptr);
+}
+
 std::string Value::Serialize(bool pretty, int indent) const {
     std::string pad;
     if (pretty) pad = std::string(static_cast<size_t>(indent) * 2, ' ');
@@ -96,7 +122,7 @@ std::string Value::Serialize(bool pretty, int indent) const {
     case Bool:
         return std::get<bool>(data) ? "true" : "false";
     case Number:
-        return std::to_string(std::get<double>(data));
+        return FormatNumber(std::get<double>(data));
     case String:
         return Escape(std::get<std::string>(data));
     case Array: {
@@ -264,28 +290,62 @@ struct Parser {
                         Fail();
                         return {};
                     }
-                    unsigned int cp = 0;
-                    for (int i = 0; i < 4; i++) {
-                        char h = input[pos++];
-                        cp *= 16;
-                        if (h >= '0' && h <= '9') cp += h - '0';
-                        else if (h >= 'a' && h <= 'f') cp += h - 'a' + 10;
-                        else if (h >= 'A' && h <= 'F') cp += h - 'A' + 10;
-                        else {
-                            Fail();
-                            return {};
+                    const auto hexValue = [](char h) -> int {
+                        if (h >= '0' && h <= '9') return h - '0';
+                        if (h >= 'a' && h <= 'f') return h - 'a' + 10;
+                        if (h >= 'A' && h <= 'F') return h - 'A' + 10;
+                        return -1;
+                    };
+                    const auto readHex4 = [&](unsigned int& out) {
+                        if (pos + 4 > input.size()) return false;
+                        unsigned int value = 0;
+                        for (int i = 0; i < 4; i++) {
+                            const int digit = hexValue(input[pos++]);
+                            if (digit < 0) return false;
+                            value = value * 16 + static_cast<unsigned int>(digit);
                         }
+                        out = value;
+                        return true;
+                    };
+                    const auto appendUtf8 = [&](unsigned int cp) {
+                        if (cp < 0x80) {
+                            s += static_cast<char>(cp);
+                        } else if (cp < 0x800) {
+                            s += static_cast<char>(0xC0 | (cp >> 6));
+                            s += static_cast<char>(0x80 | (cp & 0x3F));
+                        } else if (cp < 0x10000) {
+                            s += static_cast<char>(0xE0 | (cp >> 12));
+                            s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+                            s += static_cast<char>(0x80 | (cp & 0x3F));
+                        } else {
+                            s += static_cast<char>(0xF0 | (cp >> 18));
+                            s += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+                            s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+                            s += static_cast<char>(0x80 | (cp & 0x3F));
+                        }
+                    };
+
+                    unsigned int cp = 0;
+                    if (!readHex4(cp)) {
+                        Fail();
+                        return {};
                     }
-                    if (cp < 0x80) {
-                        s += static_cast<char>(cp);
-                    } else if (cp < 0x800) {
-                        s += static_cast<char>(0xC0 | (cp >> 6));
-                        s += static_cast<char>(0x80 | (cp & 0x3F));
-                    } else {
-                        s += static_cast<char>(0xE0 | (cp >> 12));
-                        s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-                        s += static_cast<char>(0x80 | (cp & 0x3F));
+                    if (cp >= 0xD800 && cp <= 0xDBFF) {
+                        unsigned int low = 0;
+                        if (pos + 6 <= input.size() && input[pos] == '\\' && input[pos + 1] == 'u') {
+                            pos += 2;
+                            if (!readHex4(low) || low < 0xDC00 || low > 0xDFFF) {
+                                Fail();
+                                return {};
+                            }
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                        } else {
+                            cp = 0xFFFD;
+                        }
+                    } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                        cp = 0xFFFD;
                     }
+                    appendUtf8(cp);
                     break;
                 }
                 default:

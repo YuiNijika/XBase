@@ -219,6 +219,10 @@ custom.styleFile = "ui/custom.css";
 | Panel | ✅ | ✅ | ✅ |
 | Overlay | ◐ | ◐ | ◐ |
 
+> GTA III 只在窗口化或无边框模式下启用 WebView2：独占全屏交换链会永久盖住 HWND 叠层，
+> 此时 `Capability::WebView` 仍声明支持，但运行时会跳过浏览器进程并回退 ImGui；
+> 切换显示模式后需要重启游戏生效。
+
 ### FeatureCapability
 
 #### 玩家 / 行人
@@ -305,7 +309,7 @@ custom.styleFile = "ui/custom.css";
 | 只链入口库的宿主 LNK2019 | `Bootstrap.cpp` 引了新 controller，补 premake 的 `ENTRY_SUPPORT_SOURCES` |
 | 面板打不开 | `XBase\Library\panel\index.html` 是否存在，机器上有没有 WebView2 运行时 |
 
-日志在 `XBase\Mods\<模组名>\debug.log`。旧版 XBase viewer 已废弃，不再随 SDK 构建；直接查看日志文件或使用游戏内诊断入口。
+日志在 `XBase\Mods\<模组名>\debug.log`。`Error` 默认附带调用栈，`Trace` / `ErrorWithTrace` 可主动输出调用栈。Release 构建会从 plugin-sdk 生成 `XBase\Library\symbols\<模块名>.sym`，把游戏地址还原成“函数名 + 段内偏移”；旧版 XBase viewer 已废弃，不再随 SDK 构建。
 
 ## 文档
 

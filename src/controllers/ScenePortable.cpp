@@ -24,6 +24,22 @@ bool FailMission() {
     return Detail::SceneBackend::FailMission();
 }
 
+bool AbortMission() {
+    return Detail::SceneBackend::FailMission();
+}
+
+bool PassMission() {
+    return Detail::SceneBackend::PassMission();
+}
+
+bool SetMissionTimerFrozen(bool frozen) {
+    return Detail::SceneBackend::SetMissionTimerFrozen(frozen);
+}
+
+bool IsMissionTimerFrozen() {
+    return Detail::SceneBackend::IsMissionTimerFrozen();
+}
+
 bool StartMission(int missionId) {
     return Detail::SceneBackend::StartMission(missionId);
 }

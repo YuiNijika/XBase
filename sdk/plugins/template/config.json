@@ -1,0 +1,14 @@
+{
+  "settings": {
+    "overlay": true,
+    "detailed": true,
+    "position": "right",
+    "profile": 1,
+    "layers": 7,
+    "accent": 5234872,
+    "sampleMs": 500,
+    "history": 120,
+    "caption": "插件模板",
+    "note": ""
+  }
+}

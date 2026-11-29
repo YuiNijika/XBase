@@ -37,6 +37,29 @@ workspace "XBase"
         "_CRT_NON_CONFORMING_SWPRINTFS",
     }
 
+-- QuickJS-ng amalgam，只随共享运行时分发。每个游戏进程一套插件引擎。
+project "QuickJS"
+    kind "StaticLib"
+    targetname "QuickJS"
+    language "C"
+    files {
+        "third_party/quickjs/quickjs.h",
+        "third_party/quickjs/quickjs-amalgam.c",
+        "third_party/quickjs/LICENSE"
+    }
+    includedirs { "third_party/quickjs" }
+    buildoptions { "/std:c11", "/experimental:c11atomics", "/utf-8", "/O2" }
+
+    filter "configurations:Debug"
+        defines { "DEBUG" }
+        optimize "Off"
+        symbols "On"
+    filter "configurations:Release"
+        defines { "NDEBUG" }
+        optimize "Speed"
+        symbols "Off"
+    filter {}
+
 -- 入口库会被 WHOLEARCHIVE 整包拉进 asi，且有的宿主只链入口库（例如 WebView2 的 loader），
 -- 所以 Bootstrap.cpp 用到的东西必须一起进来：挂载前要读 mod 清单做约束校验，
 -- 清单链路是 Package + Json + Platform，三者都只依赖 Win32 与标准库，不碰 plugin-sdk
@@ -312,7 +335,7 @@ local function add_runtime_target(projectName, targetName, sdkName, gameName, ga
         -- 静态库不需要解析符号，动态库必须把 plugin-sdk 链进来，
         -- 也只有这里链一份，mod 侧就不再各自带一份 plugin-sdk 全局
         libdirs { path.join(pluginSdkDir, "output", "lib") }
-        links { sdkLib }
+        links { sdkLib, "QuickJS" }
 
         if portable then
             files {
@@ -377,6 +400,8 @@ local function add_runtime_target(projectName, targetName, sdkName, gameName, ga
                 "src/controllers/TeleportPortable.cpp",
                 "src/Version.cpp",
                 "src/controllers/RuntimeExport.cpp",
+                "src/plugins/*.cpp",
+                "src/runtime/RuntimeDllMain.cpp",
                 "include/imgui/imgui.cpp",
                 "include/imgui/imgui_draw.cpp",
                 "include/imgui/imgui_tables.cpp",
@@ -401,6 +426,8 @@ local function add_runtime_target(projectName, targetName, sdkName, gameName, ga
                 "src/backends/RuntimeGuard_sa.cpp",
                 "src/Version.cpp",
                 "src/controllers/RuntimeExport.cpp",
+                "src/plugins/*.cpp",
+                "src/runtime/RuntimeDllMain.cpp",
                 "include/imgui/imgui.cpp",
                 "include/imgui/imgui_draw.cpp",
                 "include/imgui/imgui_tables.cpp",
@@ -453,7 +480,8 @@ local function add_runtime_target(projectName, targetName, sdkName, gameName, ga
             path.join(pluginSdkDir, "shared"),
             path.join(pluginSdkDir, "shared", "game"),
             path.join(pluginSdkDir, "shared", "dxsdk"),
-            path.join(pluginSdkDir, "stb")
+            path.join(pluginSdkDir, "stb"),
+            "third_party/quickjs"
         }
         defines {
             "XBASE_WITH_PLUGIN_SDK",

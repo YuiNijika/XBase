@@ -212,6 +212,7 @@ if /i "%CONFIG%"=="Release" (
     call :stage_sdk "..\III.VC.SA.WebView2"
     rem example 是 XBase 自己的子目录，不是兄弟工程，路径不带上级
     call :stage_sdk "example"
+    call :stage_symbols
     call :stage_panel
 )
 
@@ -289,6 +290,39 @@ if errorlevel 1 (
     exit /b 1
 )
 echo [Info] Staged React panel to build\bin\%CONFIG%\XBase\Library\panel
+exit /b 0
+
+rem ============================================================
+rem Generate game function symbols from plugin-sdk and ship them
+rem beside the XBase runtime. The log resolver loads these files
+rem lazily, so a missing symbol pack only degrades name quality.
+rem ============================================================
+:stage_symbols
+if not exist "tools\gen_game_symbols.py" exit /b 0
+if not defined PLUGIN_SDK_DIR exit /b 0
+
+set "SYMBOL_TARGET=build\bin\%CONFIG%\XBase\Library\symbols"
+echo Generating game function symbols from plugin-sdk...
+python "tools\gen_game_symbols.py" --plugin-sdk "!PLUGIN_SDK_DIR!" --output "symbols"
+if errorlevel 1 (
+    py -3 "tools\gen_game_symbols.py" --plugin-sdk "!PLUGIN_SDK_DIR!" --output "symbols"
+)
+if errorlevel 1 (
+    echo [Warning] Failed to generate game symbol files; using checked-in symbols.
+)
+
+dir /b "symbols\*.sym" >nul 2>nul
+if errorlevel 1 (
+    echo [Warning] No game symbol files found; stack traces will use fallback names.
+    exit /b 0
+)
+if not exist "%SYMBOL_TARGET%" mkdir "%SYMBOL_TARGET%"
+xcopy "symbols\*.sym" "%SYMBOL_TARGET%\" /Y /Q >nul
+if errorlevel 1 (
+    echo [Warning] Failed to stage game symbol files.
+    exit /b 0
+)
+echo [Info] Staged game symbol files to %SYMBOL_TARGET%
 exit /b 0
 
 :find_premake

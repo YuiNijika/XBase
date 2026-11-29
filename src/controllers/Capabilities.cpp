@@ -71,9 +71,21 @@ CapabilitySupport GetCapabilitySupport(Capability capability) {
     case Capability::Hooks:
     case Capability::Bounce:
     case Capability::Ui:
-    case Capability::WebView:
     case Capability::Panel:
         return CapabilitySupport::Supported;
+    case Capability::WebView:
+        // GTA III 只有窗口化/无边框时才允许网页叠层；全屏由 WebView 的运行时检查兜底。
+        return CapabilitySupport::Supported;
+    default:
+        return CapabilitySupport::Unsupported;
+    }
+#elif defined(XBASE_BACKEND_VI)
+    switch (capability) {
+    case Capability::Player:
+    case Capability::Vehicle:
+    case Capability::Teleport:
+    case Capability::Hooks:
+        return CapabilitySupport::Partial;
     default:
         return CapabilitySupport::Unsupported;
     }
@@ -159,6 +171,8 @@ CapabilitySupport GetCapabilitySupport(FeatureCapability capability) {
     case FeatureCapability::WeaponStatOverrides:
     case FeatureCapability::SceneAnimation:
     case FeatureCapability::SceneMission:
+    case FeatureCapability::SceneMissionTimer:
+    case FeatureCapability::SceneMissionPass:
     case FeatureCapability::TeleportBasic:
     case FeatureCapability::VisualHudRadar:
     case FeatureCapability::VisualFilter:
@@ -224,6 +238,7 @@ CapabilitySupport GetCapabilitySupport(FeatureCapability capability) {
     case FeatureCapability::VisualFilter:
     case FeatureCapability::BounceVehicles:
     case FeatureCapability::BouncePeople:
+    case FeatureCapability::SceneMissionTimer:
         return CapabilitySupport::Supported;
     case FeatureCapability::PlayerRuntimeEffects:
     case FeatureCapability::VehicleBasic:
@@ -234,6 +249,7 @@ CapabilitySupport GetCapabilitySupport(FeatureCapability capability) {
     case FeatureCapability::BulletAssistVehicleCollision:
     case FeatureCapability::BulletAssistFireSuppression:
     case FeatureCapability::SceneMission:
+    case FeatureCapability::SceneMissionPass:
     case FeatureCapability::WorldPickups:
         return CapabilitySupport::Partial;
     default:
@@ -278,13 +294,28 @@ CapabilitySupport GetCapabilitySupport(FeatureCapability capability) {
     // 透视边界框只依赖对象池与世界转屏幕，不需要挂钩
     case FeatureCapability::BulletAssistPedBounds:
     case FeatureCapability::BulletAssistVehicleBounds:
+    case FeatureCapability::SceneMissionTimer:
         return CapabilitySupport::Supported;
     case FeatureCapability::PlayerRuntimeEffects:
     case FeatureCapability::VehicleBasic:
     case FeatureCapability::VehicleColors:
     case FeatureCapability::VehicleCheats:
     case FeatureCapability::SceneMission:
+    case FeatureCapability::SceneMissionPass:
     case FeatureCapability::WorldPickups:
+        return CapabilitySupport::Partial;
+    default:
+        return CapabilitySupport::Unsupported;
+    }
+#elif defined(XBASE_BACKEND_VI)
+    switch (capability) {
+    case FeatureCapability::PlayerProofs:
+    case FeatureCapability::VehicleProofs:
+        return CapabilitySupport::Supported;
+    case FeatureCapability::PlayerBasicState:
+    case FeatureCapability::PlayerRuntimeEffects:
+    case FeatureCapability::VehicleBasic:
+    case FeatureCapability::TeleportBasic:
         return CapabilitySupport::Partial;
     default:
         return CapabilitySupport::Unsupported;

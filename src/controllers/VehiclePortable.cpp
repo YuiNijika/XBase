@@ -2,8 +2,10 @@
 
 #include "../backends/VehicleBackend.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <deque>
+#include <vector>
 #include <windows.h>
 
 namespace XBase::Vehicle {
@@ -29,48 +31,120 @@ void ResetSpawnSession() {
     s_events.clear();
 }
 
-Types::ProofState s_savedProofs;
-void* s_savedVehicle = nullptr;
-bool s_hasSavedProofs = false;
+struct TrackedVehicleState {
+    void* vehicle = nullptr;
+    Types::ProofState proofs;
+    bool proofsApplied = false;
+    bool heavyApplied = false;
+    bool watertightApplied = false;
+};
 
-void RestoreProofs() {
-    if (s_hasSavedProofs && Detail::VehicleBackend::IsValid(s_savedVehicle)) {
-        Detail::VehicleBackend::SetProofState(s_savedVehicle, s_savedProofs);
+std::vector<TrackedVehicleState> s_trackedVehicles;
+
+TrackedVehicleState* FindTrackedVehicle(void* vehicle) {
+    for (TrackedVehicleState& tracked : s_trackedVehicles) {
+        if (tracked.vehicle == vehicle) return &tracked;
     }
-    s_savedVehicle = nullptr;
-    s_hasSavedProofs = false;
+    return nullptr;
+}
+
+TrackedVehicleState& EnsureTrackedVehicle(void* vehicle) {
+    if (TrackedVehicleState* tracked = FindTrackedVehicle(vehicle)) return *tracked;
+    TrackedVehicleState tracked;
+    tracked.vehicle = vehicle;
+    tracked.proofs = Detail::VehicleBackend::GetProofState(vehicle);
+    s_trackedVehicles.push_back(tracked);
+    return s_trackedVehicles.back();
+}
+
+void RestoreTrackedVehicle(TrackedVehicleState& tracked) {
+    if (!tracked.vehicle || !Detail::VehicleBackend::IsValid(tracked.vehicle)) return;
+    if (tracked.proofsApplied) {
+        Detail::VehicleBackend::SetProofState(tracked.vehicle, tracked.proofs);
+    }
+    if (tracked.heavyApplied) Detail::VehicleBackend::SetHeavy(tracked.vehicle, false);
+    if (tracked.watertightApplied) {
+        Detail::VehicleBackend::SetWatertight(tracked.vehicle, false);
+    }
+}
+
+void RestoreAllTrackedVehicles() {
+    for (TrackedVehicleState& tracked : s_trackedVehicles) {
+        RestoreTrackedVehicle(tracked);
+    }
+    s_trackedVehicles.clear();
+}
+
+void RestoreOtherVehicles(void* keep) {
+    for (auto it = s_trackedVehicles.begin(); it != s_trackedVehicles.end();) {
+        if (it->vehicle == keep) {
+            ++it;
+            continue;
+        }
+        RestoreTrackedVehicle(*it);
+        it = s_trackedVehicles.erase(it);
+    }
 }
 
 void ProcessRuntimeOptions(void* vehicle) {
     if (!vehicle) {
-        RestoreProofs();
+        RestoreAllTrackedVehicles();
         return;
     }
 
-    if (s_runtimeOptions.noDamage) {
-        if (!s_hasSavedProofs || s_savedVehicle != vehicle) {
-            RestoreProofs();
-            s_savedProofs = Detail::VehicleBackend::GetProofState(vehicle);
-            s_savedVehicle = vehicle;
-            s_hasSavedProofs = true;
-        }
-        Types::ProofState proofs;
-        proofs.bullet = true;
-        proofs.collision = true;
-        proofs.explosion = true;
-        proofs.fire = true;
-        proofs.melee = true;
-        proofs.nonPlayer = true;
-        Detail::VehicleBackend::SetProofState(vehicle, proofs);
+    RestoreOtherVehicles(vehicle);
+
+    if (!s_runtimeOptions.noDamage && !s_runtimeOptions.heavy && !s_runtimeOptions.watertight) {
+        RestoreAllTrackedVehicles();
     } else {
-        RestoreProofs();
+        TrackedVehicleState& tracked = EnsureTrackedVehicle(vehicle);
+
+        if (s_runtimeOptions.noDamage) {
+            Types::ProofState proofs;
+            proofs.bullet = true;
+            proofs.collision = true;
+            proofs.explosion = true;
+            proofs.fire = true;
+            proofs.melee = true;
+            proofs.nonPlayer = true;
+            Detail::VehicleBackend::SetProofState(vehicle, proofs);
+            tracked.proofsApplied = true;
+        } else if (tracked.proofsApplied) {
+            Detail::VehicleBackend::SetProofState(vehicle, tracked.proofs);
+            tracked.proofsApplied = false;
+        }
+
+        if (s_runtimeOptions.heavy) {
+            Detail::VehicleBackend::SetHeavy(vehicle, true);
+            tracked.heavyApplied = true;
+        } else if (tracked.heavyApplied) {
+            Detail::VehicleBackend::SetHeavy(vehicle, false);
+            tracked.heavyApplied = false;
+        }
+
+        if (s_runtimeOptions.watertight) {
+            Detail::VehicleBackend::SetWatertight(vehicle, true);
+            tracked.watertightApplied = true;
+        } else if (tracked.watertightApplied) {
+            Detail::VehicleBackend::SetWatertight(vehicle, false);
+            tracked.watertightApplied = false;
+        }
+
+        if (!tracked.proofsApplied && !tracked.heavyApplied && !tracked.watertightApplied) {
+            s_trackedVehicles.erase(
+                std::remove_if(
+                    s_trackedVehicles.begin(),
+                    s_trackedVehicles.end(),
+                    [vehicle](const TrackedVehicleState& item) {
+                        return item.vehicle == vehicle;
+                    }),
+                s_trackedVehicles.end());
+        }
     }
 
     if (s_runtimeOptions.autoUnflip && Detail::VehicleBackend::IsUpsideDown(vehicle)) {
         Detail::VehicleBackend::Unflip(vehicle);
     }
-    Detail::VehicleBackend::SetHeavy(vehicle, s_runtimeOptions.heavy);
-    Detail::VehicleBackend::SetWatertight(vehicle, s_runtimeOptions.watertight);
     if (s_runtimeOptions.speedLock) {
         Detail::VehicleBackend::ApplySpeed(vehicle, s_runtimeOptions.speed);
     }
@@ -187,7 +261,7 @@ bool PollEvent(VehicleEvent& event) {
 }
 
 void NotifyGameInit() {
-    RestoreProofs();
+    RestoreAllTrackedVehicles();
     ResetSpawnSession();
 }
 
@@ -207,7 +281,7 @@ void Process() {
 }
 
 void Shutdown() {
-    RestoreProofs();
+    RestoreAllTrackedVehicles();
     ResetSpawnSession();
     s_runtimeOptions = RuntimeOptions{};
     s_spawnPolicy = SpawnPolicy{};

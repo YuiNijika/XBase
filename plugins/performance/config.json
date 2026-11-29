@@ -1,0 +1,8 @@
+{
+  "settings": {
+    "overlay": true,
+    "detailed": true,
+    "position": "right",
+    "preset": "custom"
+  }
+}
