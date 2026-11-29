@@ -1,0 +1,417 @@
+import {
+  KSM,
+  window as kasumiWindow,
+  type KSMExtensionContract,
+  type KSMJsonValue,
+} from "kasumi-bridge"
+
+import type {
+  GameProfile,
+  GpuSchedulingState,
+  Gta6LaunchConfig,
+  RuntimeInfo,
+  XBaseInspection,
+  XBaseLaunchResult,
+  XBaseMaximizeResult,
+  XBasePathDetection,
+} from "@/lib/types"
+
+const XBASE_CONTRACT: KSMExtensionContract = {
+  id: "xbase",
+  commands: [
+    {
+      name: "app.xbase.inspectGta6",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          victoryPath: { type: "string" },
+          workingDirectory: { type: "string" },
+          gamePath: { type: "string" },
+        },
+        required: ["victoryPath", "workingDirectory", "gamePath"],
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
+      name: "app.xbase.launchGta6",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          victoryPath: { type: "string" },
+          workingDirectory: { type: "string" },
+          gamePath: { type: "string" },
+          cacheDir: { type: "string" },
+          dataDir: { type: "string" },
+          streamlineDir: { type: "string" },
+          fidelityfxDir: { type: "string" },
+          profile: { type: "string" },
+          dlssMode: { type: "string" },
+          frameGen: { type: "integer" },
+          seriesS: { type: "boolean" },
+        },
+        required: ["victoryPath", "workingDirectory", "gamePath"],
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
+      name: "app.xbase.detectPaths",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          directory: { type: "string" },
+        },
+        required: ["directory"],
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
+      name: "app.xbase.pickFile",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
+      name: "app.xbase.pickFolder",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
+      name: "app.xbase.gpuScheduling",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          enabled: { type: "boolean" },
+        },
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
+      name: "app.xbase.toggleMaximize",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+  ],
+  events: [],
+}
+
+let initialized = false
+let available = false
+let initError: string | null = null
+
+function hasKasumiTransport(): boolean {
+  if (typeof window === "undefined") {
+    return false
+  }
+  return Boolean(
+    (window.chrome?.webview &&
+      typeof window.chrome.webview.postMessage === "function") ||
+      (window.ksm && typeof window.ksm.postMessage === "function"),
+  )
+}
+
+function exposeBridgeDiagnostics(): void {
+  if (typeof window === "undefined") {
+    return
+  }
+  ;(window as unknown as Record<string, unknown>).__XBASE_BRIDGE__ = {
+    transport: hasKasumiTransport(),
+    ready: available,
+    error: initError,
+  }
+}
+
+export function initializeKasumiBridge(): boolean {
+  if (initialized) {
+    return available
+  }
+  initialized = true
+  if (!hasKasumiTransport()) {
+    initError = "no-transport"
+    exposeBridgeDiagnostics()
+    return false
+  }
+  try {
+    KSM.init()
+    KSM.extensions.configure(XBASE_CONTRACT)
+    available = true
+    initError = null
+  } catch (error) {
+    initError = error instanceof Error ? error.message : String(error)
+    console.warn("[xbase] Kasumi bridge initialization failed", error)
+    available = false
+  }
+  exposeBridgeDiagnostics()
+  return available
+}
+
+export function isKasumiRuntime(): boolean {
+  return initializeKasumiBridge()
+}
+
+async function invokeXBase<TResult>(
+  command: string,
+  args: Record<string, unknown>,
+  timeoutMs = 10000,
+): Promise<TResult> {
+  if (!initializeKasumiBridge()) {
+    throw new Error("Kasumi 宿主不可用，当前处于浏览器预览模式。")
+  }
+  return KSM.extensions.invoke<Record<string, KSMJsonValue>>(
+    command,
+    args as unknown as KSMJsonValue,
+    timeoutMs,
+  ) as Promise<TResult>
+}
+
+export async function inspectGta6(
+  config: Gta6LaunchConfig,
+): Promise<XBaseInspection> {
+  return invokeXBase<XBaseInspection>("app.xbase.inspectGta6", {
+    victoryPath: config.victoryPath,
+    workingDirectory: config.workingDirectory,
+    gamePath: config.gamePath,
+  })
+}
+
+export async function launchGta6(
+  config: Gta6LaunchConfig,
+): Promise<XBaseLaunchResult> {
+  return invokeXBase<XBaseLaunchResult>("app.xbase.launchGta6", {
+    victoryPath: config.victoryPath,
+    workingDirectory: config.workingDirectory,
+    gamePath: config.gamePath,
+    cacheDir: config.cacheDir,
+    dataDir: config.dataDir,
+    streamlineDir: config.streamlineDir,
+    fidelityfxDir: config.fidelityfxDir,
+    profile: config.profile,
+    dlssMode: config.dlssMode,
+    frameGen: config.frameGen,
+    seriesS: config.seriesS,
+  })
+}
+
+export async function detectPaths(
+  directory: string,
+): Promise<XBasePathDetection> {
+  return invokeXBase<XBasePathDetection>("app.xbase.detectPaths", {
+    directory,
+  })
+}
+
+function gta6ConfigForGame(game: GameProfile): Gta6LaunchConfig {
+  if (!game.gta6) {
+    throw new Error("GTA6 启动配置未加载。")
+  }
+  return {
+    ...game.gta6,
+    gamePath: game.gamePath,
+    workingDirectory: game.workingDirectory,
+  }
+}
+
+export async function inspectGame(
+  game: GameProfile,
+): Promise<XBaseInspection> {
+  return inspectGta6(gta6ConfigForGame(game))
+}
+
+export async function launchGameProfile(
+  game: GameProfile,
+): Promise<XBaseLaunchResult> {
+  return launchGta6(gta6ConfigForGame(game))
+}
+
+export async function getGpuScheduling(): Promise<GpuSchedulingState> {
+  return invokeXBase<GpuSchedulingState>("app.xbase.gpuScheduling", {})
+}
+
+export async function setGpuScheduling(
+  enabled: boolean,
+): Promise<GpuSchedulingState> {
+  return invokeXBase<GpuSchedulingState>("app.xbase.gpuScheduling", {
+    enabled,
+  })
+}
+
+export async function toggleMaximize(): Promise<XBaseMaximizeResult> {
+  return invokeXBase<XBaseMaximizeResult>("app.xbase.toggleMaximize", {})
+}
+
+export async function pickGameDirectory(): Promise<string | null> {
+  const result = await invokeXBase<{ path: string | null }>(
+    "app.xbase.pickFolder",
+    {},
+    600000,
+  )
+  const path = result.path?.trim()
+  return path ? path : null
+}
+
+export async function pickExecutable(): Promise<string | null> {
+  const result = await invokeXBase<{ path: string | null }>(
+    "app.xbase.pickFile",
+    {},
+    600000,
+  )
+  return result.path?.trim() || null
+}
+
+export async function confirmAction(
+  title: string,
+  message: string,
+): Promise<boolean> {
+  if (!initializeKasumiBridge()) {
+    return window.confirm(`${title}\n\n${message}`)
+  }
+  try {
+    const result = await KSM.dialog.confirm({ title, message })
+    return result.confirmed
+  } catch {
+    return window.confirm(`${title}\n\n${message}`)
+  }
+}
+
+export async function beginWindowDrag(): Promise<void> {
+  if (!initializeKasumiBridge()) {
+    return
+  }
+  await KSM.window.startDragging()
+}
+
+export async function minimizeWindow(): Promise<void> {
+  if (!initializeKasumiBridge()) {
+    return
+  }
+  await KSM.window.minimize()
+}
+
+export async function closeWindow(): Promise<void> {
+  if (!initializeKasumiBridge()) {
+    return
+  }
+  await KSM.window.close()
+}
+
+export async function readWindowState(): Promise<{
+  maximized: boolean
+} | null> {
+  if (!initializeKasumiBridge()) {
+    return null
+  }
+  try {
+    const state = await KSM.window.getState()
+    return { maximized: state.maximized }
+  } catch {
+    return null
+  }
+}
+
+export function onWindowStateChanged(
+  listener: (maximized: boolean) => void,
+): () => void {
+  if (!initializeKasumiBridge()) {
+    return () => undefined
+  }
+  return kasumiWindow.onStateChanged((payload) => {
+    listener(payload.state.maximized)
+  })
+}
+
+export async function getRuntimeInfo(): Promise<RuntimeInfo> {
+  const record = (value: Record<string, unknown>) => {
+    if (typeof window !== "undefined") {
+      ;(window as unknown as Record<string, unknown>).__XBASE_RUNTIME__ = value
+    }
+  }
+  if (!initializeKasumiBridge()) {
+    const fallback: RuntimeInfo = {
+      available: false,
+      platform: "浏览器预览",
+      appVersion: "—",
+      commandCount: 0,
+    }
+    record({ ...fallback, reason: "bridge-unavailable" })
+    return fallback
+  }
+  try {
+    const [capabilities, info] = await Promise.all([
+      KSM.get(),
+      KSM.app.getInfo(),
+    ])
+    const result: RuntimeInfo = {
+      available: true,
+      platform: capabilities.platform,
+      appVersion: info.version,
+      commandCount: capabilities.commands.length,
+    }
+    record({ ...result, reason: "ok" })
+    return result
+  } catch (error) {
+    record({
+      available: false,
+      reason: "error",
+      error: error instanceof Error ? error.message : String(error),
+    })
+    throw error
+  }
+}
+
+export function formatError(error: unknown): string {
+  if (error instanceof Error) {
+    const code =
+      "code" in error && typeof error.code === "string" ? error.code : ""
+    return code ? `${code}: ${error.message}` : error.message
+  }
+  return String(error)
+}

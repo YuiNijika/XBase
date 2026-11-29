@@ -1,0 +1,143 @@
+{
+  "id": "xbase",
+  "name": "XBase Launcher",
+  "version": "1.0.0",
+  "description": "Launch GTA6 through the VIctory runtime, tune rendering, and control Windows hardware GPU scheduling.",
+  "commands": [
+    {
+      "name": "app.xbase.inspectGta6",
+      "platforms": ["windows"],
+      "permissions": ["app.xbase"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "victoryPath": { "type": "string" },
+          "workingDirectory": { "type": "string" },
+          "gamePath": { "type": "string" }
+        },
+        "required": ["victoryPath", "workingDirectory", "gamePath"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "app.xbase.launchGta6",
+      "platforms": ["windows"],
+      "permissions": ["app.xbase"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "victoryPath": { "type": "string" },
+          "workingDirectory": { "type": "string" },
+          "gamePath": { "type": "string" },
+          "cacheDir": { "type": "string" },
+          "dataDir": { "type": "string" },
+          "streamlineDir": { "type": "string" },
+          "fidelityfxDir": { "type": "string" },
+          "profile": { "type": "string" },
+          "dlssMode": { "type": "string" },
+          "frameGen": { "type": "integer" },
+          "seriesS": { "type": "boolean" }
+        },
+        "required": ["victoryPath", "workingDirectory", "gamePath"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "app.xbase.detectPaths",
+      "platforms": ["windows"],
+      "permissions": ["app.xbase"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "directory": { "type": "string" }
+        },
+        "required": ["directory"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "app.xbase.pickFile",
+      "platforms": ["windows"],
+      "permissions": ["app.xbase"],
+      "args": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "app.xbase.pickFolder",
+      "platforms": ["windows"],
+      "permissions": ["app.xbase"],
+      "args": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "app.xbase.gpuScheduling",
+      "platforms": ["windows"],
+      "permissions": ["app.xbase"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "enabled": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "app.xbase.toggleMaximize",
+      "platforms": ["windows"],
+      "permissions": ["app.xbase"],
+      "args": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    }
+  ],
+  "events": [],
+  "defaultPermissions": ["app.xbase"]
+}

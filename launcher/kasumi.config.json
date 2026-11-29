@@ -1,0 +1,59 @@
+{
+  "$schema": "https://raw.githubusercontent.com/YuiNijika/Kasumi/main/protocol/kasumi.config.schema.json",
+  "windows": {
+    "packageName": "xbase-launcher",
+    "version": "0.1.0",
+    "frameworkPlugins": [
+      "core",
+      "store",
+      "window",
+      "log",
+      "dialog"
+    ],
+    "permissions": [
+      "store",
+      "window.control",
+      "window.manage",
+      "log.write",
+      "dialog",
+      "app.xbase"
+    ],
+    "decorations": false,
+    "window": {
+      "title": "XBase Launcher",
+      "width": 1280,
+      "height": 820,
+      "minWidth": 1080,
+      "minHeight": 680,
+      "backgroundColor": "#07090d"
+    }
+  },
+  "android": {
+    "packageName": "cn.xbase.launcher",
+    "version": "0.1.0",
+    "frameworkPlugins": [
+      "core"
+    ],
+    "permissions": [],
+    "webview": {
+      "productionEntry": "https://app.local/index.html",
+      "developmentEntries": [
+        "http://localhost:5173/index.html",
+        "http://localhost:5173/",
+        "http://localhost:5173"
+      ],
+      "supportedHtmlFiles": [
+        "index.html"
+      ]
+    }
+  },
+  "appPlugins": [
+    {
+      "id": "xbase",
+      "manifest": "extensions/xbase.extension.json",
+      "platforms": [
+        "windows"
+      ]
+    }
+  ]
+}
