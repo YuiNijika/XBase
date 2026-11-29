@@ -31,6 +31,7 @@ React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能
 - 启动链校验：检查启动器、游戏主程序、工作目录和文件名。
 - 渲染分控：独立选择 FSR3 / DLSS、升频模式、DLSS 插帧倍率与 Series S 目标规格。
 - MOD 下载：通过 Kasumi `http.request` 读取 GTA ModX 列表，支持分类、作品筛选和分页。
+- 更新检测：读取 GTAMODX 的 `data.version`，24 小时缓存，接口未公开时静默降级。
 - 原生启动：通过 `CreateProcessW` 注入 `VICTORY_*` 环境变量并拉起 VIctory。
 - XMenu 加载：自动探测 `victory.exe` 的 PID，直接注入同目录的 `XMenuVI.dll`。
 - 配置持久化：通过 Kasumi `store` 保存，加载时兼容旧版 G2M 配置键。
@@ -44,7 +45,9 @@ React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能
 | `frontend/` | React 前端、启动页、MOD 列表、bridge 调用与样式 |
 | `frontend/src/index.css` | 全局设计令牌、布局、组件与响应式样式 |
 | `frontend/src/lib/mods.ts` | GTA ModX 请求、数据归一化与外部链接 |
+| `frontend/src/lib/updates.ts` | 版本接口、版本比较、24 小时缓存与更新页链接 |
 | `frontend/src/components/mods/` | MOD 下载页、筛选、分页与资源卡片 |
+| `frontend/src/components/app/update-menu.tsx` | 标题栏版本面板与手动检查入口 |
 | `windows/` | Win32 + WebView2 宿主 |
 | `windows/app_plugins.cpp` | XBase 应用插件：检测、启动、XMenu 注入、文件选择、窗口最大化 |
 | `extensions/xbase.extension.json` | 应用插件清单与命令契约 |
@@ -151,6 +154,21 @@ DLL 按以下顺序查找：显式参数、游戏主程序目录、`victory.exe`
 筛选和分页；「查看下载」会由 `shell.openExternal` 打开作品详情页。
 
 GTA ModX 当前提供罪恶都市、圣安地列斯与 GTA III 资源，默认「全部作品」会显示全站内容。
+
+## 更新检测
+
+标题栏版本按钮会自动请求 `https://api.miomoe.cn/modx/mod/xbase_launcher`，读取响应的
+`data.version` 并与当前版本比较。成功结果缓存 24 小时，点击「检查更新」会强制刷新。
+
+MOD 尚未公开时接口会返回 404，面板会显示「未公开 / 暂无云端版本信息」，不弹错误通知，
+也不影响启动器使用。发现新版本时可从面板直接打开：
+
+```text
+https://gtamodx.com/mods/xbase_launcher
+```
+
+构建版本由 `package.json` 注入；原生运行时优先使用 `KSM.app.getInfo().version`，
+浏览器预览则回退到构建时版本。
 
 ## 应用插件
 

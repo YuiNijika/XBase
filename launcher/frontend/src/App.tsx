@@ -399,6 +399,7 @@ export default function App() {
       <div className="app-shell">
         <TitleBar
           game={activeGame}
+          appVersion={runtime.appVersion}
           runtimeAvailable={runtime.available}
           onError={(message) => pushNotice("error", "窗口操作失败", message)}
         />

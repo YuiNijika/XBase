@@ -16,6 +16,7 @@ import {
   type PointerEvent,
 } from "react"
 
+import { UpdateMenu } from "@/components/app/update-menu"
 import {
   applyAppearance,
   paletteOption,
@@ -40,6 +41,7 @@ import type { GameProfile } from "@/lib/types"
 
 type TitleBarProps = {
   game: GameProfile | null
+  appVersion: string
   runtimeAvailable: boolean
   onError: (message: string) => void
 }
@@ -63,6 +65,7 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
 
 export function TitleBar({
   game,
+  appVersion,
   runtimeAvailable,
   onError,
 }: TitleBarProps) {
@@ -230,6 +233,7 @@ export function TitleBar({
       </div>
 
       <div className="title-actions">
+        <UpdateMenu appVersion={appVersion} onError={onError} />
         <div className="palette-menu" ref={paletteMenuRef}>
           <button
             ref={paletteTriggerRef}
