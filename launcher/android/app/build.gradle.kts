@@ -7,7 +7,7 @@ val ksmPackageName = providers.gradleProperty("ksmPackageName")
     .orElse("cn.xbase.launcher")
     .get()
 val ksmVersion = providers.gradleProperty("ksmVersion")
-    .orElse("0.1.0")
+    .orElse("0.1.1")
     .get()
 fun csvProperty(name: String, fallback: String): List<String> =
     providers.gradleProperty(name)
