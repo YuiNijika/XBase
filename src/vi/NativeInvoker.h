@@ -86,7 +86,22 @@ bool Shutdown();
 [[nodiscard]] XBase::VI::RuntimeState State();
 [[nodiscard]] const char* Status();
 [[nodiscard]] const char* LastError();
+
+// 探测当前脚本线程是否持有世界时钟对象。
+// PAUSE_CLOCK 在时钟对象为空时会解引用空指针，调用前必须先通过此检查。
+// 只能在游戏脚本线程（hooked_update_all 排队的动作）内使用。
+bool WorldClockReady() noexcept;
+
 Handler Find(std::uint64_t hash);
+
+// 从所有已注册脚本线程中定位世界时钟对象；当前线程 TLS 不可用时仍可工作。
+// 返回 nullptr 表示游戏尚未建立世界时钟（主菜单、加载、任务转场）。
+void* WorldClockObject() noexcept;
+
+// 直接同步世界时钟暂停状态：写入全局暂停标记与时钟对象暂停位。
+// 不依赖当前脚本线程 TLS，因此不会触发 PAUSE_CLOCK 的空指针路径。
+bool SetWorldClockPaused(bool paused) noexcept;
+
 bool Queue(std::function<void()> callback);
 bool FlushActions(std::uint32_t timeoutMs);
 

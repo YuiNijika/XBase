@@ -183,15 +183,28 @@ XBase::Json::Value WeaponJson() {
     XBase::Json::Value result;
     result.Set("hash", static_cast<double>(weapon.hash));
     result.Set("quantity", weapon.quantity);
+    result.Set("actualQuantity", weapon.actualQuantity);
     result.Set("dispatched", weapon.dispatched);
+    result.Set("verified", weapon.verified);
     result.Set("infiniteAmmo", weapon.infiniteAmmo);
     result.Set("updatedAtMs", static_cast<double>(weapon.updatedAtMs));
     XBase::Json::Value handlers;
     handlers.Set("giveItem", diagnostics.giveItem);
     handlers.Set("setCount", diagnostics.setCount);
+    handlers.Set("inventory", diagnostics.inventory);
     handlers.Set("infiniteAmmo", diagnostics.infiniteAmmo);
     handlers.Set("clearInfiniteAmmo", diagnostics.clearInfiniteAmmo);
     result.Set("handlers", handlers);
+    return result;
+}
+
+XBase::Json::Value CashJson() {
+    const XBase::VI::CashSnapshot cash = XBase::VI::GetCashSnapshot();
+    XBase::Json::Value result;
+    result.Set("amount", static_cast<double>(cash.amount));
+    result.Set("valid", cash.valid);
+    result.Set("available", cash.available);
+    result.Set("updatedAtMs", static_cast<double>(cash.updatedAtMs));
     return result;
 }
 
@@ -227,6 +240,7 @@ XBase::Json::Value SnapshotJson() {
     result.Set("weapon", WeaponJson());
     result.Set("vehicle", VehicleJson());
     result.Set("world", WorldJson());
+    result.Set("cash", CashJson());
     return result;
 }
 
@@ -372,7 +386,11 @@ XBase::Json::Value CapabilitiesJson() {
         {"settings.setStackTrace", "supported"},
         {"log.recent", "supported"},
         {"log.copy", "supported"},
+        {"update.status", "supported"},
+        {"update.check", "supported"},
         {"update.open", "supported"},
+        {"update.skip", "supported"},
+        {"update.later", "supported"},
         {"vi.snapshot", "supported"},
         {"vi.runtime.snapshot", "supported"},
         {"vi.runtime.reinitialize", "supported"},
@@ -387,6 +405,9 @@ XBase::Json::Value CapabilitiesJson() {
         {"vi.player.teleportWaypoint", "supported"},
         {"vi.player.teleportCoords", "supported"},
         {"vi.player.copyPosition", "supported"},
+        {"vi.player.cash", "supported"},
+        {"vi.player.setCash", "supported"},
+        {"vi.player.addCash", "supported"},
         {"vi.weapon.catalog", "supported"},
         {"vi.weapon.give", "partial"},
         {"vi.weapon.infiniteAmmo", "partial"},
@@ -437,6 +458,31 @@ bool HandleViMethod(
 
     if (method == "vi.player.snapshot") {
         Reply(id, PlayerJson());
+        return true;
+    }
+    if (method == "vi.player.cash") {
+        Reply(id, CashJson());
+        return true;
+    }
+    if (method == "vi.player.setCash") {
+        const double amount = params["amount"].AsNumber(-1.0);
+        if (!(amount >= 0.0) || amount > 1000000000000.0) {
+            Fail(id, "现金数量超出允许范围");
+            return true;
+        }
+        Action(id, XBase::VI::SetCash(static_cast<std::int64_t>(amount)),
+            "设置现金失败");
+        return true;
+    }
+    if (method == "vi.player.addCash") {
+        const double delta = params["delta"].AsNumber(0.0);
+        if (delta == 0.0 || delta < -1000000000000.0 ||
+            delta > 1000000000000.0) {
+            Fail(id, "现金增量超出允许范围");
+            return true;
+        }
+        Action(id, XBase::VI::AddCash(static_cast<std::int64_t>(delta)),
+            "增加现金失败");
         return true;
     }
     if (method == "vi.player.godMode") {

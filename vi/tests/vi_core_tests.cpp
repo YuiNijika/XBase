@@ -80,10 +80,12 @@ void TestWeaponGuards() {
     const XBase::VI::WeaponSnapshot empty = XBase::VI::GetWeaponSnapshot();
     Check(empty.hash == 0 && empty.quantity == 0, "weapon snapshot empty before init");
     Check(!empty.dispatched, "weapon snapshot not dispatched before init");
+    Check(empty.actualQuantity == 0 && !empty.verified,
+        "weapon snapshot has no verified count before init");
 
     const XBase::VI::WeaponDiagnostics diagnostics =
         XBase::VI::GetWeaponDiagnostics();
-    Check(!diagnostics.giveItem && !diagnostics.setCount,
+    Check(!diagnostics.giveItem && !diagnostics.setCount && !diagnostics.inventory,
         "weapon handlers unavailable before init");
 
     Check(!XBase::VI::GiveWeapon(0, 1), "give weapon rejects zero hash");
@@ -91,6 +93,31 @@ void TestWeaponGuards() {
     Check(!XBase::VI::SetWeaponAmmo(0, 100), "set ammo rejects zero hash");
     Check(!XBase::VI::SetPlayerInfiniteAmmo(true, 0),
         "infinite ammo rejected before runtime init");
+}
+
+void TestCashGuards() {
+    const XBase::VI::CashSnapshot cash = XBase::VI::GetCashSnapshot();
+    Check(cash.amount == 0 && !cash.valid && !cash.available,
+        "cash snapshot empty before init");
+    Check(!XBase::VI::SetCash(-1), "set cash rejects negative amount");
+    Check(!XBase::VI::SetCash(100), "set cash rejected before runtime init");
+    Check(!XBase::VI::AddCash(0), "add cash rejects zero delta");
+    Check(!XBase::VI::AddCash(100), "add cash rejected before runtime init");
+}
+
+void TestClockGuards() {
+    Check(!XBase::Detail::VI::WorldClockReady(),
+        "world clock unavailable before runtime init");
+    Check(XBase::Detail::VI::WorldClockObject() == nullptr,
+        "world clock object unavailable before runtime init");
+    Check(!XBase::Detail::VI::SetWorldClockPaused(true),
+        "direct clock pause rejected before runtime init");
+    Check(!XBase::VI::PauseClock(true), "pause clock rejected before init");
+    Check(!XBase::VI::PauseClock(false), "resume clock rejected before init");
+    Check(!XBase::VI::SetClockTime(12, 0, 0),
+        "set clock rejected before runtime init");
+    Check(!XBase::VI::AddClockTime(1, 0, 0),
+        "add clock rejected before runtime init");
 }
 
 void FillReturnValue(XBase::Detail::VI::CallContext* context) {
@@ -141,6 +168,8 @@ int main() {
     TestJson();
     TestNativeQueueGuards();
     TestWeaponGuards();
+    TestCashGuards();
+    TestClockGuards();
     TestNativeContextLayout();
     std::printf("XBaseVI tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

@@ -11,6 +11,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -37,6 +39,19 @@ constexpr std::uint64_t kSetPlayerInfiniteAmmo = 0x0C193C41D7E53FD3;
 constexpr std::uint64_t kClearPlayerInfiniteAmmo = 0x16CFD25ABCDDB94E;
 constexpr std::uint64_t kGiveItem = 0x338DA2FB7665FB50;
 constexpr std::uint64_t kSetInventoryItemCount = 0xEE189281A02E1E0F;
+
+// Scarlett 1.0.2.1 库存布局。SET_INVENTORY_ITEM_COUNT 会先检查物品定义
+// 的 [def+0x19] == 1，武器条目不满足该条件时会被静默跳过；因此武器计数
+// 直接复用同一套库存读写函数，并在写入后回读确认。
+constexpr std::uintptr_t kGetLocalPlayerInventory = 0x02EDE700;
+constexpr std::uintptr_t kGetInventoryItemDef = 0x03338D40;
+constexpr std::uintptr_t kInventoryForEachItemCollection = 0x02EB7360;
+constexpr std::uintptr_t kInventoryFindFirstItemCallback = 0x02EB7310;
+constexpr std::uintptr_t kInventoryGetItemCount = 0x000D15860;
+constexpr std::uintptr_t kInventorySetItemCount = 0x001DE4920;
+constexpr std::uint32_t kCashItemHash = 0x96F2DE61;
+constexpr std::uint32_t kCurrencyCashHash = 0x7C407083;
+constexpr std::int64_t kMaxCash = 1'000'000'000'000;
 
 constexpr std::uint64_t kSetVehicleFixed = 0x562E51A9867EED7D;
 constexpr std::uint64_t kSetVehicleEngineOn = 0x3465D18749B305EB;
@@ -65,6 +80,7 @@ PlayerSnapshot g_player;
 WeaponSnapshot g_weapon;
 VehicleSnapshot g_vehicle;
 WorldSnapshot g_world;
+CashSnapshot g_cash;
 
 std::mutex g_actionMutex;
 std::string g_actionError;
@@ -78,6 +94,7 @@ std::atomic<bool> g_wantedFrozen{false};
 std::atomic<int> g_frozenWantedLevel{0};
 std::atomic<bool> g_clockPauseOwned{false};
 std::atomic<bool> g_clockPreviousPaused{false};
+std::atomic<bool> g_clockUnavailableLogged{false};
 std::atomic<bool> g_refreshQueued{false};
 std::atomic<bool> g_stopping{false};
 std::atomic<std::uint64_t> g_lastRefreshMs{0};
@@ -97,6 +114,17 @@ void SetActionError(std::string message) {
 void ClearActionError() {
     std::lock_guard lock(g_actionMutex);
     g_actionError.clear();
+}
+
+void SetClockUnavailable(const char* message) {
+    {
+        std::lock_guard lock(g_actionMutex);
+        g_actionError = message;
+    }
+    // 预期状态只记录一次单行警告，避免每次切换都输出整段调用栈。
+    if (!g_clockUnavailableLogged.exchange(true, std::memory_order_acq_rel)) {
+        XBase::Log::Warn(message);
+    }
 }
 
 bool RequireHandlers(std::initializer_list<std::uint64_t> hashes) {
@@ -139,6 +167,252 @@ bool HavePlayer() {
 
 Entity GetPlayerPed() {
     return Detail::VI::Invoke<Entity>(kGetPlayerPed, std::int32_t{0});
+}
+
+struct InventoryItem {
+    std::uint8_t padding[0x18];
+    std::int64_t quantity;
+};
+static_assert(offsetof(InventoryItem, quantity) == 0x18);
+
+struct alignas(16) FindItemCallback {
+    InventoryItem** result;
+    std::uint32_t keyFilter;
+    std::uint32_t nameHash;
+    std::uint8_t padding[0x40];
+    bool (*invoke)(FindItemCallback*, void*, std::uint32_t);
+};
+static_assert(offsetof(FindItemCallback, result) == 0x00);
+static_assert(offsetof(FindItemCallback, keyFilter) == 0x08);
+static_assert(offsetof(FindItemCallback, nameHash) == 0x0C);
+static_assert(offsetof(FindItemCallback, invoke) == 0x50);
+
+struct InventoryApi {
+    std::uintptr_t imageBase = 0;
+    void* (*getLocalPlayerInventory)() = nullptr;
+    const void* (*getItemDefinition)(std::uint32_t) = nullptr;
+    void (*for_eachCollection)(
+        void*, const void*, FindItemCallback*) = nullptr;
+    std::int32_t (*getItemCount)(void*, std::uint32_t) = nullptr;
+    void (*setItemCount)(
+        void*, void*, std::uint32_t, std::int64_t, std::uint32_t) = nullptr;
+};
+
+bool IsExecutableAddress(std::uintptr_t address, std::uintptr_t moduleBase) {
+    MEMORY_BASIC_INFORMATION region{};
+    if (!VirtualQuery(reinterpret_cast<const void*>(address), &region,
+            sizeof(region))) {
+        return false;
+    }
+    if (region.State != MEM_COMMIT ||
+        region.AllocationBase != reinterpret_cast<void*>(moduleBase) ||
+        (region.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) {
+        return false;
+    }
+    return (region.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ |
+        PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
+}
+
+bool BuildInventoryApi(InventoryApi& api, const char** error) {
+    if (!Detail::VI::Ready()) {
+        if (error) *error = "Native 运行时尚未就绪";
+        return false;
+    }
+    const Detail::VI::GameProfile* profile = Detail::VI::Profile();
+    if (!profile || !profile->validated ||
+        profile->id != "scarlett-1.0.2.1") {
+        if (error) *error = "当前版本档未验证库存布局，已拒绝直接读写";
+        return false;
+    }
+    api.imageBase = Detail::VI::ImageBase();
+    if (!api.imageBase) {
+        if (error) *error = "无法获取游戏映像基址";
+        return false;
+    }
+    for (const std::uintptr_t rva : {
+            kGetLocalPlayerInventory, kGetInventoryItemDef,
+            kInventoryForEachItemCollection,
+            kInventoryFindFirstItemCallback,
+            kInventoryGetItemCount, kInventorySetItemCount}) {
+        if (!IsExecutableAddress(api.imageBase + rva, api.imageBase)) {
+            if (error) *error = "当前游戏映像缺少库存函数，已拒绝直接读写";
+            return false;
+        }
+    }
+    api.getLocalPlayerInventory =
+        reinterpret_cast<decltype(api.getLocalPlayerInventory)>(
+            api.imageBase + kGetLocalPlayerInventory);
+    api.getItemDefinition =
+        reinterpret_cast<decltype(api.getItemDefinition)>(
+            api.imageBase + kGetInventoryItemDef);
+    api.for_eachCollection =
+        reinterpret_cast<decltype(api.for_eachCollection)>(
+            api.imageBase + kInventoryForEachItemCollection);
+    api.getItemCount =
+        reinterpret_cast<decltype(api.getItemCount)>(
+            api.imageBase + kInventoryGetItemCount);
+    api.setItemCount =
+        reinterpret_cast<decltype(api.setItemCount)>(
+            api.imageBase + kInventorySetItemCount);
+    return true;
+}
+
+bool ReadCashNow(std::int64_t& amount, const char** error) {
+    InventoryApi api;
+    if (!BuildInventoryApi(api, error)) return false;
+
+    InventoryItem* cash = nullptr;
+    __try {
+        void* inventory = api.getLocalPlayerInventory();
+        if (!inventory) {
+            if (error) *error = "本地玩家库存尚未就绪";
+            return false;
+        }
+        const void* definition = api.getItemDefinition(kCashItemHash);
+        if (!definition) {
+            if (error) *error = "当前版本没有现金物品定义";
+            return false;
+        }
+        FindItemCallback find{};
+        find.result = &cash;
+        find.nameHash = kCurrencyCashHash;
+        find.invoke = reinterpret_cast<decltype(find.invoke)>(
+            api.imageBase + kInventoryFindFirstItemCallback);
+        api.for_eachCollection(inventory, definition, &find);
+        if (!cash) {
+            if (error) *error = "本地玩家库存中没有现金物品";
+            return false;
+        }
+        amount = cash->quantity;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (error) *error = "读取现金库存时发生异常";
+        return false;
+    }
+    if (amount < 0) {
+        if (error) *error = "现金数量为负数，已拒绝读取";
+        return false;
+    }
+    return true;
+}
+
+bool WriteCashNow(std::int64_t desired, std::int64_t& previous,
+    std::int64_t& actual, const char** error) {
+    InventoryApi api;
+    if (!BuildInventoryApi(api, error)) return false;
+    if (desired < 0 || desired > kMaxCash) {
+        if (error) *error = "现金数量超出允许范围";
+        return false;
+    }
+
+    InventoryItem* cash = nullptr;
+    __try {
+        void* inventory = api.getLocalPlayerInventory();
+        if (!inventory) {
+            if (error) *error = "本地玩家库存尚未就绪";
+            return false;
+        }
+        const void* definition = api.getItemDefinition(kCashItemHash);
+        if (!definition) {
+            if (error) *error = "当前版本没有现金物品定义";
+            return false;
+        }
+        FindItemCallback find{};
+        find.result = &cash;
+        find.nameHash = kCurrencyCashHash;
+        find.invoke = reinterpret_cast<decltype(find.invoke)>(
+            api.imageBase + kInventoryFindFirstItemCallback);
+        api.for_eachCollection(inventory, definition, &find);
+        if (!cash) {
+            if (error) *error = "本地玩家库存中没有现金物品";
+            return false;
+        }
+        previous = cash->quantity;
+        DWORD oldProtect = 0;
+        if (!VirtualProtect(&cash->quantity, sizeof(cash->quantity),
+                PAGE_READWRITE, &oldProtect)) {
+            if (error) *error = "无法写入现金库存";
+            return false;
+        }
+        cash->quantity = desired;
+        DWORD ignored = 0;
+        VirtualProtect(&cash->quantity, sizeof(cash->quantity),
+            oldProtect, &ignored);
+        actual = cash->quantity;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (error) *error = "写入现金库存时发生异常";
+        return false;
+    }
+    if (actual != desired) {
+        if (error) *error = "现金写入后回读不一致";
+        return false;
+    }
+    return true;
+}
+
+bool ReadWeaponCountNow(std::uint32_t weaponHash, int& count,
+    const char** error) {
+    InventoryApi api;
+    if (!BuildInventoryApi(api, error)) return false;
+    __try {
+        void* inventory = api.getLocalPlayerInventory();
+        if (!inventory) {
+            if (error) *error = "本地玩家库存尚未就绪";
+            return false;
+        }
+        count = api.getItemCount(
+            reinterpret_cast<std::uint8_t*>(inventory) + 0x190, weaponHash);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (error) *error = "读取武器数量时发生异常";
+        return false;
+    }
+    return true;
+}
+
+bool WriteWeaponCountNow(const Entity& ped, std::uint32_t weaponHash,
+    int count, int& actual, const char** error) {
+    InventoryApi api;
+    if (!BuildInventoryApi(api, error)) return false;
+    Entity handle = ped;
+    __try {
+        void* inventory = api.getLocalPlayerInventory();
+        if (!inventory) {
+            if (error) *error = "本地玩家库存尚未就绪";
+            return false;
+        }
+        void* container = reinterpret_cast<std::uint8_t*>(inventory) + 0x190;
+        api.setItemCount(container, &handle, weaponHash, count, 0);
+        actual = api.getItemCount(container, weaponHash);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (error) *error = "写入武器数量时发生异常";
+        return false;
+    }
+    return true;
+}
+
+struct ActionOutcome {
+    std::atomic<bool> done{false};
+    bool ok = false;
+    int actual = 0;
+    std::string error;
+};
+
+bool WaitForOutcome(const std::shared_ptr<ActionOutcome>& outcome,
+    const char* timeoutMessage) {
+    if (!Detail::VI::FlushActions(3000)) {
+        SetActionError(timeoutMessage);
+        return false;
+    }
+    if (!outcome->done.load(std::memory_order_acquire)) {
+        SetActionError(timeoutMessage);
+        return false;
+    }
+    if (!outcome->ok) {
+        SetActionError(outcome->error.empty()
+            ? "库存动作失败" : outcome->error);
+        return false;
+    }
+    ClearActionError();
+    return true;
 }
 
 bool ApplyInvincible(const Entity& entity, bool enabled) {
@@ -192,13 +466,15 @@ void ApplyPendingAmmoState(const Entity& ped) {
     g_infiniteAmmoApplied.store(true, std::memory_order_release);
 }
 
-void StoreWeaponSnapshot(std::uint32_t hash, int quantity, bool infiniteAmmo,
-    bool dispatched) {
+void StoreWeaponSnapshot(std::uint32_t hash, int quantity, int actualQuantity,
+    bool infiniteAmmo, bool dispatched, bool verified) {
     std::lock_guard lock(g_snapshotMutex);
     g_weapon.hash = hash;
     g_weapon.quantity = quantity;
+    g_weapon.actualQuantity = actualQuantity;
     g_weapon.infiniteAmmo = infiniteAmmo;
     g_weapon.dispatched = dispatched;
+    g_weapon.verified = verified;
     g_weapon.updatedAtMs = XBase::Platform::MonotonicMilliseconds();
 }
 
@@ -271,6 +547,7 @@ bool Initialize(bool allowUnknownProfile) {
     {
         std::lock_guard lock(g_snapshotMutex);
         g_weapon = {};
+        g_cash = {};
     }
     const bool ok = Detail::VI::Initialize(allowUnknownProfile);
     if (!ok) {
@@ -311,7 +588,13 @@ bool Shutdown() {
                 }
             }
             if (hadClockPause && Detail::VI::Find(kPauseClock)) {
-                Detail::VI::Invoke<void>(kPauseClock, previousClockPaused);
+                const bool restored = Detail::VI::WorldClockReady()
+                    ? Detail::VI::InvokeChecked(kPauseClock, previousClockPaused)
+                    : Detail::VI::SetWorldClockPaused(previousClockPaused);
+                if (!restored) {
+                    XBase::Log::Warn(
+                        "VI: 世界时钟对象未就绪，跳过恢复暂停状态");
+                }
             }
         });
         if (!queued || !Detail::VI::FlushActions(1000)) {
@@ -328,6 +611,7 @@ bool Shutdown() {
         g_player = {};
         g_vehicle = {};
         g_world = {};
+        g_cash = {};
     }
     g_frozenWantedLevel.store(0, std::memory_order_release);
     {
@@ -340,6 +624,7 @@ bool Shutdown() {
         g_player = {};
         g_vehicle = {};
         g_world = {};
+        g_cash = {};
     }
     g_refreshQueued.store(false, std::memory_order_release);
     g_lastRefreshMs.store(0, std::memory_order_release);
@@ -434,6 +719,8 @@ bool Refresh() {
         int second = 0;
         bool clockPaused = false;
         bool clockValid = false;
+        std::int64_t cashAmount = 0;
+        bool cashValid = false;
         if (ped.IsValid()) {
             position = Detail::VI::Invoke<Vector3>(kGetEntityCoords, ped, true);
             vehicle = Detail::VI::Invoke<Entity>(kGetVehiclePedIsIn, ped, false);
@@ -462,6 +749,12 @@ bool Refresh() {
             }
             clockValid = true;
         }
+        InventoryApi cashApi;
+        const bool cashAvailable = BuildInventoryApi(cashApi, nullptr);
+        if (cashAvailable && ped.IsValid()) {
+            const char* cashError = nullptr;
+            cashValid = ReadCashNow(cashAmount, &cashError);
+        }
 
         {
             std::lock_guard lock(g_snapshotMutex);
@@ -484,6 +777,11 @@ bool Refresh() {
             g_world.clockPaused = clockPaused;
             g_world.valid = clockValid;
             g_world.updatedAtMs = g_player.updatedAtMs;
+
+            g_cash.amount = cashAmount;
+            g_cash.valid = cashValid;
+            g_cash.available = cashAvailable;
+            g_cash.updatedAtMs = g_player.updatedAtMs;
         }
         ApplyPendingPersistentState(ped, vehicle);
         ApplyPendingAmmoState(ped);
@@ -503,6 +801,112 @@ PlayerSnapshot GetPlayerSnapshot() {
 VehicleSnapshot GetVehicleSnapshot() {
     std::lock_guard lock(g_snapshotMutex);
     return g_vehicle;
+}
+
+CashSnapshot GetCashSnapshot() {
+    std::lock_guard lock(g_snapshotMutex);
+    return g_cash;
+}
+
+bool SetCash(std::int64_t amount) {
+    if (Stopping()) return false;
+    if (amount < 0 || amount > kMaxCash) {
+        SetActionError("现金数量超出允许范围");
+        return false;
+    }
+    InventoryApi api;
+    const char* inventoryError = nullptr;
+    if (!BuildInventoryApi(api, &inventoryError)) {
+        SetActionError(inventoryError ? inventoryError : "现金库存不可用");
+        return false;
+    }
+    auto outcome = std::make_shared<ActionOutcome>();
+    if (!Detail::VI::Queue([amount, outcome] {
+        std::int64_t previous = 0;
+        std::int64_t actual = 0;
+        const char* error = nullptr;
+        if (!WriteCashNow(amount, previous, actual, &error)) {
+            outcome->error = error ? error : "写入现金失败";
+            outcome->done.store(true, std::memory_order_release);
+            return;
+        }
+        {
+            std::lock_guard lock(g_snapshotMutex);
+            g_cash.amount = actual;
+            g_cash.valid = true;
+            g_cash.available = true;
+            g_cash.updatedAtMs = XBase::Platform::MonotonicMilliseconds();
+        }
+        outcome->ok = true;
+        outcome->actual = static_cast<int>(std::min<std::int64_t>(
+            actual, 0x7FFFFFFF));
+        char message[128]{};
+        std::snprintf(message, sizeof(message),
+            "VI: 现金 %lld -> %lld（回读确认）",
+            static_cast<long long>(previous),
+            static_cast<long long>(actual));
+        XBase::Log::Info(message);
+        outcome->done.store(true, std::memory_order_release);
+    })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    return WaitForOutcome(outcome, "现金动作等待游戏线程超时");
+}
+
+bool AddCash(std::int64_t delta) {
+    if (Stopping()) return false;
+    if (delta == 0 || delta < -kMaxCash || delta > kMaxCash) {
+        SetActionError("现金增量无效");
+        return false;
+    }
+    InventoryApi api;
+    const char* inventoryError = nullptr;
+    if (!BuildInventoryApi(api, &inventoryError)) {
+        SetActionError(inventoryError ? inventoryError : "现金库存不可用");
+        return false;
+    }
+    auto outcome = std::make_shared<ActionOutcome>();
+    if (!Detail::VI::Queue([delta, outcome] {
+        std::int64_t current = 0;
+        std::int64_t previous = 0;
+        std::int64_t actual = 0;
+        const char* error = nullptr;
+        if (!ReadCashNow(current, &error)) {
+            outcome->error = error ? error : "读取现金失败";
+            outcome->done.store(true, std::memory_order_release);
+            return;
+        }
+        const std::int64_t target = std::clamp<std::int64_t>(
+            current + delta, 0, kMaxCash);
+        if (!WriteCashNow(target, previous, actual, &error)) {
+            outcome->error = error ? error : "写入现金失败";
+            outcome->done.store(true, std::memory_order_release);
+            return;
+        }
+        {
+            std::lock_guard lock(g_snapshotMutex);
+            g_cash.amount = actual;
+            g_cash.valid = true;
+            g_cash.available = true;
+            g_cash.updatedAtMs = XBase::Platform::MonotonicMilliseconds();
+        }
+        outcome->ok = true;
+        outcome->actual = static_cast<int>(std::min<std::int64_t>(
+            actual, 0x7FFFFFFF));
+        char message[160]{};
+        std::snprintf(message, sizeof(message),
+            "VI: 现金 %lld + %lld = %lld（回读确认）",
+            static_cast<long long>(previous),
+            static_cast<long long>(delta),
+            static_cast<long long>(actual));
+        XBase::Log::Info(message);
+        outcome->done.store(true, std::memory_order_release);
+    })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    return WaitForOutcome(outcome, "现金动作等待游戏线程超时");
 }
 
 bool SetPlayerInvincible(bool enabled) {
@@ -692,7 +1096,7 @@ bool SetPlayerInfiniteAmmo(bool enabled, std::uint32_t weaponHash) {
     }
     g_playerInfiniteAmmo.store(enabled, std::memory_order_release);
     g_infiniteAmmoWeapon.store(weaponHash, std::memory_order_release);
-    StoreWeaponSnapshot(weaponHash, 0, enabled, false);
+    StoreWeaponSnapshot(weaponHash, 0, 0, enabled, false, false);
     if (!Detail::VI::Queue([enabled, weaponHash] {
         const Entity ped = GetPlayerPed();
         if (!ped.IsValid()) {
@@ -708,7 +1112,7 @@ bool SetPlayerInfiniteAmmo(bool enabled, std::uint32_t weaponHash) {
             ok = Detail::VI::InvokeChecked(kClearPlayerInfiniteAmmo, ped);
             g_infiniteAmmoApplied.store(false, std::memory_order_release);
         }
-        StoreWeaponSnapshot(weaponHash, 0, enabled, ok);
+        StoreWeaponSnapshot(weaponHash, 0, 0, enabled, ok, false);
         if (!ok) {
             SetActionError("无限弹药 Native 调用失败");
         }
@@ -735,6 +1139,8 @@ WeaponDiagnostics GetWeaponDiagnostics() {
     WeaponDiagnostics result;
     result.giveItem = Detail::VI::Find(kGiveItem) != nullptr;
     result.setCount = Detail::VI::Find(kSetInventoryItemCount) != nullptr;
+    InventoryApi api;
+    result.inventory = BuildInventoryApi(api, nullptr);
     result.infiniteAmmo = Detail::VI::Find(kSetPlayerInfiniteAmmo) != nullptr;
     result.clearInfiniteAmmo =
         Detail::VI::Find(kClearPlayerInfiniteAmmo) != nullptr;
@@ -750,43 +1156,86 @@ bool GiveWeapon(std::uint32_t weaponHash, int quantity) {
     quantity = std::clamp(quantity, 1, 1000);
     if (!RequireHandlers({kGetPlayerPed})) return false;
     const bool canGive = Detail::VI::Find(kGiveItem) != nullptr;
-    const bool canSetCount = Detail::VI::Find(kSetInventoryItemCount) != nullptr;
-    if (!canGive && !canSetCount) {
-        SetActionError("当前版本缺少武器发放与库存写入 Native");
+    InventoryApi inventoryApi;
+    const char* inventoryReason = nullptr;
+    const bool canInventory = BuildInventoryApi(inventoryApi, &inventoryReason);
+    if (!canGive && !canInventory) {
+        SetActionError(inventoryReason
+            ? inventoryReason : "当前版本缺少武器发放与库存写入能力");
         return false;
     }
-    StoreWeaponSnapshot(weaponHash, quantity, false, false);
-    if (!Detail::VI::Queue([weaponHash, quantity, canGive, canSetCount] {
+    StoreWeaponSnapshot(weaponHash, quantity, 0, false, false, false);
+    auto outcome = std::make_shared<ActionOutcome>();
+    if (!Detail::VI::Queue([weaponHash, quantity, canGive, canInventory, outcome] {
         const Entity ped = GetPlayerPed();
         if (!ped.IsValid()) {
-            SetActionError("本地 Ped 尚未就绪");
+            outcome->error = "本地 Ped 尚未就绪";
+            outcome->done.store(true, std::memory_order_release);
             return;
         }
-        // GIVE_ITEM 在离线/故事模式下可能被库存服务拒绝；随后用
-        // SET_INVENTORY_ITEM_COUNT 兜底，保证已有物品能刷新数量。
-        const bool giveOk = canGive &&
-            Detail::VI::InvokeChecked(kGiveItem, ped, weaponHash, quantity);
-        const bool countOk = canSetCount &&
-            Detail::VI::InvokeChecked(
-                kSetInventoryItemCount, ped, weaponHash, quantity);
-        const bool dispatched = giveOk || countOk;
-        StoreWeaponSnapshot(weaponHash, quantity, false, dispatched);
+        // GIVE_ITEM 只负责把武器登记进背包；真正的数量与弹药由库存写入
+        // 函数设置。SET_INVENTORY_ITEM_COUNT 对武器会因物品类型检查静默
+        // 返回，所以这里直接走同一套库存读写函数，避免“假成功”。
+        // 已存在的武器不重复登记，避免产生第二个物品实例。
+        int existing = 0;
+        const bool hasExisting = canInventory &&
+            ReadWeaponCountNow(weaponHash, existing, nullptr) && existing > 0;
+        const bool giveOk = canGive && !hasExisting &&
+            Detail::VI::InvokeChecked(kGiveItem, ped, weaponHash, 1);
+        int actual = 0;
+        bool verified = false;
+        const char* writeError = nullptr;
+        bool writeOk = true;
+        if (canInventory) {
+            writeOk = WriteWeaponCountNow(
+                ped, weaponHash, quantity, actual, &writeError);
+            // 库存写入失败时再回读一次：GIVE_ITEM 可能已经成功登记物品，
+            // 此时仍然按真实数量返回成功，而不是误报失败。
+            if (!writeOk) {
+                int fallback = 0;
+                if (ReadWeaponCountNow(weaponHash, fallback, nullptr) &&
+                    fallback > 0) {
+                    actual = fallback;
+                    writeOk = true;
+                    writeError = nullptr;
+                }
+            }
+            if (!writeOk) {
+                outcome->error = writeError
+                    ? writeError : "武器库存写入失败";
+                StoreWeaponSnapshot(weaponHash, quantity, 0,
+                    false, false, false);
+                outcome->done.store(true, std::memory_order_release);
+                return;
+            }
+            verified = true;
+        } else {
+            actual = quantity;
+        }
+        const bool dispatched = verified ? actual > 0 : giveOk;
+        StoreWeaponSnapshot(
+            weaponHash, quantity, actual, false, dispatched, verified);
+        outcome->actual = actual;
+        outcome->ok = dispatched;
         if (!dispatched) {
-            SetActionError("武器 Native 调用失败：离线库存服务限制或参数不兼容");
+            outcome->error = verified
+                ? "武器写入后背包数量仍为 0：物品定义不匹配或库存服务拒绝"
+                : "GIVE_ITEM 调用失败，且当前版本不支持库存直接写入";
+            outcome->done.store(true, std::memory_order_release);
             return;
         }
         char message[128]{};
         std::snprintf(message, sizeof(message),
-            "VI: 已派发武器 0x%08X x%d（GIVE_ITEM=%s, SET_COUNT=%s）",
-            weaponHash, quantity, giveOk ? "ok" : "fail",
-            countOk ? "ok" : "fail");
+            "VI: 武器 0x%08X 数量=%d，回读=%d（GIVE_ITEM=%s）",
+            weaponHash, quantity, actual,
+            hasExisting ? "skip" : (giveOk ? "ok" : "fail"));
         XBase::Log::Info(message);
+        outcome->done.store(true, std::memory_order_release);
     })) {
         SetActionError("动作无法排入游戏线程");
         return false;
     }
-    ClearActionError();
-    return true;
+    return WaitForOutcome(outcome, "武器动作等待游戏线程超时");
 }
 
 bool SetWeaponAmmo(std::uint32_t weaponHash, int count) {
@@ -796,31 +1245,78 @@ bool SetWeaponAmmo(std::uint32_t weaponHash, int count) {
         return false;
     }
     count = std::clamp(count, 0, 100000);
-    if (!RequireHandlers({kGetPlayerPed, kSetInventoryItemCount})) return false;
-    StoreWeaponSnapshot(weaponHash, count, false, false);
-    if (!Detail::VI::Queue([weaponHash, count] {
+    if (!RequireHandlers({kGetPlayerPed})) return false;
+    const bool canNative = Detail::VI::Find(kSetInventoryItemCount) != nullptr;
+    InventoryApi inventoryApi;
+    const char* inventoryReason = nullptr;
+    const bool canInventory = BuildInventoryApi(inventoryApi, &inventoryReason);
+    if (!canNative && !canInventory) {
+        SetActionError(inventoryReason
+            ? inventoryReason : "当前版本缺少武器库存写入能力");
+        return false;
+    }
+    StoreWeaponSnapshot(weaponHash, count, 0, false, false, false);
+    auto outcome = std::make_shared<ActionOutcome>();
+    if (!Detail::VI::Queue([weaponHash, count, canNative, canInventory, outcome] {
         const Entity ped = GetPlayerPed();
         if (!ped.IsValid()) {
-            SetActionError("本地 Ped 尚未就绪");
+            outcome->error = "本地 Ped 尚未就绪";
+            outcome->done.store(true, std::memory_order_release);
             return;
         }
-        const bool ok = Detail::VI::InvokeChecked(
-            kSetInventoryItemCount, ped, weaponHash, count);
-        StoreWeaponSnapshot(weaponHash, count, false, ok);
+        int actual = 0;
+        bool verified = false;
+        const char* writeError = nullptr;
+        bool ok = false;
+        if (canInventory) {
+            ok = WriteWeaponCountNow(
+                ped, weaponHash, count, actual, &writeError);
+            if (!ok) {
+                int fallback = 0;
+                if (ReadWeaponCountNow(weaponHash, fallback, nullptr) &&
+                    fallback == count) {
+                    actual = fallback;
+                    ok = true;
+                    writeError = nullptr;
+                }
+            }
+            if (!ok) {
+                outcome->error = writeError
+                    ? writeError : "写入武器弹药失败";
+                StoreWeaponSnapshot(weaponHash, count, 0,
+                    false, false, false);
+                outcome->done.store(true, std::memory_order_release);
+                return;
+            }
+            verified = true;
+            ok = actual == count;
+        } else {
+            ok = Detail::VI::InvokeChecked(
+                kSetInventoryItemCount, ped, weaponHash, count);
+            actual = count;
+        }
+        StoreWeaponSnapshot(
+            weaponHash, count, actual, false, ok, verified);
+        outcome->actual = actual;
+        outcome->ok = ok;
         if (!ok) {
-            SetActionError("设置弹药失败：库存 Native 被隔离或参数不兼容");
+            outcome->error = verified
+                ? "弹药写入后回读与目标不一致：物品定义不匹配或数量被游戏限制"
+                : "设置弹药失败：库存 Native 被隔离或参数不兼容";
+            outcome->done.store(true, std::memory_order_release);
             return;
         }
         char message[96]{};
         std::snprintf(message, sizeof(message),
-            "VI: 已设置武器 0x%08X 弹药为 %d", weaponHash, count);
+            "VI: 武器 0x%08X 弹药目标=%d，回读=%d",
+            weaponHash, count, actual);
         XBase::Log::Info(message);
+        outcome->done.store(true, std::memory_order_release);
     })) {
         SetActionError("动作无法排入游戏线程");
         return false;
     }
-    ClearActionError();
-    return true;
+    return WaitForOutcome(outcome, "弹药动作等待游戏线程超时");
 }
 
 bool TeleportToWaypoint(bool includeVehicle) {
@@ -1009,7 +1505,10 @@ bool SetClockTime(int hour, int minute, int second, bool fireEvent) {
     second = std::clamp(second, 0, 59);
     if (!RequireHandlers({kSetClockTime})) return false;
     if (!Detail::VI::Queue([hour, minute, second, fireEvent] {
-        Detail::VI::Invoke<void>(kSetClockTime, hour, minute, second, fireEvent);
+        if (!Detail::VI::InvokeChecked(
+                kSetClockTime, hour, minute, second, fireEvent)) {
+            SetActionError("设置时间失败：Native 调用未完成");
+        }
     })) {
         SetActionError("动作无法排入游戏线程");
         return false;
@@ -1025,7 +1524,9 @@ bool AddClockTime(int hours, int minutes, int seconds) {
     seconds = std::clamp(seconds, -59, 59);
     if (!RequireHandlers({kAddClockTime})) return false;
     if (!Detail::VI::Queue([hours, minutes, seconds] {
-        Detail::VI::Invoke<void>(kAddClockTime, hours, minutes, seconds);
+        if (!Detail::VI::InvokeChecked(kAddClockTime, hours, minutes, seconds)) {
+            SetActionError("推进时间失败：Native 调用未完成");
+        }
     })) {
         SetActionError("动作无法排入游戏线程");
         return false;
@@ -1036,16 +1537,43 @@ bool AddClockTime(int hours, int minutes, int seconds) {
 
 bool PauseClock(bool paused) {
     if (Stopping()) return false;
-    if (!RequireHandlers({kPauseClock})) return false;
+    if (!RequireHandlers({kIsClockPaused})) return false;
     if (!Detail::VI::Queue([paused] {
         bool previousPaused = false;
-        if (Detail::VI::Find(kIsClockPaused)) {
-            previousPaused = Detail::VI::Invoke<bool>(kIsClockPaused);
+        previousPaused = Detail::VI::Invoke<bool>(kIsClockPaused);
+
+        if (Detail::VI::Find(kPauseClock) && Detail::VI::WorldClockReady()) {
+            // 当前脚本线程 TLS 可用：走游戏原生，行为最完整。
+            if (!Detail::VI::InvokeChecked(kPauseClock, paused)) {
+                SetActionError("暂停时钟失败：Native 调用未完成");
+                return;
+            }
+        } else {
+            if (!Detail::VI::SetWorldClockPaused(paused)) {
+                // 主菜单、加载或任务转场中世界时钟尚未建立；直接写入会
+                // 解引用空指针，因此安全拒绝，不调用 PAUSE_CLOCK。
+                SetClockUnavailable(
+                    "世界时钟尚未就绪（主菜单、加载或任务转场中），已取消暂停操作");
+                return;
+            }
+            XBase::Log::Info(paused
+                ? "VI: 已直接同步世界时钟暂停状态"
+                : "VI: 已直接同步世界时钟恢复状态");
         }
-        if (!g_clockPauseOwned.exchange(true, std::memory_order_acq_rel)) {
-            g_clockPreviousPaused.store(previousPaused, std::memory_order_release);
+        g_clockUnavailableLogged.store(false, std::memory_order_release);
+
+        // 只在成功暂停后记录需要恢复的状态；用户主动取消暂停时立即
+        // 释放所有权，避免退出游戏时把时钟再次暂停（效果延续过长）。
+        if (paused) {
+            if (!g_clockPauseOwned.exchange(true, std::memory_order_acq_rel)) {
+                g_clockPreviousPaused.store(
+                    previousPaused, std::memory_order_release);
+            }
+        } else {
+            g_clockPauseOwned.store(false, std::memory_order_release);
+            g_clockPreviousPaused.store(false, std::memory_order_release);
         }
-        Detail::VI::Invoke<void>(kPauseClock, paused);
+        ClearActionError();
     })) {
         SetActionError("动作无法排入游戏线程");
         return false;

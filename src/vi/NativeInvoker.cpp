@@ -40,6 +40,10 @@ struct Runtime {
     std::uintptr_t textStart = 0;
     std::uintptr_t textEnd = 0;
     std::uintptr_t updateAll = 0;
+    std::uintptr_t worldClockGetter = 0;
+    std::uint32_t worldClockOffset = 0;
+    std::uint32_t worldClockPauseOffset = 0;
+    std::uintptr_t clockPauseFlag = 0;
     UpdateAllFn originalUpdate = nullptr;
     std::uint32_t tlsHolderOffset = 0;
     std::uint32_t* threadHashCount = nullptr;
@@ -143,6 +147,106 @@ bool ReadInteger(std::uintptr_t address, std::uint32_t* value) {
     }
     *value = *reinterpret_cast<const std::uint32_t*>(address);
     return true;
+}
+
+bool TryReadByteProtected(std::uintptr_t address, std::uint8_t* value) noexcept {
+    MEMORY_BASIC_INFORMATION region{};
+    if (!VirtualQuery(reinterpret_cast<const void*>(address), &region, sizeof(region)) ||
+        region.State != MEM_COMMIT ||
+        (region.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) {
+        return false;
+    }
+    __try {
+        *value = *reinterpret_cast<const std::uint8_t*>(address);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool WriteByteProtected(std::uintptr_t address, std::uint8_t value) noexcept {
+    MEMORY_BASIC_INFORMATION region{};
+    if (!VirtualQuery(reinterpret_cast<const void*>(address), &region, sizeof(region)) ||
+        region.State != MEM_COMMIT ||
+        (region.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) {
+        return false;
+    }
+    DWORD previous = 0;
+    const bool executable = (region.Protect &
+        (PAGE_EXECUTE | PAGE_EXECUTE_READ |
+            PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
+    const DWORD writable = executable ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
+    if (!VirtualProtect(reinterpret_cast<void*>(address), 1, writable, &previous)) {
+        return false;
+    }
+    bool ok = false;
+    __try {
+        *reinterpret_cast<volatile std::uint8_t*>(address) = value;
+        ok = true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+    }
+    DWORD ignored = 0;
+    VirtualProtect(reinterpret_cast<void*>(address), 1, previous, &ignored);
+    return ok;
+}
+
+void* FindWorldClockInThreads() noexcept {
+    if (!g_runtime.worldClockOffset || !g_runtime.threadHashCount ||
+        !g_runtime.threadHashTable) {
+        return nullptr;
+    }
+
+    std::uint32_t capacity = 0;
+    __try {
+        capacity = *g_runtime.threadHashCount;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+    if (capacity == 0 || capacity > 4096) return nullptr;
+
+    void* tableBase = nullptr;
+    __try {
+        tableBase = *g_runtime.threadHashTable;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+    if (!tableBase) return nullptr;
+
+    const auto* table = reinterpret_cast<const std::uint8_t*>(tableBase);
+    for (std::uint32_t index = 0; index < capacity; ++index) {
+        void* clock = nullptr;
+        __try {
+            // 脚本线程表项固定 16 字节：+0x00 线程 ID，+0x08 线程对象。
+            const auto* entry = table + static_cast<std::size_t>(index) * 16;
+            const std::uint32_t id = *reinterpret_cast<const std::uint32_t*>(entry);
+            if (id != 0) {
+                void* thread = *reinterpret_cast<void* const*>(entry + 8);
+                if (thread) {
+                    clock = *reinterpret_cast<void* const*>(
+                        static_cast<const std::uint8_t*>(thread) +
+                        g_runtime.worldClockOffset);
+                }
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            clock = nullptr;
+        }
+        if (clock) return clock;
+    }
+    return nullptr;
+}
+
+bool SetClockObjectPaused(void* clock, bool paused) noexcept {
+    if (!clock || !g_runtime.worldClockPauseOffset) return false;
+    // 与 PAUSE_CLOCK 内部一致：只维护时钟对象暂停位（bit 1）。
+    const std::uintptr_t address =
+        reinterpret_cast<std::uintptr_t>(clock) +
+        g_runtime.worldClockPauseOffset;
+    std::uint8_t value = 0;
+    if (!TryReadByteProtected(address, &value)) return false;
+    value = static_cast<std::uint8_t>(
+        (value & ~std::uint8_t{0x02}) | (paused ? std::uint8_t{0x02} : 0));
+    return WriteByteProtected(address, value);
 }
 
 bool IsExecutable(std::uintptr_t address) {
@@ -344,6 +448,77 @@ bool FindRuntimeSignatures(std::uintptr_t imageBase) {
         "script update");
     if (!tls || !count || !update) return false;
 
+    // 世界时钟对象 getter：游戏内 PAUSE_CLOCK 通过它取 [thread+0x378]。
+    // 主菜单或任务转场时该对象可能为空，必须先探测再调用 PAUSE_CLOCK。
+    const auto clockPattern = ParsePattern(
+        "56 48 83 EC 30 48 8D 74 24 2C 48 89 F1 E8 ?? ?? ?? ?? "
+        "8B 0E E8 ?? ?? ?? ?? 48 85 C0 74 ?? 48 8B 80 78 03 00 00 "
+        "48 83 C4 30 5E C3");
+    if (clockPattern) {
+        const auto clockMatch = ScanPattern(
+            reinterpret_cast<const std::uint8_t*>(textStart), textSize, *clockPattern);
+        if (clockMatch.count == 1) {
+            g_runtime.worldClockGetter = clockMatch.address;
+            const auto* getterBytes =
+                reinterpret_cast<const std::uint8_t*>(clockMatch.address);
+            for (std::size_t i = 0; i + 7 < 0x40; ++i) {
+                if (getterBytes[i] == 0x48 && getterBytes[i + 1] == 0x8B &&
+                    getterBytes[i + 2] == 0x80) {
+                    std::uint32_t offset = 0;
+                    std::memcpy(&offset, getterBytes + i + 3, sizeof(offset));
+                    if (offset >= 0x100 && offset < 0x10000) {
+                        g_runtime.worldClockOffset = offset;
+                    }
+                    break;
+                }
+            }
+            if (g_runtime.worldClockOffset) {
+                char text[96]{};
+                std::snprintf(text, sizeof(text),
+                    "Native: 世界时钟对象探测已就绪，线程内偏移 0x%X",
+                    g_runtime.worldClockOffset);
+                XBase::Log::Info(text);
+            } else {
+                XBase::Log::Warn(
+                    "Native: 世界时钟对象偏移解析失败，暂停时钟仅能走原生调用");
+            }
+        } else {
+            XBase::Log::Warn("Native: 世界时钟 getter 特征码匹配数量异常，暂停时钟将安全失败");
+        }
+    } else {
+        XBase::Log::Warn("Native: 世界时钟 getter 特征码无效，暂停时钟将安全失败");
+    }
+
+    // PAUSE_CLOCK 的实际写入函数：先写全局暂停标记，再切换时钟对象暂停位。
+    // 在这里一次性解析标记地址与对象偏移，避免依赖当前线程 TLS。
+    const auto pausePattern = ParsePattern(
+        "88 15 ?? ?? ?? ?? 00 D2 8A 81 ?? ?? ?? ?? 24 FD 08 D0 "
+        "88 81 ?? ?? ?? ?? C3");
+    if (pausePattern) {
+        const auto pauseMatch = ScanPattern(
+            reinterpret_cast<const std::uint8_t*>(textStart), textSize, *pausePattern);
+        if (pauseMatch.count == 1) {
+            const auto* bytes = reinterpret_cast<const std::uint8_t*>(pauseMatch.address);
+            std::int32_t displacement = 0;
+            std::memcpy(&displacement, bytes + 2, sizeof(displacement));
+            std::uint32_t offset = 0;
+            std::memcpy(&offset, bytes + 10, sizeof(offset));
+            if (offset >= 0x100 && offset < 0x1000) {
+                g_runtime.clockPauseFlag =
+                    pauseMatch.address + 6 +
+                    static_cast<std::uintptr_t>(static_cast<std::intptr_t>(displacement));
+                g_runtime.worldClockPauseOffset = offset;
+                char text[128]{};
+                std::snprintf(text, sizeof(text),
+                    "Native: 世界时钟暂停位解析完成 flag=%p offset=0x%X",
+                    reinterpret_cast<void*>(g_runtime.clockPauseFlag), offset);
+                XBase::Log::Info(text);
+            }
+        } else {
+            XBase::Log::Warn("Native: 世界时钟暂停函数特征码匹配数量异常，直接同步不可用");
+        }
+    }
+
     std::memcpy(&g_runtime.tlsHolderOffset,
         reinterpret_cast<const void*>(tls + 6), sizeof(g_runtime.tlsHolderOffset));
 
@@ -444,6 +619,49 @@ void CallContext::Reset() {
 bool CallHandler(std::uint64_t hash, Handler handler, CallContext* context) noexcept {
     if (!handler || !context) return false;
     return CallHandlerImpl(hash, handler, context);
+}
+
+bool WorldClockReady() noexcept {
+    if (!g_ready.load(std::memory_order_acquire) || !g_runtime.worldClockGetter) {
+        return false;
+    }
+    const auto getter = reinterpret_cast<void* (*)()>(g_runtime.worldClockGetter);
+    __try {
+        return getter() != nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void* WorldClockObject() noexcept {
+    if (!g_ready.load(std::memory_order_acquire)) return nullptr;
+    if (g_runtime.worldClockGetter) {
+        const auto getter = reinterpret_cast<void* (*)()>(g_runtime.worldClockGetter);
+        void* candidate = nullptr;
+        __try {
+            candidate = getter();
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            candidate = nullptr;
+        }
+        if (candidate) return candidate;
+    }
+    // 队列在 update_all 返回后执行，当前线程 TLS 可能已清空；
+    // 此时从脚本线程表逐个读取 [thread + 0x378]，同样能拿到世界时钟。
+    return FindWorldClockInThreads();
+}
+
+bool SetWorldClockPaused(bool paused) noexcept {
+    if (!g_ready.load(std::memory_order_acquire)) return false;
+    if (!g_runtime.clockPauseFlag || !g_runtime.worldClockPauseOffset) return false;
+    void* clock = WorldClockObject();
+    const bool clockUpdated = SetClockObjectPaused(clock, paused);
+    if (!clockUpdated) return false;
+
+    // 全局暂停标记供 IS_CLOCK_PAUSED 与 HUD/脚本查询使用；时钟对象
+    // 暂停位才是引擎推进时间时读取的状态，两者保持一致。
+    WriteByteProtected(g_runtime.clockPauseFlag,
+        paused ? std::uint8_t{1} : std::uint8_t{0});
+    return true;
 }
 
 bool Initialize(bool allowUnknownProfile) {
