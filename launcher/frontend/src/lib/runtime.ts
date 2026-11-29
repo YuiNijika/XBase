@@ -5,13 +5,14 @@ import {
   type KSMJsonValue,
 } from "kasumi-bridge"
 
+import { parentDirectory } from "@/lib/path-utils"
 import type {
   GameProfile,
-  GpuSchedulingState,
   Gta6LaunchConfig,
   RuntimeInfo,
   XBaseInspection,
   XBaseLaunchResult,
+  XBaseMenuLaunchResult,
   XBaseMaximizeResult,
   XBasePathDetection,
 } from "@/lib/types"
@@ -48,10 +49,6 @@ const XBASE_CONTRACT: KSMExtensionContract = {
           victoryPath: { type: "string" },
           workingDirectory: { type: "string" },
           gamePath: { type: "string" },
-          cacheDir: { type: "string" },
-          dataDir: { type: "string" },
-          streamlineDir: { type: "string" },
-          fidelityfxDir: { type: "string" },
           profile: { type: "string" },
           dlssMode: { type: "string" },
           frameGen: { type: "integer" },
@@ -111,13 +108,18 @@ const XBASE_CONTRACT: KSMExtensionContract = {
       },
     },
     {
-      name: "app.xbase.gpuScheduling",
+      name: "app.xbase.loadMenu",
       platforms: ["windows"],
       permissions: ["app.xbase"],
       args: {
         type: "object",
         properties: {
-          enabled: { type: "boolean" },
+          pid: { type: "integer" },
+          gamePath: { type: "string" },
+          victoryPath: { type: "string" },
+          workingDirectory: { type: "string" },
+          dllPath: { type: "string" },
+          timeoutMs: { type: "integer" },
         },
         additionalProperties: false,
       },
@@ -230,10 +232,6 @@ export async function launchGta6(
     victoryPath: config.victoryPath,
     workingDirectory: config.workingDirectory,
     gamePath: config.gamePath,
-    cacheDir: config.cacheDir,
-    dataDir: config.dataDir,
-    streamlineDir: config.streamlineDir,
-    fidelityfxDir: config.fidelityfxDir,
     profile: config.profile,
     dlssMode: config.dlssMode,
     frameGen: config.frameGen,
@@ -253,10 +251,14 @@ function gta6ConfigForGame(game: GameProfile): Gta6LaunchConfig {
   if (!game.gta6) {
     throw new Error("GTA6 启动配置未加载。")
   }
+  const victoryPath = game.gta6.victoryPath.trim()
   return {
     ...game.gta6,
     gamePath: game.gamePath,
-    workingDirectory: game.workingDirectory,
+    workingDirectory:
+      game.workingDirectory.trim() ||
+      parentDirectory(victoryPath) ||
+      parentDirectory(game.gamePath),
   }
 }
 
@@ -272,16 +274,23 @@ export async function launchGameProfile(
   return launchGta6(gta6ConfigForGame(game))
 }
 
-export async function getGpuScheduling(): Promise<GpuSchedulingState> {
-  return invokeXBase<GpuSchedulingState>("app.xbase.gpuScheduling", {})
-}
-
-export async function setGpuScheduling(
-  enabled: boolean,
-): Promise<GpuSchedulingState> {
-  return invokeXBase<GpuSchedulingState>("app.xbase.gpuScheduling", {
-    enabled,
-  })
+export async function loadMenu(
+  pid?: number,
+  game?: GameProfile,
+): Promise<XBaseMenuLaunchResult> {
+  const gta6 = game?.gta6
+  return invokeXBase<XBaseMenuLaunchResult>(
+    "app.xbase.loadMenu",
+    {
+      ...(pid && pid > 0 ? { pid } : {}),
+      ...(game?.gamePath ? { gamePath: game.gamePath } : {}),
+      ...(gta6?.victoryPath ? { victoryPath: gta6.victoryPath } : {}),
+      ...(game?.workingDirectory
+        ? { workingDirectory: game.workingDirectory }
+        : {}),
+    },
+    60000,
+  )
 }
 
 export async function toggleMaximize(): Promise<XBaseMaximizeResult> {

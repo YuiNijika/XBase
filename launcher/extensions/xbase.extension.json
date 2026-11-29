@@ -1,8 +1,8 @@
 {
   "id": "xbase",
   "name": "XBase Launcher",
-  "version": "1.0.0",
-  "description": "Launch GTA6 through the VIctory runtime, tune rendering, and control Windows hardware GPU scheduling.",
+  "version": "1.2.0",
+  "description": "Launch GTA6 through VIctory, apply a rendering preset, and load XMenuVI.",
   "commands": [
     {
       "name": "app.xbase.inspectGta6",
@@ -33,10 +33,6 @@
           "victoryPath": { "type": "string" },
           "workingDirectory": { "type": "string" },
           "gamePath": { "type": "string" },
-          "cacheDir": { "type": "string" },
-          "dataDir": { "type": "string" },
-          "streamlineDir": { "type": "string" },
-          "fidelityfxDir": { "type": "string" },
           "profile": { "type": "string" },
           "dlssMode": { "type": "string" },
           "frameGen": { "type": "integer" },
@@ -108,13 +104,18 @@
       }
     },
     {
-      "name": "app.xbase.gpuScheduling",
+      "name": "app.xbase.loadMenu",
       "platforms": ["windows"],
       "permissions": ["app.xbase"],
       "args": {
         "type": "object",
         "properties": {
-          "enabled": { "type": "boolean" }
+          "pid": { "type": "integer" },
+          "gamePath": { "type": "string" },
+          "victoryPath": { "type": "string" },
+          "workingDirectory": { "type": "string" },
+          "dllPath": { "type": "string" },
+          "timeoutMs": { "type": "integer" }
         },
         "additionalProperties": false
       },

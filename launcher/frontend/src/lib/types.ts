@@ -9,10 +9,6 @@ export type DlssMode =
 
 export interface Gta6RuntimeConfig {
   victoryPath: string
-  cacheDir: string
-  dataDir: string
-  streamlineDir: string
-  fidelityfxDir: string
   profile: LaunchProfile
   dlssMode: DlssMode
   frameGen: number
@@ -38,16 +34,6 @@ export interface GameLibrary {
   games: GameProfile[]
 }
 
-export interface GpuSchedulingState {
-  supported: boolean
-  enabled: boolean
-  elevated: boolean
-  changed: boolean
-  cancelled: boolean
-  requiresRestart: boolean
-  message: string
-}
-
 export interface XBaseInspection {
   ready: boolean
   victoryExists: boolean
@@ -63,14 +49,21 @@ export interface XBaseLaunchResult {
   pid: number
 }
 
+export interface XBaseMenuLaunchResult {
+  loaded: boolean
+  pid: number
+  dllPath: string
+  output: string
+  alreadyLoaded: boolean
+  discovered: boolean
+}
+
 export interface XBasePathDetection {
   found: boolean
   root: string
   victoryPath: string
   gamePath: string
   workingDirectory: string
-  cacheDir: string
-  dataDir: string
   missing: string[]
 }
 

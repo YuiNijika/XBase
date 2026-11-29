@@ -6,18 +6,15 @@ import {
   Circle,
   Cpu,
   FolderOpen,
-  Gauge,
   Gamepad2,
-  HardDrive,
   LoaderCircle,
-  Monitor,
   Play,
   RefreshCw,
   RotateCcw,
   Save,
   ShieldCheck,
   Sparkles,
-  Zap,
+  Wrench,
 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 
@@ -32,7 +29,6 @@ import type {
   AppNotice,
   DlssMode,
   GameProfile,
-  GpuSchedulingState,
   Gta6RuntimeConfig,
   InspectionState,
   LaunchProfile,
@@ -53,46 +49,79 @@ type LaunchViewProps = {
   dirty: boolean
   saving: boolean
   launching: boolean
-  gpuScheduling: GpuSchedulingState | null
-  gpuBusy: boolean
+  menuLoading: boolean
+  menuLoadedPid: number | null
   onLaunch: () => void
+  onLoadMenu: () => void
   onInspect: () => void
   onSave: () => void
   onReset: () => void
   onPatchGame: (patch: Partial<GameProfile>) => void
   onPatchGta6: (patch: Partial<Gta6RuntimeConfig>) => void
-  onToggleGpu: (enabled: boolean) => void
   onNotify: Notify
 }
 
-const DLSS_MODES: Array<{
-  value: DlssMode
+type RenderPreset = {
+  value: string
+  profile: LaunchProfile
+  dlssMode: DlssMode
   label: string
-  description: string
-}> = [
-  { value: "off", label: "关闭", description: "不启用升频" },
-  { value: "dlaa", label: "DLAA", description: "原生分辨率抗锯齿" },
-  { value: "quality", label: "质量", description: "更细腻的画面" },
-  { value: "balanced", label: "均衡", description: "画质与性能平衡" },
-  { value: "performance", label: "性能", description: "更高帧率" },
+}
+
+const RENDER_PRESETS: RenderPreset[] = [
+  {
+    value: "fsr:performance",
+    profile: "fsr",
+    dlssMode: "performance",
+    label: "FSR3 · 性能升频",
+  },
+  {
+    value: "fsr:balanced",
+    profile: "fsr",
+    dlssMode: "balanced",
+    label: "FSR3 · 均衡升频",
+  },
+  {
+    value: "fsr:quality",
+    profile: "fsr",
+    dlssMode: "quality",
+    label: "FSR3 · 质量升频",
+  },
+  {
+    value: "dlss:performance",
+    profile: "dlss",
+    dlssMode: "performance",
+    label: "DLSS · 性能",
+  },
+  {
+    value: "dlss:balanced",
+    profile: "dlss",
+    dlssMode: "balanced",
+    label: "DLSS · 均衡",
+  },
+  {
+    value: "dlss:quality",
+    profile: "dlss",
+    dlssMode: "quality",
+    label: "DLSS · 质量",
+  },
+  {
+    value: "dlss:dlaa",
+    profile: "dlss",
+    dlssMode: "dlaa",
+    label: "DLSS · DLAA",
+  },
+  {
+    value: "dlss:off",
+    profile: "dlss",
+    dlssMode: "off",
+    label: "关闭升频",
+  },
 ]
 
-const PROFILES: Array<{
-  value: LaunchProfile
-  label: string
-  description: string
-}> = [
-  {
-    value: "fsr",
-    label: "FSR3 帧生成",
-    description: "AMD FidelityFX 插帧，固定 2×，不依赖 HAGS",
-  },
-  {
-    value: "dlss",
-    label: "DLSS 帧生成",
-    description: "RTX 显卡，支持 2×–6×，需要 HAGS",
-  },
-]
+function renderPresetValue(profile: LaunchProfile, dlssMode: DlssMode): string {
+  return `${profile}:${dlssMode}`
+}
 
 const MISSING_LABELS: Record<string, string> = {
   "victory.exe": "VIctory 启动器",
@@ -388,46 +417,6 @@ function CheckPanel({
   )
 }
 
-function TextField({
-  id,
-  label,
-  description,
-  icon: Icon = Gamepad2,
-  value,
-  placeholder,
-  mono = false,
-  onChange,
-}: {
-  id: string
-  label: string
-  description?: string
-  icon?: typeof Cpu
-  value: string
-  placeholder?: string
-  mono?: boolean
-  onChange: (value: string) => void
-}) {
-  return (
-    <label className="field" htmlFor={id}>
-      <span className="field-label">{label}</span>
-      <span className="field-control">
-        <Icon size={16} strokeWidth={1.8} aria-hidden="true" />
-        <input
-          id={id}
-          className={mono ? "text-input" : "text-input text-input-sans"}
-          type="text"
-          value={value}
-          placeholder={placeholder}
-          onChange={(event) => onChange(event.currentTarget.value)}
-          spellCheck={false}
-          autoComplete="off"
-        />
-      </span>
-      {description ? <span className="field-hint">{description}</span> : null}
-    </label>
-  )
-}
-
 function PathField({
   id,
   label,
@@ -467,96 +456,6 @@ function PathField({
       </span>
       {description ? <span className="field-hint">{description}</span> : null}
     </label>
-  )
-}
-
-function GpuCard({
-  runtime,
-  state,
-  busy,
-  onToggle,
-}: {
-  runtime: RuntimeInfo
-  state: GpuSchedulingState | null
-  busy: boolean
-  onToggle: (enabled: boolean) => void
-}) {
-  const enabled = state?.enabled === true
-  const supported = state?.supported === true
-  const unavailable = !runtime.available || !state || !supported
-  const tone = !state
-    ? "pending"
-    : !supported
-      ? "warn"
-      : enabled
-        ? "ok"
-        : "warn"
-
-  return (
-    <section className="panel config-card gpu-card" aria-labelledby="gpu-title">
-      <div className="panel-heading">
-        <div>
-          <p className="panel-kicker">HARDWARE GPU SCHEDULING</p>
-          <h2 id="gpu-title">硬件加速 GPU 计划</h2>
-        </div>
-        <span className="panel-icon" aria-hidden="true">
-          <Zap size={18} strokeWidth={1.9} />
-        </span>
-      </div>
-
-      <div className="gpu-status" data-tone={tone}>
-        <span className="gpu-status-icon" aria-hidden="true">
-          <Cpu size={18} strokeWidth={1.9} />
-        </span>
-        <span className="gpu-status-copy">
-          <strong>
-            {!runtime.available
-              ? "需要 Kasumi 原生宿主"
-              : !state
-                ? "正在读取系统状态"
-                : !supported
-                  ? "当前系统不支持"
-                  : enabled
-                    ? "已开启"
-                    : "未开启"}
-          </strong>
-          <span>
-            {state?.message ||
-              (runtime.available
-                ? "读取 HKLM\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers"
-                : "浏览器预览无法读取或修改系统设置。")}
-          </span>
-        </span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={enabled}
-          aria-label="硬件加速 GPU 计划"
-          className="switch"
-          disabled={unavailable || busy}
-          onClick={() => onToggle(!enabled)}
-        >
-          <span className="switch-thumb" aria-hidden="true" />
-        </button>
-      </div>
-
-      <div className="gpu-meta">
-        <span className="chip chip-quiet">
-          {state?.elevated ? "宿主已提权" : "修改时按需 UAC"}
-        </span>
-        {state?.requiresRestart ? (
-          <span className="chip chip-warn">需要重启 Windows</span>
-        ) : null}
-        {state?.cancelled ? (
-          <span className="chip">上次授权已取消</span>
-        ) : null}
-      </div>
-
-      <p className="field-hint">
-        硬件加速 GPU 计划会影响 DLSS 帧生成与部分 DirectX 调度行为。
-        修改系统级设置需要管理员权限，并在重启 Windows 后生效。
-      </p>
-    </section>
   )
 }
 
@@ -613,7 +512,10 @@ function LaunchStage({
   inspectionFresh,
   dirty,
   launching,
+  menuLoading,
+  menuLoadedPid,
   onLaunch,
+  onLoadMenu,
 }: {
   game: GameProfile
   runtime: RuntimeInfo
@@ -621,7 +523,10 @@ function LaunchStage({
   inspectionFresh: boolean
   dirty: boolean
   launching: boolean
+  menuLoading: boolean
+  menuLoadedPid: number | null
   onLaunch: () => void
+  onLoadMenu: () => void
 }) {
   const value = game.gta6
   const frameGen =
@@ -669,7 +574,7 @@ function LaunchStage({
           <p className="stage-eyebrow">VICE CITY · LEONIDA</p>
           <h2 id="stage-title">
             Grand Theft Auto
-            <span>VI</span>
+            <span>: VI</span>
           </h2>
           <p>
             {frameGen} 帧生成 · {upscale} 升频
@@ -680,37 +585,66 @@ function LaunchStage({
           <span className="stage-check-time">
             检测于 {formatCheckedAt(inspection.checkedAt)}
           </span>
-          <button
-            type="button"
-            className="launch-button"
-            disabled={
-              isRuntimePending(runtime) ||
-              !runtime.available ||
-              !configured ||
-              launching ||
-              checking
-            }
-            onClick={onLaunch}
-          >
-            <span className="launch-button-icon" aria-hidden="true">
-              {launching ? (
-                <LoaderCircle className="spin" size={19} strokeWidth={2.2} />
+          <div className="stage-action-row">
+            <button
+              type="button"
+              className="launch-button"
+              disabled={
+                isRuntimePending(runtime) ||
+                !runtime.available ||
+                !configured ||
+                launching ||
+                checking
+              }
+              onClick={onLaunch}
+            >
+              <span className="launch-button-icon" aria-hidden="true">
+                {launching ? (
+                  <LoaderCircle className="spin" size={19} strokeWidth={2.2} />
+                ) : (
+                  <Play size={18} fill="currentColor" strokeWidth={1.6} />
+                )}
+              </span>
+              <span>
+                {launchButtonLabel(
+                  game,
+                  runtime,
+                  inspection,
+                  inspectionFresh,
+                  configured,
+                  launching,
+                )}
+              </span>
+              <ChevronRight size={17} strokeWidth={2} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="menu-load-button"
+              disabled={
+                isRuntimePending(runtime) ||
+                !runtime.available ||
+                !configured ||
+                launching ||
+                menuLoading
+              }
+              onClick={onLoadMenu}
+            >
+              {menuLoading ? (
+                <LoaderCircle className="spin" size={17} strokeWidth={2.1} />
+              ) : menuLoadedPid ? (
+                <CheckCircle2 size={17} strokeWidth={2} />
               ) : (
-                <Play size={18} fill="currentColor" strokeWidth={1.6} />
+                <Wrench size={16} strokeWidth={1.9} />
               )}
-            </span>
-            <span>
-              {launchButtonLabel(
-                game,
-                runtime,
-                inspection,
-                inspectionFresh,
-                configured,
-                launching,
-              )}
-            </span>
-            <ChevronRight size={17} strokeWidth={2} aria-hidden="true" />
-          </button>
+              <span>
+                {menuLoading
+                  ? "正在加载…"
+                  : menuLoadedPid
+                    ? "修改器已加载"
+                    : "加载修改器"}
+              </span>
+            </button>
+          </div>
           {dirty ? (
             <span className="stage-dirty-hint">
               当前参数有改动，启动时会先保存并重新校验
@@ -718,6 +652,11 @@ function LaunchStage({
           ) : null}
           {ready ? (
             <span className="stage-check-time">启动链路已就绪</span>
+          ) : null}
+          {menuLoadedPid ? (
+            <span className="stage-check-time">
+              XMenu 已就绪 · 游戏内按 M 打开
+            </span>
           ) : null}
         </div>
       </div>
@@ -733,15 +672,15 @@ function Gta6GameView({
   dirty,
   saving,
   launching,
-  gpuScheduling,
-  gpuBusy,
+  menuLoading,
+  menuLoadedPid,
   onLaunch,
+  onLoadMenu,
   onInspect,
   onSave,
   onReset,
   onPatchGame,
   onPatchGta6,
-  onToggleGpu,
   onNotify,
 }: LaunchViewProps & { game: GameProfile }) {
   const [detecting, setDetecting] = useState(false)
@@ -779,10 +718,7 @@ function Gta6GameView({
     inspection.status === "ready" &&
     inspection.data?.ready === true
   const runtimePending = isRuntimePending(runtime)
-  const frameGen =
-    value.profile === "fsr" ? "FSR3 · 2×" : `DLSS · ${value.frameGen}×`
-  const upscale =
-    value.dlssMode === "off" ? "关闭" : value.dlssMode.toUpperCase()
+  const presetValue = renderPresetValue(value.profile, value.dlssMode)
 
   async function browseFile(apply: (path: string) => void) {
     if (!runtime.available) {
@@ -796,21 +732,6 @@ function Gta6GameView({
       }
     } catch (error) {
       onNotify("error", "无法选择文件", formatError(error))
-    }
-  }
-
-  async function browseFolder(apply: (path: string) => void) {
-    if (!runtime.available) {
-      onNotify("info", "浏览器预览", "选择目录需要 Kasumi 原生宿主。")
-      return
-    }
-    try {
-      const selected = await pickGameDirectory()
-      if (selected) {
-        apply(selected)
-      }
-    } catch (error) {
-      onNotify("error", "无法选择目录", formatError(error))
     }
   }
 
@@ -830,11 +751,7 @@ function Gta6GameView({
       setDetecting(true)
       const result = await detectPaths(selected)
       if (result.victoryPath) {
-        onPatchGta6({
-          victoryPath: result.victoryPath,
-          cacheDir: result.cacheDir,
-          dataDir: result.dataDir,
-        })
+        onPatchGta6({ victoryPath: result.victoryPath })
       }
       if (result.gamePath) {
         onPatchGame({
@@ -848,7 +765,7 @@ function Gta6GameView({
         onNotify(
           "success",
           "已识别 GTA6 目录",
-          "已回填 VIctory、游戏主程序、工作目录与缓存路径。",
+          "已回填 VIctory 运行时与游戏主程序路径。",
         )
       } else {
         onNotify(
@@ -876,10 +793,7 @@ function Gta6GameView({
             <span>VICE CITY</span>
           </p>
           <h1>{game.name.trim() || "GTA6"}</h1>
-          <p className="view-lede">
-            只保留启动所需的事：游戏路径、VIctory 运行时与渲染档位。
-            一次配置，直接驶入雷奥尼达。
-          </p>
+          <p className="view-lede">Grand Theft Auto: VI</p>
         </div>
         <div className="header-status" data-state={ready ? "ready" : "idle"}>
           <span className="status-pulse" aria-hidden="true" />
@@ -897,7 +811,10 @@ function Gta6GameView({
           inspectionFresh={inspectionFresh}
           dirty={dirty}
           launching={launching}
+          menuLoading={menuLoading}
+          menuLoadedPid={menuLoadedPid}
           onLaunch={onLaunch}
+          onLoadMenu={onLoadMenu}
         />
         <CheckPanel
           game={game}
@@ -908,53 +825,12 @@ function Gta6GameView({
         />
       </div>
 
-      <section className="quick-facts" aria-label="当前启动参数">
-        <div className="fact">
-          <span className="fact-icon" aria-hidden="true">
-            <Gauge size={18} strokeWidth={1.9} />
-          </span>
-          <span className="fact-copy">
-            <span>帧生成</span>
-            <strong>{frameGen}</strong>
-          </span>
-        </div>
-        <div className="fact">
-          <span className="fact-icon" aria-hidden="true">
-            <Sparkles size={18} strokeWidth={1.9} />
-          </span>
-          <span className="fact-copy">
-            <span>升频模式</span>
-            <strong>{upscale}</strong>
-          </span>
-        </div>
-        <div className="fact">
-          <span className="fact-icon" aria-hidden="true">
-            <Monitor size={18} strokeWidth={1.9} />
-          </span>
-          <span className="fact-copy">
-            <span>目标规格</span>
-            <strong>{value.seriesS ? "Series S" : "标准"}</strong>
-          </span>
-        </div>
-        <div className="fact fact-path">
-          <span className="fact-icon" aria-hidden="true">
-            <HardDrive size={18} strokeWidth={1.9} />
-          </span>
-          <span className="fact-copy">
-            <span>缓存目录</span>
-            <strong title={value.cacheDir}>
-              {value.cacheDir || "未设置"}
-            </strong>
-          </span>
-        </div>
-      </section>
-
       <div className="game-config-grid" ref={settingsRef}>
         <section className="panel config-card" aria-labelledby="paths-title">
           <div className="panel-heading">
             <div>
               <p className="panel-kicker">FILES & FOLDERS</p>
-              <h2 id="paths-title">启动路径</h2>
+              <h2 id="paths-title">游戏路径</h2>
             </div>
             <span className="panel-icon" aria-hidden="true">
               <FolderOpen size={18} strokeWidth={1.9} />
@@ -989,38 +865,6 @@ function Gta6GameView({
           </div>
 
           <div className="field-stack">
-            <div className="field-grid">
-              <TextField
-                id="gta6-name"
-                label="游戏名称"
-                icon={Gamepad2}
-                value={game.name}
-                placeholder="GTA6"
-                onChange={(name) => onPatchGame({ name })}
-              />
-              <TextField
-                id="gta6-version"
-                label="版本标签"
-                icon={HardDrive}
-                value={game.version}
-                placeholder="VIctory"
-                onChange={(version) => onPatchGame({ version })}
-              />
-            </div>
-
-            <PathField
-              id="victory-path"
-              label="VIctory 启动器"
-              description="包含帧生成能力的 victory.exe。"
-              value={value.victoryPath}
-              placeholder="选择或自动识别 victory.exe"
-              onBrowse={() =>
-                void browseFile((victoryPath) =>
-                  onPatchGta6({ victoryPath }),
-                )
-              }
-              onChange={(victoryPath) => onPatchGta6({ victoryPath })}
-            />
             <PathField
               id="game-path"
               label="GTA6 主程序"
@@ -1028,241 +872,105 @@ function Gta6GameView({
               value={game.gamePath}
               placeholder="选择或自动识别 game_scarlett_master.exe"
               onBrowse={() =>
-                void browseFile((gamePath) =>
+                void browseFile((gamePath) => {
                   onPatchGame({
                     gamePath,
                     workingDirectory:
-                      game.workingDirectory.trim() ||
+                      defaultWorkingDirectory(value.victoryPath.trim()) ||
                       defaultWorkingDirectory(gamePath),
-                  }),
-                )
+                  })
+                })
               }
               onChange={(gamePath) =>
                 onPatchGame({
                   gamePath,
                   workingDirectory:
-                    game.workingDirectory.trim() ||
+                    defaultWorkingDirectory(value.victoryPath.trim()) ||
                     defaultWorkingDirectory(gamePath),
                 })
               }
             />
             <PathField
-              id="working-directory"
-              label="VIctory 工作目录"
-              description="通常与 victory.exe 同级。"
-              value={game.workingDirectory}
-              placeholder="选择或自动识别工作目录"
+              id="victory-path"
+              label="VIctory 运行时"
+              description="包含帧生成能力的 victory.exe。"
+              value={value.victoryPath}
+              placeholder="选择或自动识别 victory.exe"
               onBrowse={() =>
-                void browseFolder((workingDirectory) =>
-                  onPatchGame({ workingDirectory }),
-                )
+                void browseFile((victoryPath) => {
+                  onPatchGta6({ victoryPath })
+                  onPatchGame({
+                    workingDirectory: defaultWorkingDirectory(victoryPath),
+                  })
+                })
               }
-              onChange={(workingDirectory) =>
-                onPatchGame({ workingDirectory })
-              }
+              onChange={(victoryPath) => {
+                onPatchGta6({ victoryPath })
+                onPatchGame({
+                  workingDirectory: defaultWorkingDirectory(victoryPath),
+                })
+              }}
             />
           </div>
-
-          <details className="advanced-block">
-            <summary>
-              <span>
-                <Cpu size={16} strokeWidth={1.9} aria-hidden="true" />
-                高级运行时目录
-              </span>
-              <ChevronDown size={16} aria-hidden="true" />
-            </summary>
-            <div className="field-stack advanced-fields">
-              <PathField
-                id="cache-directory"
-                label="缓存目录"
-                description="留空时使用工作目录下的 cache。"
-                value={value.cacheDir}
-                placeholder="自动"
-                onBrowse={() =>
-                  void browseFolder((cacheDir) =>
-                    onPatchGta6({ cacheDir }),
-                  )
-                }
-                onChange={(cacheDir) => onPatchGta6({ cacheDir })}
-              />
-              <PathField
-                id="data-directory"
-                label="数据目录"
-                description="留空时使用工作目录下的 data。"
-                value={value.dataDir}
-                placeholder="自动"
-                onBrowse={() =>
-                  void browseFolder((dataDir) => onPatchGta6({ dataDir }))
-                }
-                onChange={(dataDir) => onPatchGta6({ dataDir })}
-              />
-              <PathField
-                id="streamline-directory"
-                label="NVIDIA Streamline"
-                description="留空时使用 LOCALAPPDATA 下的默认目录。"
-                value={value.streamlineDir}
-                placeholder="自动"
-                onBrowse={() =>
-                  void browseFolder((streamlineDir) =>
-                    onPatchGta6({ streamlineDir }),
-                  )
-                }
-                onChange={(streamlineDir) =>
-                  onPatchGta6({ streamlineDir })
-                }
-              />
-              <PathField
-                id="fidelityfx-directory"
-                label="AMD FidelityFX"
-                description="留空时使用 LOCALAPPDATA 下的默认目录。"
-                value={value.fidelityfxDir}
-                placeholder="自动"
-                onBrowse={() =>
-                  void browseFolder((fidelityfxDir) =>
-                    onPatchGta6({ fidelityfxDir }),
-                  )
-                }
-                onChange={(fidelityfxDir) =>
-                  onPatchGta6({ fidelityfxDir })
-                }
-              />
-            </div>
-          </details>
 
           <div className="field-note">
             <AlertTriangle size={15} aria-hidden="true" />
             <span>
-              配置保存到应用私有存储，不写入游戏目录；浏览器预览时仅保存在本机。
+              工作目录按 VIctory 所在目录自动推导；配置只保存到应用私有存储。
             </span>
           </div>
         </section>
 
-        <div className="config-column">
-          <section
-            className="panel config-card"
-            aria-labelledby="render-title"
-          >
-            <div className="panel-heading">
-              <div>
-                <p className="panel-kicker">RENDER STACK</p>
-                <h2 id="render-title">渲染链</h2>
-              </div>
-              <span className="panel-icon" aria-hidden="true">
-                <Sparkles size={18} strokeWidth={1.9} />
-              </span>
+        <section
+          className="panel config-card"
+          aria-labelledby="render-title"
+        >
+          <div className="panel-heading">
+            <div>
+              <p className="panel-kicker">RENDER STACK</p>
+              <h2 id="render-title">渲染档位</h2>
             </div>
+            <span className="panel-icon" aria-hidden="true">
+              <Sparkles size={18} strokeWidth={1.9} />
+            </span>
+          </div>
 
-            <fieldset className="field">
-              <legend className="field-label">帧生成器</legend>
-              <div className="choice-grid">
-                {PROFILES.map((option) => (
-                  <label key={option.value} className="choice">
-                    <input
-                      className="choice-input"
-                      type="radio"
-                      name="gta6-launch-profile"
-                      value={option.value}
-                      checked={value.profile === option.value}
-                      onChange={() =>
-                        onPatchGta6({
-                          profile: option.value,
-                          frameGen:
-                            option.value === "fsr" ? 2 : value.frameGen,
-                        })
-                      }
-                    />
-                    <span className="choice-card">
-                      <strong>{option.label}</strong>
-                      <span>{option.description}</span>
-                    </span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-
-            <div className="field-grid">
-              <label className="field" htmlFor="upscale-mode">
-                <span className="field-label">升频模式</span>
-                <span className="select-shell">
-                  <select
-                    id="upscale-mode"
-                    className="select-input"
-                    value={value.dlssMode}
-                    onChange={(event) =>
-                      onPatchGta6({
-                        dlssMode: event.currentTarget.value as DlssMode,
-                      })
-                    }
-                  >
-                    {DLSS_MODES.map((mode) => (
-                      <option key={mode.value} value={mode.value}>
-                        {mode.label} · {mode.description}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown size={15} aria-hidden="true" />
-                </span>
-              </label>
-
-              <label className="field" htmlFor="frame-generation">
-                <span className="field-label">插帧倍率</span>
-                {value.profile === "dlss" ? (
-                  <span className="select-shell">
-                    <select
-                      id="frame-generation"
-                      className="select-input"
-                      value={value.frameGen}
-                      onChange={(event) =>
-                        onPatchGta6({
-                          frameGen: Number(event.currentTarget.value),
-                        })
-                      }
-                    >
-                      {[2, 3, 4, 5, 6].map((multiplier) => (
-                        <option key={multiplier} value={multiplier}>
-                          {multiplier}× 帧生成
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown size={15} aria-hidden="true" />
-                  </span>
-                ) : (
-                  <span className="readonly-value">2× · FSR3 固定倍率</span>
-                )}
-              </label>
-            </div>
-
-            <div className="toggle-row">
-              <div>
-                <strong>Series S 目标规格</strong>
-                <span>以 720p 渲染再升频，更省显存与带宽。</span>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={value.seriesS}
-                aria-label="Series S 目标规格"
-                className="switch"
-                onClick={() => onPatchGta6({ seriesS: !value.seriesS })}
+          <label className="field" htmlFor="render-preset">
+            <span className="field-label">渲染档位</span>
+            <span className="select-shell">
+              <select
+                id="render-preset"
+                className="select-input"
+                value={presetValue}
+                onChange={(event) => {
+                  const preset = RENDER_PRESETS.find(
+                    (option) => option.value === event.currentTarget.value,
+                  )
+                  if (preset) {
+                    onPatchGta6({
+                      profile: preset.profile,
+                      dlssMode: preset.dlssMode,
+                      frameGen: 2,
+                      seriesS: true,
+                    })
+                  }
+                }}
               >
-                <span className="switch-thumb" aria-hidden="true" />
-              </button>
-            </div>
+                {RENDER_PRESETS.map((preset) => (
+                  <option key={preset.value} value={preset.value}>
+                    {preset.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown size={15} aria-hidden="true" />
+            </span>
+          </label>
 
-            <div className="inline-note">
-              {value.profile === "fsr"
-                ? "FSR3 帧生成要求同时开启 DLSS 升频；建议保持均衡或质量模式。"
-                : "DLSS 帧生成只支持 RTX 显卡，且需要 Windows 的硬件加速 GPU 计划。"}
-            </div>
-          </section>
-
-          <GpuCard
-            runtime={runtime}
-            state={gpuScheduling}
-            busy={gpuBusy}
-            onToggle={onToggleGpu}
-          />
-        </div>
+          <div className="inline-note">
+            默认使用 2× 帧生成与 Series S 目标规格；DLSS 档位需要 RTX
+            显卡，并在 Windows 设置中开启硬件加速 GPU 计划。
+          </div>
+        </section>
       </div>
 
       <SaveBar

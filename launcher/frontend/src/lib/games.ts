@@ -4,6 +4,7 @@ import {
   DEFAULT_LAUNCH_CONFIG,
   normalizeLaunchConfig,
 } from "@/lib/launch-config"
+import { parentDirectory } from "@/lib/path-utils"
 import { initializeKasumiBridge } from "@/lib/runtime"
 import type {
   DlssMode,
@@ -29,10 +30,6 @@ const DLSS_OPTIONS: DlssMode[] = [
 
 export const DEFAULT_GTA6_RUNTIME: Gta6RuntimeConfig = {
   victoryPath: DEFAULT_LAUNCH_CONFIG.victoryPath,
-  cacheDir: DEFAULT_LAUNCH_CONFIG.cacheDir,
-  dataDir: DEFAULT_LAUNCH_CONFIG.dataDir,
-  streamlineDir: DEFAULT_LAUNCH_CONFIG.streamlineDir,
-  fidelityfxDir: DEFAULT_LAUNCH_CONFIG.fidelityfxDir,
   profile: DEFAULT_LAUNCH_CONFIG.profile,
   dlssMode: DEFAULT_LAUNCH_CONFIG.dlssMode,
   frameGen: DEFAULT_LAUNCH_CONFIG.frameGen,
@@ -74,14 +71,17 @@ function isDlssMode(value: unknown): value is DlssMode {
   return DLSS_OPTIONS.includes(value as DlssMode)
 }
 
-function frameGen(value: unknown, profile: LaunchProfile): number {
-  if (profile === "fsr") {
-    return 2
+function normalizeDlssMode(
+  value: unknown,
+  profile: LaunchProfile,
+): DlssMode {
+  const mode = isDlssMode(value)
+    ? value
+    : DEFAULT_GTA6_RUNTIME.dlssMode
+  if (profile === "fsr" && (mode === "off" || mode === "dlaa")) {
+    return "balanced"
   }
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return 2
-  }
-  return Math.min(6, Math.max(2, Math.round(value)))
+  return mode
 }
 
 function normalizeGta6Runtime(
@@ -92,25 +92,10 @@ function normalizeGta6Runtime(
     : DEFAULT_GTA6_RUNTIME.profile
   return {
     victoryPath: text(value.victoryPath, DEFAULT_GTA6_RUNTIME.victoryPath),
-    cacheDir: text(value.cacheDir, DEFAULT_GTA6_RUNTIME.cacheDir),
-    dataDir: text(value.dataDir, DEFAULT_GTA6_RUNTIME.dataDir),
-    streamlineDir: text(
-      value.streamlineDir,
-      DEFAULT_GTA6_RUNTIME.streamlineDir,
-    ),
-    fidelityfxDir: text(
-      value.fidelityfxDir,
-      DEFAULT_GTA6_RUNTIME.fidelityfxDir,
-    ),
     profile: selectedProfile,
-    dlssMode: isDlssMode(value.dlssMode)
-      ? value.dlssMode
-      : DEFAULT_GTA6_RUNTIME.dlssMode,
-    frameGen: frameGen(value.frameGen, selectedProfile),
-    seriesS:
-      typeof value.seriesS === "boolean"
-        ? value.seriesS
-        : DEFAULT_GTA6_RUNTIME.seriesS,
+    dlssMode: normalizeDlssMode(value.dlssMode, selectedProfile),
+    frameGen: 2,
+    seriesS: true,
   }
 }
 
@@ -125,18 +110,19 @@ function normalizeGameProfile(value: unknown): GameProfile {
       ? (source.gta6 as Record<string, unknown>)
       : source
   const gamePath = text(source.gamePath)
+  const runtime = normalizeGta6Runtime(
+    legacy ? runtimeSource : { ...DEFAULT_GTA6_RUNTIME, ...runtimeSource },
+  )
   return {
     id: text(source.id, "gta6"),
     name: text(source.name, "GTA6").trim() || "GTA6",
     version: text(source.version, "VIctory"),
     gamePath,
-    workingDirectory: text(
-      source.workingDirectory,
+    workingDirectory:
+      text(source.workingDirectory) ||
+      parentDirectory(runtime.victoryPath) ||
       defaultWorkingDirectory(gamePath),
-    ),
-    gta6: normalizeGta6Runtime(
-      legacy ? runtimeSource : { ...DEFAULT_GTA6_RUNTIME, ...runtimeSource },
-    ),
+    gta6: runtime,
   }
 }
 
@@ -156,11 +142,7 @@ export function normalizeGameLibrary(value: unknown): GameLibrary {
 }
 
 export function defaultWorkingDirectory(gamePath: string): string {
-  const trimmed = gamePath.trim()
-  if (!trimmed) {
-    return ""
-  }
-  return trimmed.replace(/[\\/][^\\/]+$/, "")
+  return parentDirectory(gamePath)
 }
 
 function readLocal(): GameLibrary {
@@ -185,10 +167,6 @@ function readLocal(): GameLibrary {
             workingDirectory: config.workingDirectory,
             gta6: {
               victoryPath: config.victoryPath,
-              cacheDir: config.cacheDir,
-              dataDir: config.dataDir,
-              streamlineDir: config.streamlineDir,
-              fidelityfxDir: config.fidelityfxDir,
               profile: config.profile,
               dlssMode: config.dlssMode,
               frameGen: config.frameGen,

@@ -1,5 +1,11 @@
 {
   "$schema": "https://raw.githubusercontent.com/YuiNijika/Kasumi/main/protocol/kasumi.config.schema.json",
+  "icons": {
+    "window": "assets/icons/xbase.ico",
+    "tray": "assets/icons/xbase.ico",
+    "installer": "assets/icons/xbase.ico",
+    "android": "assets/icons/xbase.png"
+  },
   "windows": {
     "packageName": "xbase-launcher",
     "version": "0.1.0",

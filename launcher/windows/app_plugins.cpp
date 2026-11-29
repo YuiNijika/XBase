@@ -1,8 +1,6 @@
 #include "app_plugins.h"
 
 #include <windows.h>
-#include <shellapi.h>
-#include <winternl.h>
 
 #include <algorithm>
 #include <cctype>
@@ -32,7 +30,7 @@ constexpr char kLaunchCommand[] = "app.xbase.launchGta6";
 constexpr char kDetectPathsCommand[] = "app.xbase.detectPaths";
 constexpr char kPickFileCommand[] = "app.xbase.pickFile";
 constexpr char kPickFolderCommand[] = "app.xbase.pickFolder";
-constexpr char kGpuSchedulingCommand[] = "app.xbase.gpuScheduling";
+constexpr char kLoadMenuCommand[] = "app.xbase.loadMenu";
 constexpr char kToggleMaximizeCommand[] = "app.xbase.toggleMaximize";
 constexpr char kPermission[] = "app.xbase";
 
@@ -700,200 +698,6 @@ Json ReadImageData(const Json& args) {
     };
 }
 
-bool IsProcessElevated() {
-    HANDLE token = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-        return false;
-    }
-    TOKEN_ELEVATION elevation{};
-    DWORD size = sizeof(elevation);
-    const bool elevated =
-        GetTokenInformation(
-            token,
-            TokenElevation,
-            &elevation,
-            size,
-            &size
-        ) != FALSE && elevation.TokenIsElevated != 0;
-    CloseHandle(token);
-    return elevated;
-}
-
-DWORD WindowsBuildNumber() {
-    HMODULE module = GetModuleHandleW(L"ntdll.dll");
-    if (!module) {
-        return 0;
-    }
-    using RtlGetVersionFn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
-    const auto function = reinterpret_cast<RtlGetVersionFn>(
-        GetProcAddress(module, "RtlGetVersion")
-    );
-    if (!function) {
-        return 0;
-    }
-    RTL_OSVERSIONINFOW info{};
-    info.dwOSVersionInfoSize = sizeof(info);
-    return function(&info) == 0 ? info.dwBuildNumber : 0;
-}
-
-bool ReadHwSchMode(DWORD& mode) {
-    DWORD value = 0;
-    DWORD size = sizeof(value);
-    const LONG status = RegGetValueW(
-        HKEY_LOCAL_MACHINE,
-        L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers",
-        L"HwSchMode",
-        RRF_RT_REG_DWORD,
-        nullptr,
-        &value,
-        &size
-    );
-    if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) {
-        mode = 0;
-        return false;
-    }
-    if (status != ERROR_SUCCESS) {
-        throw KSMHostException(
-            "IO_ERROR",
-            "读取 HwSchMode 失败：" + WindowsErrorMessage(status)
-        );
-    }
-    mode = value;
-    return true;
-}
-
-enum class ElevatedWriteResult {
-    Ok,
-    Cancelled,
-    Failed
-};
-
-ElevatedWriteResult WriteHwSchModeElevated(DWORD mode) {
-    wchar_t system_directory[MAX_PATH]{};
-    const UINT length = GetSystemDirectoryW(
-        system_directory,
-        static_cast<UINT>(std::size(system_directory))
-    );
-    if (length == 0 || length >= std::size(system_directory)) {
-        return ElevatedWriteResult::Failed;
-    }
-    const std::filesystem::path reg =
-        std::filesystem::path(system_directory) / L"reg.exe";
-    const std::wstring parameters =
-        L"add \"HKLM\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\" "
-        L"/v HwSchMode /t REG_DWORD /d " +
-        std::to_wstring(mode) + L" /f";
-
-    SHELLEXECUTEINFOW info{};
-    info.cbSize = sizeof(info);
-    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NO_CONSOLE;
-    info.lpVerb = L"runas";
-    info.lpFile = reg.c_str();
-    info.lpParameters = parameters.c_str();
-    info.nShow = SW_HIDE;
-    if (!ShellExecuteExW(&info)) {
-        return GetLastError() == ERROR_CANCELLED
-            ? ElevatedWriteResult::Cancelled
-            : ElevatedWriteResult::Failed;
-    }
-    if (!info.hProcess) {
-        return ElevatedWriteResult::Failed;
-    }
-    WaitForSingleObject(info.hProcess, 60000);
-    DWORD exit_code = 1;
-    GetExitCodeProcess(info.hProcess, &exit_code);
-    CloseHandle(info.hProcess);
-    return exit_code == 0
-        ? ElevatedWriteResult::Ok
-        : ElevatedWriteResult::Failed;
-}
-
-Json GpuScheduling(const Json& args) {
-    const DWORD build = WindowsBuildNumber();
-    const bool supported = build == 0 || build >= 19041;
-    DWORD mode = 0;
-    bool key_exists = false;
-    try {
-        key_exists = ReadHwSchMode(mode);
-    } catch (...) {
-        key_exists = false;
-    }
-
-    bool enabled = key_exists && mode == 2;
-    bool changed = false;
-    bool cancelled = false;
-    std::string message;
-
-    if (
-        args.contains("enabled") &&
-        args.at("enabled").is_boolean()
-    ) {
-        const bool target_enabled = args.at("enabled").get<bool>();
-        const DWORD target = target_enabled ? 2 : 1;
-        if (!supported) {
-            message = "当前 Windows 版本不支持硬件加速 GPU 计划。";
-        } else if (key_exists && mode == target) {
-            message = target_enabled ? "硬件加速 GPU 计划已开启。" : "硬件加速 GPU 计划已关闭。";
-        } else {
-            ElevatedWriteResult result = ElevatedWriteResult::Failed;
-            if (IsProcessElevated()) {
-                HKEY key = nullptr;
-                if (
-                    RegOpenKeyExW(
-                        HKEY_LOCAL_MACHINE,
-                        L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers",
-                        0,
-                        KEY_SET_VALUE,
-                        &key
-                    ) == ERROR_SUCCESS
-                ) {
-                    const LONG status = RegSetValueExW(
-                        key,
-                        L"HwSchMode",
-                        0,
-                        REG_DWORD,
-                        reinterpret_cast<const BYTE*>(&target),
-                        sizeof(target)
-                    );
-                    RegCloseKey(key);
-                    result = status == ERROR_SUCCESS
-                        ? ElevatedWriteResult::Ok
-                        : ElevatedWriteResult::Failed;
-                }
-            } else {
-                result = WriteHwSchModeElevated(target);
-            }
-
-            if (result == ElevatedWriteResult::Ok) {
-                changed = true;
-                enabled = target_enabled;
-                message = target_enabled
-                    ? "已开启硬件加速 GPU 计划，重启 Windows 后生效。"
-                    : "已关闭硬件加速 GPU 计划，重启 Windows 后生效。";
-            } else if (result == ElevatedWriteResult::Cancelled) {
-                cancelled = true;
-                message = "已取消管理员授权，系统设置未修改。";
-            } else {
-                message = "修改系统设置失败，请以管理员身份重试。";
-            }
-        }
-    } else {
-        message = enabled
-            ? "硬件加速 GPU 计划已开启。"
-            : "硬件加速 GPU 计划当前关闭。";
-    }
-
-    return Json{
-        {"supported", supported},
-        {"enabled", enabled},
-        {"elevated", IsProcessElevated()},
-        {"changed", changed},
-        {"cancelled", cancelled},
-        {"requiresRestart", changed},
-        {"message", message}
-    };
-}
-
 Json InspectGta6(const Json& args) {
     const auto victory = PathFromString(StringField(args, "victoryPath"));
     const auto working = PathFromString(
@@ -992,12 +796,6 @@ Json DetectPaths(const Json& args) {
     const auto working = victory.empty()
         ? std::filesystem::path()
         : victory.parent_path();
-    const auto cache = working.empty()
-        ? std::filesystem::path()
-        : working / L"cache";
-    const auto data = working.empty()
-        ? std::filesystem::path()
-        : working / L"data";
 
     Json missing = Json::array();
     if (victory.empty()) {
@@ -1014,8 +812,6 @@ Json DetectPaths(const Json& args) {
         {"gamePath", game.empty() ? "" : ToUtf8(game.wstring())},
         {"workingDirectory",
          working.empty() ? "" : ToUtf8(working.wstring())},
-        {"cacheDir", cache.empty() ? "" : ToUtf8(cache.wstring())},
-        {"dataDir", data.empty() ? "" : ToUtf8(data.wstring())},
         {"missing", std::move(missing)}
     };
 }
@@ -1088,27 +884,13 @@ Json LaunchGta6(const Json& args) {
         );
     }
 
-    const std::string cache_value = OptionalStringField(args, "cacheDir");
-    const std::string data_value = OptionalStringField(args, "dataDir");
-    auto cache = cache_value.empty()
-        ? working / L"cache"
-        : PathFromString(cache_value);
-    auto data = data_value.empty()
-        ? working / L"data"
-        : PathFromString(data_value);
+    auto cache = working / L"cache";
+    auto data = working / L"data";
     EnsureDirectory(cache);
     EnsureDirectory(data);
 
-    const std::string streamline_value =
-        OptionalStringField(args, "streamlineDir");
-    const std::string fidelityfx_value =
-        OptionalStringField(args, "fidelityfxDir");
-    auto streamline = streamline_value.empty()
-        ? DefaultStreamlineDirectory()
-        : PathFromString(streamline_value);
-    auto fidelityfx = fidelityfx_value.empty()
-        ? DefaultFidelityFxDirectory()
-        : PathFromString(fidelityfx_value);
+    auto streamline = DefaultStreamlineDirectory();
+    auto fidelityfx = DefaultFidelityFxDirectory();
 
     Environment environment = CurrentEnvironment();
     SetEnvironmentValue(environment, L"VICTORY_GAME_DIR", game.parent_path());
@@ -1165,6 +947,687 @@ Json LaunchGta6(const Json& args) {
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     return Json{{"launched", true}, {"pid", pid}};
+}
+
+bool ProcessAlive(DWORD pid) {
+    if (pid == 0) {
+        return false;
+    }
+    HANDLE process = OpenProcess(
+        SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+        FALSE,
+        pid
+    );
+    if (!process) {
+        return false;
+    }
+    DWORD exit_code = 0;
+    const bool alive =
+        GetExitCodeProcess(process, &exit_code) && exit_code == STILL_ACTIVE;
+    CloseHandle(process);
+    return alive;
+}
+
+std::filesystem::path ProcessImagePath(DWORD pid) {
+    HANDLE process = OpenProcess(
+        PROCESS_QUERY_LIMITED_INFORMATION,
+        FALSE,
+        pid
+    );
+    if (!process) {
+        return {};
+    }
+    wchar_t buffer[32768]{};
+    DWORD size = static_cast<DWORD>(std::size(buffer));
+    const BOOL ok = QueryFullProcessImageNameW(process, 0, buffer, &size);
+    CloseHandle(process);
+    if (!ok || size == 0) {
+        return {};
+    }
+    return std::filesystem::path(std::wstring(buffer, size));
+}
+
+bool SamePath(
+    const std::filesystem::path& left,
+    const std::filesystem::path& right
+) {
+    std::error_code left_error;
+    std::error_code right_error;
+    const auto left_normalized =
+        std::filesystem::weakly_canonical(left, left_error);
+    const auto right_normalized =
+        std::filesystem::weakly_canonical(right, right_error);
+    const auto& left_value = left_error ? left : left_normalized;
+    const auto& right_value = right_error ? right : right_normalized;
+    return _wcsicmp(left_value.c_str(), right_value.c_str()) == 0;
+}
+
+void AddSearchDirectory(
+    std::vector<std::filesystem::path>& directories,
+    const std::filesystem::path& directory
+) {
+    if (directory.empty() || !IsExistingDirectory(directory)) {
+        return;
+    }
+    std::error_code error;
+    const auto normalized = std::filesystem::weakly_canonical(
+        directory,
+        error
+    );
+    const auto& value = error ? directory : normalized;
+    for (const auto& existing : directories) {
+        if (_wcsicmp(existing.c_str(), value.c_str()) == 0) {
+            return;
+        }
+    }
+    directories.push_back(value);
+}
+
+std::filesystem::path LauncherDirectory() {
+    wchar_t buffer[32768]{};
+    const DWORD length = GetModuleFileNameW(
+        nullptr,
+        buffer,
+        static_cast<DWORD>(std::size(buffer))
+    );
+    if (length == 0 || length >= std::size(buffer)) {
+        return {};
+    }
+    return std::filesystem::path(std::wstring(buffer, length)).parent_path();
+}
+
+std::vector<std::filesystem::path> MenuSearchDirectories(const Json& args) {
+    std::vector<std::filesystem::path> directories;
+    const auto add = [&](const char* name, bool parent) {
+        const std::string value = OptionalStringField(args, name);
+        if (value.empty()) {
+            return;
+        }
+        const auto path = PathFromString(value);
+        AddSearchDirectory(directories, parent ? path.parent_path() : path);
+    };
+    add("gamePath", true);
+    add("victoryPath", true);
+    add("workingDirectory", false);
+    AddSearchDirectory(directories, LauncherDirectory());
+
+    std::error_code error;
+    const auto current = std::filesystem::current_path(error);
+    if (!error) {
+        AddSearchDirectory(directories, current);
+    }
+    return directories;
+}
+
+std::filesystem::path ResolveMenuFile(
+    const Json& args,
+    const char* field,
+    const wchar_t* filename,
+    const wchar_t* missing_message,
+    const std::vector<std::filesystem::path>& directories
+) {
+    const std::string explicit_value = OptionalStringField(args, field);
+    if (!explicit_value.empty()) {
+        const auto explicit_path = PathFromString(explicit_value);
+        if (!IsExistingFile(explicit_path)) {
+            throw KSMHostException(
+                "NOT_FOUND",
+                std::string(field) + " does not exist: " + explicit_value
+            );
+        }
+        return explicit_path;
+    }
+
+    for (const auto& directory : directories) {
+        const auto candidate = directory / filename;
+        if (IsExistingFile(candidate)) {
+            return candidate;
+        }
+    }
+    throw KSMHostException("NOT_FOUND", ToUtf8(missing_message));
+}
+
+struct GameWindowCandidate {
+    DWORD pid = 0;
+    std::filesystem::path image;
+    std::wstring title;
+    std::int64_t area = 0;
+    bool victory = false;
+    bool path_match = false;
+    bool title_match = false;
+};
+
+struct GameWindowSearch {
+    DWORD preferred_pid = 0;
+    const std::vector<std::filesystem::path>* directories = nullptr;
+    std::vector<GameWindowCandidate>* candidates = nullptr;
+};
+
+bool ContainsWideText(
+    const std::wstring& text,
+    const std::wstring& needle
+) {
+    return LowerWide(text).find(LowerWide(needle)) != std::wstring::npos;
+}
+
+BOOL CALLBACK EnumGameWindows(HWND window, LPARAM parameter) {
+    auto* search = reinterpret_cast<GameWindowSearch*>(parameter);
+    if (!IsWindowVisible(window) || IsIconic(window)) {
+        return TRUE;
+    }
+
+    wchar_t title[512]{};
+    const int title_length = GetWindowTextW(
+        window,
+        title,
+        static_cast<int>(std::size(title))
+    );
+    if (title_length <= 0) {
+        return TRUE;
+    }
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    if (pid == 0 || pid == GetCurrentProcessId()) {
+        return TRUE;
+    }
+
+    RECT bounds{};
+    if (!GetWindowRect(window, &bounds)) {
+        return TRUE;
+    }
+    const std::int64_t area =
+        static_cast<std::int64_t>(bounds.right - bounds.left) *
+        static_cast<std::int64_t>(bounds.bottom - bounds.top);
+    if (area <= 0) {
+        return TRUE;
+    }
+
+    const auto image = ProcessImagePath(pid);
+    if (image.empty()) {
+        return TRUE;
+    }
+    const std::wstring name = LowerWide(image.filename().wstring());
+    const bool victory = name == L"victory.exe";
+    if (!victory && name != L"game_scarlett_master.exe") {
+        return TRUE;
+    }
+
+    const std::wstring title_text(title, title_length);
+    bool path_match = false;
+    if (search->directories) {
+        for (const auto& directory : *search->directories) {
+            if (SamePath(image.parent_path(), directory)) {
+                path_match = true;
+                break;
+            }
+        }
+    }
+    const bool title_match =
+        ContainsWideText(title_text, L"Grand Theft Auto") ||
+        ContainsWideText(title_text, L"GTA") ||
+        ContainsWideText(title_text, L"Vice") ||
+        ContainsWideText(title_text, L"Leonida");
+
+    search->candidates->push_back({
+        pid,
+        image,
+        title_text,
+        area,
+        victory,
+        path_match,
+        title_match
+    });
+    return TRUE;
+}
+
+bool BetterGameWindow(
+    const GameWindowCandidate& left,
+    const GameWindowCandidate& right,
+    DWORD preferred_pid
+) {
+    const bool left_preferred = left.pid == preferred_pid;
+    const bool right_preferred = right.pid == preferred_pid;
+    if (left_preferred != right_preferred) {
+        return left_preferred;
+    }
+    if (left.victory != right.victory) {
+        return left.victory;
+    }
+    if (left.path_match != right.path_match) {
+        return left.path_match;
+    }
+    if (left.area != right.area) {
+        return left.area > right.area;
+    }
+    if (left.title_match != right.title_match) {
+        return left.title_match;
+    }
+    return left.pid < right.pid;
+}
+
+std::optional<GameWindowCandidate> FindBestGameWindow(
+    DWORD preferred_pid,
+    const std::vector<std::filesystem::path>& directories
+) {
+    std::vector<GameWindowCandidate> candidates;
+    GameWindowSearch search{preferred_pid, &directories, &candidates};
+    EnumWindows(
+        &EnumGameWindows,
+        reinterpret_cast<LPARAM>(&search)
+    );
+    if (candidates.empty()) {
+        return std::nullopt;
+    }
+    auto best = candidates.front();
+    for (std::size_t index = 1; index < candidates.size(); ++index) {
+        if (BetterGameWindow(candidates[index], best, preferred_pid)) {
+            best = candidates[index];
+        }
+    }
+    return best;
+}
+
+DWORD ResolveGamePid(
+    std::optional<DWORD> preferred,
+    const std::vector<std::filesystem::path>& directories,
+    bool& discovered
+) {
+    constexpr ULONGLONG kDiscoveryTimeoutMs = 15000;
+    const ULONGLONG deadline = GetTickCount64() + kDiscoveryTimeoutMs;
+    bool preferred_alive = preferred && ProcessAlive(*preferred);
+
+    for (;;) {
+        const auto candidate = FindBestGameWindow(
+            preferred.value_or(0),
+            directories
+        );
+        if (candidate && preferred && preferred_alive) {
+            if (candidate->pid == *preferred) {
+                discovered = false;
+                return *preferred;
+            }
+        } else if (candidate) {
+            discovered = true;
+            return candidate->pid;
+        }
+
+        if (preferred && preferred_alive && GetTickCount64() >= deadline) {
+            discovered = false;
+            return *preferred;
+        }
+        if (GetTickCount64() >= deadline) {
+            break;
+        }
+        Sleep(500);
+        if (preferred) {
+            preferred_alive = ProcessAlive(*preferred);
+        }
+    }
+
+    throw KSMHostException(
+        "NO_GAME_PROCESS",
+        ToUtf8(
+            L"未找到正在运行的 GTA6 进程。请先启动游戏并进入主界面后再加载修改器。"
+        )
+    );
+}
+
+constexpr wchar_t kMenuClass[] = L"XMenuVI.MenuWindow";
+
+bool IsX64Executable(const std::filesystem::path& path) {
+    HANDLE file = CreateFileW(
+        path.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr
+    );
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    IMAGE_DOS_HEADER dos{};
+    DWORD read = 0;
+    bool ok =
+        ReadFile(file, &dos, sizeof(dos), &read, nullptr) &&
+        read == sizeof(dos) &&
+        dos.e_magic == IMAGE_DOS_SIGNATURE;
+    if (ok) {
+        SetFilePointer(file, dos.e_lfanew, nullptr, FILE_BEGIN);
+        IMAGE_NT_HEADERS64 nt{};
+        ok =
+            ReadFile(file, &nt, sizeof(nt), &read, nullptr) &&
+            read >= sizeof(DWORD) &&
+            nt.Signature == IMAGE_NT_SIGNATURE &&
+            nt.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+    }
+    CloseHandle(file);
+    return ok;
+}
+
+HWND FindMenuWindow(DWORD pid) {
+    struct Search {
+        DWORD pid;
+        HWND window;
+    } search{pid, nullptr};
+    EnumWindows(
+        [](HWND window, LPARAM parameter) -> BOOL {
+            auto* search = reinterpret_cast<Search*>(parameter);
+            DWORD owner = 0;
+            GetWindowThreadProcessId(window, &owner);
+            if (owner != search->pid) {
+                return TRUE;
+            }
+            wchar_t class_name[128]{};
+            GetClassNameW(window, class_name, 128);
+            if (wcscmp(class_name, kMenuClass) == 0) {
+                search->window = window;
+                return FALSE;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&search)
+    );
+    return search.window;
+}
+
+HWND FindLargestProcessWindow(DWORD pid) {
+    struct Search {
+        DWORD pid;
+        HWND window;
+        std::int64_t area;
+    } search{pid, nullptr, 0};
+    EnumWindows(
+        [](HWND window, LPARAM parameter) -> BOOL {
+            auto* search = reinterpret_cast<Search*>(parameter);
+            DWORD owner = 0;
+            GetWindowThreadProcessId(window, &owner);
+            if (owner != search->pid || !IsWindowVisible(window)) {
+                return TRUE;
+            }
+            wchar_t class_name[128]{};
+            GetClassNameW(window, class_name, 128);
+            if (wcscmp(class_name, kMenuClass) == 0) {
+                return TRUE;
+            }
+            RECT bounds{};
+            if (!GetWindowRect(window, &bounds)) {
+                return TRUE;
+            }
+            const std::int64_t area =
+                static_cast<std::int64_t>(bounds.right - bounds.left) *
+                static_cast<std::int64_t>(bounds.bottom - bounds.top);
+            if (area > search->area) {
+                search->area = area;
+                search->window = window;
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&search)
+    );
+    return search.window;
+}
+
+enum class MenuStartup : LONG {
+    Starting = 0,
+    Ready = 1,
+    InvalidWindow = 2,
+    GraphicsError = 3,
+    NativeUnavailable = 4,
+};
+
+struct MenuSession {
+    ULONG_PTR gameWindow = 0;
+    volatile LONG startup = static_cast<LONG>(MenuStartup::Starting);
+    volatile LONG menuVisible = 0;
+    volatile LONG nativeReady = 0;
+    volatile LONG nativeHandlers = 0;
+    wchar_t profile[64]{};
+    wchar_t message[192]{};
+};
+
+std::wstring MenuMappingName(DWORD pid) {
+    return L"Local\\XMenuVI.v1." + std::to_wstring(pid) + L".state";
+}
+
+bool InjectMenuDll(
+    DWORD pid,
+    const std::filesystem::path& dll,
+    std::string& output
+) {
+    HANDLE process = OpenProcess(
+        PROCESS_CREATE_THREAD |
+            PROCESS_QUERY_LIMITED_INFORMATION |
+            PROCESS_VM_OPERATION |
+            PROCESS_VM_WRITE,
+        FALSE,
+        pid
+    );
+    if (!process) {
+        output = "OpenProcess failed: " + WindowsErrorMessage(GetLastError());
+        return false;
+    }
+
+    const SIZE_T bytes = (dll.wstring().size() + 1) * sizeof(wchar_t);
+    void* remote = VirtualAllocEx(
+        process,
+        nullptr,
+        bytes,
+        MEM_COMMIT | MEM_RESERVE,
+        PAGE_READWRITE
+    );
+    if (!remote) {
+        output =
+            "VirtualAllocEx failed: " + WindowsErrorMessage(GetLastError());
+        CloseHandle(process);
+        return false;
+    }
+
+    const std::wstring dll_path = dll.wstring();
+    bool ok =
+        WriteProcessMemory(
+            process,
+            remote,
+            dll_path.c_str(),
+            bytes,
+            nullptr
+        ) != FALSE;
+    if (!ok) {
+        output =
+            "WriteProcessMemory failed: " +
+            WindowsErrorMessage(GetLastError());
+    }
+
+    HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    const auto load_library = reinterpret_cast<LPTHREAD_START_ROUTINE>(
+        GetProcAddress(kernel, "LoadLibraryW")
+    );
+    HANDLE thread = ok
+        ? CreateRemoteThread(
+            process,
+            nullptr,
+            0,
+            load_library,
+            remote,
+            0,
+            nullptr
+        )
+        : nullptr;
+    if (!thread) {
+        output =
+            "CreateRemoteThread failed: " +
+            WindowsErrorMessage(GetLastError());
+        ok = false;
+    } else {
+        const DWORD wait = WaitForSingleObject(thread, 15000);
+        DWORD module = 0;
+        if (wait == WAIT_OBJECT_0) {
+            GetExitCodeThread(thread, &module);
+        }
+        if (wait != WAIT_OBJECT_0 || module == 0) {
+            output = "LoadLibraryW in target failed.";
+            ok = false;
+        } else {
+            output =
+                "DLL loaded at 0x" + std::to_string(module) +
+                " in target process.";
+        }
+        CloseHandle(thread);
+    }
+
+    VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+    CloseHandle(process);
+    return ok;
+}
+
+LONG WaitForMenuStartup(MenuSession* session, int timeout_ms) {
+    const LONG starting = static_cast<LONG>(MenuStartup::Starting);
+    const ULONGLONG deadline = GetTickCount64() + timeout_ms;
+    while (GetTickCount64() < deadline) {
+        const LONG startup = InterlockedCompareExchange(
+            &session->startup,
+            starting,
+            starting
+        );
+        if (startup != starting) {
+            return startup;
+        }
+        Sleep(50);
+    }
+    return -1;
+}
+
+Json RunMenuInjection(
+    const std::filesystem::path& dll,
+    DWORD pid,
+    int timeout_ms
+) {
+    const HWND existing = FindMenuWindow(pid);
+    if (existing) {
+        return Json{
+            {"loaded", true},
+            {"pid", pid},
+            {"dllPath", ToUtf8(dll.wstring())},
+            {"output",
+             "XMenu VI is already loaded in PID " + std::to_string(pid) + "."},
+            {"alreadyLoaded", true}
+        };
+    }
+
+    const HWND game = FindLargestProcessWindow(pid);
+    if (!game) {
+        throw KSMHostException(
+            "INJECTION_FAILED",
+            "No visible window belongs to PID " + std::to_string(pid) + "."
+        );
+    }
+    if (!IsX64Executable(dll)) {
+        throw KSMHostException(
+            "INJECTION_FAILED",
+            "XMenuVI.dll is missing or is not an x64 PE: " +
+                ToUtf8(dll.wstring())
+        );
+    }
+
+    const std::wstring mapping_name = MenuMappingName(pid);
+    HANDLE mapping = CreateFileMappingW(
+        INVALID_HANDLE_VALUE,
+        nullptr,
+        PAGE_READWRITE,
+        0,
+        sizeof(MenuSession),
+        mapping_name.c_str()
+    );
+    if (!mapping) {
+        throw KSMHostException(
+            "INJECTION_FAILED",
+            "CreateFileMapping failed: " +
+                WindowsErrorMessage(GetLastError())
+        );
+    }
+    auto* session = static_cast<MenuSession*>(
+        MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, sizeof(MenuSession))
+    );
+    if (!session) {
+        const DWORD error = GetLastError();
+        CloseHandle(mapping);
+        throw KSMHostException(
+            "INJECTION_FAILED",
+            "MapViewOfFile failed: " + WindowsErrorMessage(error)
+        );
+    }
+    session->gameWindow = reinterpret_cast<ULONG_PTR>(game);
+    session->startup = static_cast<LONG>(MenuStartup::Starting);
+
+    std::string output;
+    if (!InjectMenuDll(pid, dll, output)) {
+        UnmapViewOfFile(session);
+        CloseHandle(mapping);
+        throw KSMHostException("INJECTION_FAILED", output);
+    }
+
+    const LONG startup = WaitForMenuStartup(session, timeout_ms);
+    std::string message;
+    bool success = false;
+    if (startup == static_cast<LONG>(MenuStartup::Ready)) {
+        success = true;
+        message = "XMenu VI is ready. Press M in the game.";
+    } else if (startup < 0) {
+        message = "Injection returned, but the menu did not report readiness.";
+    } else {
+        message =
+            "Menu startup failed (" + std::to_string(startup) + "): " +
+            ToUtf8(std::wstring(session->message));
+    }
+    UnmapViewOfFile(session);
+    CloseHandle(mapping);
+
+    if (!success) {
+        throw KSMHostException(
+            "INJECTION_FAILED",
+            output.empty() ? message : output + "\n" + message
+        );
+    }
+    return Json{
+        {"loaded", true},
+        {"pid", pid},
+        {"dllPath", ToUtf8(dll.wstring())},
+        {"output", output.empty() ? message : output + "\n" + message},
+        {"alreadyLoaded", false}
+    };
+}
+
+Json LoadMenu(const Json& args) {
+    int timeout_ms = OptionalIntField(args, "timeoutMs", 35000);
+    timeout_ms = std::clamp(timeout_ms, 5000, 120000);
+
+    const auto directories = MenuSearchDirectories(args);
+    const auto dll = ResolveMenuFile(
+        args,
+        "dllPath",
+        L"XMenuVI.dll",
+        L"未找到 XMenuVI.dll。请确认它与 victory.exe 位于同一目录。",
+        directories
+    );
+
+    std::optional<DWORD> preferred;
+    if (args.contains("pid") && !args.at("pid").is_null()) {
+        const int raw_pid = OptionalIntField(args, "pid", 0);
+        if (raw_pid < 0) {
+            throw KSMHostException("INVALID_ARGS", "pid must be positive.");
+        }
+        if (raw_pid > 0) {
+            preferred = static_cast<DWORD>(raw_pid);
+        }
+    }
+
+    bool discovered = false;
+    const DWORD pid = ResolveGamePid(preferred, directories, discovered);
+    Json result = RunMenuInjection(dll, pid, timeout_ms);
+    result["discovered"] = discovered;
+    return result;
 }
 
 Json ToggleMaximize(const KSMPluginContext& context) {
@@ -1238,7 +1701,7 @@ public:
     }
 
     std::string Description() const override {
-        return "GTA6 launcher with VIctory runtime, rendering controls, and Windows GPU scheduling.";
+        return "GTA6 launcher with VIctory runtime, rendering controls, and XMenu loading.";
     }
 
     const std::vector<std::string>& Commands() const override {
@@ -1248,7 +1711,7 @@ public:
             kDetectPathsCommand,
             kPickFileCommand,
             kPickFolderCommand,
-            kGpuSchedulingCommand,
+            kLoadMenuCommand,
             kToggleMaximizeCommand
         };
         return commands;
@@ -1275,14 +1738,32 @@ public:
         ) {
             return args.empty();
         }
-        if (command == kGpuSchedulingCommand) {
-            return !args.contains("enabled") ||
-                args.at("enabled").is_boolean();
-        }
         if (command == kDetectPathsCommand) {
             return args.contains("directory") &&
                 args.at("directory").is_string() &&
                 !args.at("directory").get<std::string>().empty();
+        }
+        if (command == kLoadMenuCommand) {
+            if (args.contains("pid") &&
+                !args.at("pid").is_number_integer()) {
+                return false;
+            }
+            static const char* string_fields[] = {
+                "gamePath",
+                "victoryPath",
+                "workingDirectory",
+                "dllPath"
+            };
+            for (const char* name : string_fields) {
+                if (args.contains(name) && !args.at(name).is_string()) {
+                    return false;
+                }
+            }
+            if (args.contains("timeoutMs") &&
+                !args.at("timeoutMs").is_number_integer()) {
+                return false;
+            }
+            return true;
         }
         if (command == kInspectCommand || command == kLaunchCommand) {
             return args.contains("victoryPath") &&
@@ -1312,8 +1793,8 @@ public:
         if (command == kPickFolderCommand) {
             return PickFolder(context);
         }
-        if (command == kGpuSchedulingCommand) {
-            return GpuScheduling(args);
+        if (command == kLoadMenuCommand) {
+            return LoadMenu(args);
         }
         if (command == kToggleMaximizeCommand) {
             return ToggleMaximize(context);

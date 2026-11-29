@@ -14,17 +14,15 @@ import {
 import {
   confirmAction,
   formatError,
-  getGpuScheduling,
   getRuntimeInfo,
   inspectGame,
   launchGameProfile,
-  setGpuScheduling,
+  loadMenu,
 } from "@/lib/runtime"
 import type {
   AppNotice,
   GameLibrary,
   GameProfile,
-  GpuSchedulingState,
   InspectionState,
   RuntimeInfo,
   XBaseInspection,
@@ -62,9 +60,7 @@ function gameConfigKey(game: GameProfile | null): string {
 
 function hasLaunchPaths(game: GameProfile): boolean {
   return Boolean(
-    game.gamePath.trim() &&
-      game.workingDirectory.trim() &&
-      game.gta6?.victoryPath.trim(),
+    game.gamePath.trim() && game.gta6?.victoryPath.trim(),
   )
 }
 
@@ -79,11 +75,11 @@ export default function App() {
   const [runtime, setRuntime] = useState<RuntimeInfo>(LOADING_RUNTIME)
   const [inspection, setInspection] =
     useState<InspectionState>(INITIAL_INSPECTION)
-  const [gpuScheduling, setGpuSchedulingState] =
-    useState<GpuSchedulingState | null>(null)
-  const [gpuBusy, setGpuBusy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [launching, setLaunching] = useState(false)
+  const [lastLaunchPid, setLastLaunchPid] = useState<number | null>(null)
+  const [menuLoading, setMenuLoading] = useState(false)
+  const [menuLoadedPid, setMenuLoadedPid] = useState<number | null>(null)
   const [notice, setNotice] = useState<AppNotice | null>(null)
   const mainRef = useRef<HTMLElement | null>(null)
 
@@ -148,17 +144,6 @@ export default function App() {
       setRuntime(info)
       if (!info.available) {
         return
-      }
-      try {
-        const state = await getGpuScheduling()
-        if (active) {
-          setGpuSchedulingState(state)
-        }
-      } catch (error) {
-        if (active) {
-          setGpuSchedulingState(null)
-          pushNotice("info", "无法读取 GPU 计划状态", formatError(error))
-        }
       }
     }
 
@@ -292,7 +277,7 @@ export default function App() {
     }
     const confirmed = await confirmAction(
       "恢复默认配置",
-      "将把 GTA6 的 VIctory 路径、工作目录与渲染参数恢复为默认值。",
+      "将把 GTA6 的主程序、VIctory 运行时与渲染档位恢复为默认值。",
     )
     if (!confirmed) {
       return
@@ -343,6 +328,8 @@ export default function App() {
         return
       }
       const result = await launchGameProfile(current)
+      setLastLaunchPid(result.pid)
+      setMenuLoadedPid(null)
       pushNotice(
         "success",
         "GTA6 已交给 VIctory",
@@ -355,32 +342,36 @@ export default function App() {
     }
   }
 
-  async function handleToggleGpu(enabled: boolean) {
-    if (!runtime.available || gpuBusy) {
+  async function handleLoadMenu() {
+    if (!activeGame) {
       return
     }
-    const confirmed = await confirmAction(
-      enabled ? "开启硬件加速 GPU 计划" : "关闭硬件加速 GPU 计划",
-      "这是 Windows 系统级设置，需要管理员权限。修改后需要重启 Windows 才会生效。",
-    )
-    if (!confirmed) {
+    if (!hasLaunchPaths(activeGame)) {
+      pushNotice("info", "还没有启动路径", "请先选择游戏根目录自动识别。")
       return
     }
-    setGpuBusy(true)
+    if (!runtime.available) {
+      pushNotice("info", "当前是浏览器预览", "请在 Windows 宿主中加载修改器。")
+      return
+    }
+    if (menuLoading) {
+      return
+    }
+    setMenuLoadedPid(null)
+    setMenuLoading(true)
     try {
-      const state = await setGpuScheduling(enabled)
-      setGpuSchedulingState(state)
-      if (state.cancelled) {
-        pushNotice("info", "已取消修改", state.message)
-      } else if (state.changed) {
-        pushNotice("success", "系统设置已修改", state.message)
-      } else {
-        pushNotice("info", "硬件加速 GPU 计划", state.message)
-      }
+      const result = await loadMenu(lastLaunchPid ?? undefined, activeGame)
+      setMenuLoadedPid(result.pid)
+      setLastLaunchPid(result.pid)
+      pushNotice(
+        "success",
+        result.alreadyLoaded ? "XMenu 已在运行" : "XMenu 已加载",
+        `PID ${result.pid} · 游戏内按 M 打开，Esc 关闭。`,
+      )
     } catch (error) {
-      pushNotice("error", "修改 GPU 计划失败", formatError(error))
+      pushNotice("error", "加载修改器失败", formatError(error))
     } finally {
-      setGpuBusy(false)
+      setMenuLoading(false)
     }
   }
 
@@ -418,15 +409,15 @@ export default function App() {
                 dirty={dirty}
                 saving={saving}
                 launching={launching}
-                gpuScheduling={gpuScheduling}
-                gpuBusy={gpuBusy}
+                menuLoading={menuLoading}
+                menuLoadedPid={menuLoadedPid}
                 onLaunch={() => void handleLaunch()}
+                onLoadMenu={() => void handleLoadMenu()}
                 onInspect={() => void handleInspect()}
                 onSave={() => void handleSave()}
                 onReset={() => void handleReset()}
                 onPatchGame={patchActiveGame}
                 onPatchGta6={patchGta6Runtime}
-                onToggleGpu={(enabled) => void handleToggleGpu(enabled)}
                 onNotify={pushNotice}
               />
             </div>

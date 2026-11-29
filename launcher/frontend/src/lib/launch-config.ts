@@ -5,6 +5,7 @@ import type {
   Gta6LaunchConfig,
   LaunchProfile,
 } from "@/lib/types"
+import { parentDirectory } from "@/lib/path-utils"
 import { initializeKasumiBridge } from "@/lib/runtime"
 
 const STORE_KEY = "xbase-launcher-config-v1"
@@ -25,10 +26,6 @@ export const DEFAULT_LAUNCH_CONFIG: Gta6LaunchConfig = {
   victoryPath: "",
   workingDirectory: "",
   gamePath: "",
-  cacheDir: "",
-  dataDir: "",
-  streamlineDir: "",
-  fidelityfxDir: "",
   profile: "fsr",
   dlssMode: "balanced",
   frameGen: 2,
@@ -51,14 +48,15 @@ function dlssMode(value: unknown): DlssMode {
     : DEFAULT_LAUNCH_CONFIG.dlssMode
 }
 
-function frameGen(value: unknown, selectedProfile: LaunchProfile): number {
-  if (selectedProfile === "fsr") {
-    return 2
+function normalizeDlssMode(
+  value: unknown,
+  selectedProfile: LaunchProfile,
+): DlssMode {
+  const mode = dlssMode(value)
+  if (selectedProfile === "fsr" && (mode === "off" || mode === "dlaa")) {
+    return "balanced"
   }
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return 2
-  }
-  return Math.min(6, Math.max(2, Math.round(value)))
+  return mode
 }
 
 export function normalizeLaunchConfig(value: unknown): Gta6LaunchConfig {
@@ -67,27 +65,25 @@ export function normalizeLaunchConfig(value: unknown): Gta6LaunchConfig {
       ? (value as Record<string, unknown>)
       : {}
   const selectedProfile = profile(source.profile)
+  const victoryPath = text(
+    source.victoryPath,
+    DEFAULT_LAUNCH_CONFIG.victoryPath,
+  )
+  const gamePath = text(source.gamePath, DEFAULT_LAUNCH_CONFIG.gamePath)
   return {
-    victoryPath: text(
-      source.victoryPath,
-      DEFAULT_LAUNCH_CONFIG.victoryPath,
-    ),
-    workingDirectory: text(
-      source.workingDirectory,
-      DEFAULT_LAUNCH_CONFIG.workingDirectory,
-    ),
-    gamePath: text(source.gamePath, DEFAULT_LAUNCH_CONFIG.gamePath),
-    cacheDir: text(source.cacheDir, DEFAULT_LAUNCH_CONFIG.cacheDir),
-    dataDir: text(source.dataDir, DEFAULT_LAUNCH_CONFIG.dataDir),
-    streamlineDir: text(source.streamlineDir, ""),
-    fidelityfxDir: text(source.fidelityfxDir, ""),
+    victoryPath,
+    workingDirectory:
+      text(
+        source.workingDirectory,
+        DEFAULT_LAUNCH_CONFIG.workingDirectory,
+      ) ||
+      parentDirectory(victoryPath) ||
+      parentDirectory(gamePath),
+    gamePath,
     profile: selectedProfile,
-    dlssMode: dlssMode(source.dlssMode),
-    frameGen: frameGen(source.frameGen, selectedProfile),
-    seriesS:
-      typeof source.seriesS === "boolean"
-        ? source.seriesS
-        : DEFAULT_LAUNCH_CONFIG.seriesS,
+    dlssMode: normalizeDlssMode(source.dlssMode, selectedProfile),
+    frameGen: 2,
+    seriesS: true,
   }
 }
 
