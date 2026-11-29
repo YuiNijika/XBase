@@ -694,14 +694,15 @@ function Gta6GameView({
     if (!node) {
       return
     }
+    const scrollRoot = node.closest<HTMLElement>(".app-main")
     const observer = new IntersectionObserver(
       ([entry]) => {
         setSettingsReached(entry.isIntersecting)
       },
       {
-        root: null,
-        threshold: 0.05,
-        rootMargin: "0px 0px -96px 0px",
+        root: scrollRoot,
+        threshold: 0,
+        rootMargin: "-38% 0px -38% 0px",
       },
     )
     observer.observe(node)
