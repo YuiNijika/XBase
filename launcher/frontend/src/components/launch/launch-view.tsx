@@ -61,67 +61,34 @@ type LaunchViewProps = {
   onNotify: Notify
 }
 
-type RenderPreset = {
-  value: string
-  profile: LaunchProfile
-  dlssMode: DlssMode
+const DLSS_MODES: Array<{
+  value: DlssMode
   label: string
-}
-
-const RENDER_PRESETS: RenderPreset[] = [
-  {
-    value: "fsr:performance",
-    profile: "fsr",
-    dlssMode: "performance",
-    label: "FSR3 · 性能升频",
-  },
-  {
-    value: "fsr:balanced",
-    profile: "fsr",
-    dlssMode: "balanced",
-    label: "FSR3 · 均衡升频",
-  },
-  {
-    value: "fsr:quality",
-    profile: "fsr",
-    dlssMode: "quality",
-    label: "FSR3 · 质量升频",
-  },
-  {
-    value: "dlss:performance",
-    profile: "dlss",
-    dlssMode: "performance",
-    label: "DLSS · 性能",
-  },
-  {
-    value: "dlss:balanced",
-    profile: "dlss",
-    dlssMode: "balanced",
-    label: "DLSS · 均衡",
-  },
-  {
-    value: "dlss:quality",
-    profile: "dlss",
-    dlssMode: "quality",
-    label: "DLSS · 质量",
-  },
-  {
-    value: "dlss:dlaa",
-    profile: "dlss",
-    dlssMode: "dlaa",
-    label: "DLSS · DLAA",
-  },
-  {
-    value: "dlss:off",
-    profile: "dlss",
-    dlssMode: "off",
-    label: "关闭升频",
-  },
+  description: string
+}> = [
+  { value: "off", label: "关闭", description: "不启用升频" },
+  { value: "dlaa", label: "DLAA", description: "原生分辨率抗锯齿" },
+  { value: "quality", label: "质量", description: "更细腻的画面" },
+  { value: "balanced", label: "均衡", description: "画质与性能平衡" },
+  { value: "performance", label: "性能", description: "更高帧率" },
 ]
 
-function renderPresetValue(profile: LaunchProfile, dlssMode: DlssMode): string {
-  return `${profile}:${dlssMode}`
-}
+const PROFILES: Array<{
+  value: LaunchProfile
+  label: string
+  description: string
+}> = [
+  {
+    value: "fsr",
+    label: "FSR3 帧生成",
+    description: "AMD FidelityFX 插帧，固定 2×，不依赖 HAGS",
+  },
+  {
+    value: "dlss",
+    label: "DLSS 帧生成",
+    description: "RTX 显卡，支持 2×–6×，需要 HAGS",
+  },
+]
 
 const MISSING_LABELS: Record<string, string> = {
   "victory.exe": "VIctory 启动器",
@@ -719,7 +686,6 @@ function Gta6GameView({
     inspection.status === "ready" &&
     inspection.data?.ready === true
   const runtimePending = isRuntimePending(runtime)
-  const presetValue = renderPresetValue(value.profile, value.dlssMode)
 
   async function browseFile(apply: (path: string) => void) {
     if (!runtime.available) {
@@ -936,40 +902,120 @@ function Gta6GameView({
             </span>
           </div>
 
-          <label className="field" htmlFor="render-preset">
-            <span className="field-label">渲染档位</span>
-            <span className="select-shell">
-              <select
-                id="render-preset"
-                className="select-input"
-                value={presetValue}
-                onChange={(event) => {
-                  const preset = RENDER_PRESETS.find(
-                    (option) => option.value === event.currentTarget.value,
-                  )
-                  if (preset) {
+          <fieldset className="field">
+            <legend className="field-label">帧生成器</legend>
+            <div className="choice-grid">
+              {PROFILES.map((option) => (
+                <label key={option.value} className="choice">
+                  <input
+                    className="choice-input"
+                    type="radio"
+                    name="gta6-launch-profile"
+                    value={option.value}
+                    checked={value.profile === option.value}
+                    onChange={() => {
+                      const nextMode =
+                        option.value === "fsr" &&
+                        (value.dlssMode === "off" ||
+                          value.dlssMode === "dlaa")
+                          ? "balanced"
+                          : value.dlssMode
+                      onPatchGta6({
+                        profile: option.value,
+                        dlssMode: nextMode,
+                        frameGen: option.value === "fsr" ? 2 : value.frameGen,
+                      })
+                    }}
+                  />
+                  <span className="choice-card">
+                    <strong>{option.label}</strong>
+                    <span>{option.description}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
+          <div className="field-grid">
+            <label className="field" htmlFor="upscale-mode">
+              <span className="field-label">升频模式</span>
+              <span className="select-shell">
+                <select
+                  id="upscale-mode"
+                  className="select-input"
+                  value={value.dlssMode}
+                  onChange={(event) =>
                     onPatchGta6({
-                      profile: preset.profile,
-                      dlssMode: preset.dlssMode,
-                      frameGen: 2,
-                      seriesS: true,
+                      dlssMode: event.currentTarget.value as DlssMode,
                     })
                   }
-                }}
-              >
-                {RENDER_PRESETS.map((preset) => (
-                  <option key={preset.value} value={preset.value}>
-                    {preset.label}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown size={15} aria-hidden="true" />
-            </span>
-          </label>
+                >
+                  {DLSS_MODES.map((mode) => (
+                    <option
+                      key={mode.value}
+                      value={mode.value}
+                      disabled={
+                        value.profile === "fsr" &&
+                        (mode.value === "off" || mode.value === "dlaa")
+                      }
+                    >
+                      {mode.label} · {mode.description}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown size={15} aria-hidden="true" />
+              </span>
+            </label>
+
+            <label className="field" htmlFor="frame-generation">
+              <span className="field-label">插帧倍率</span>
+              {value.profile === "dlss" ? (
+                <span className="select-shell">
+                  <select
+                    id="frame-generation"
+                    className="select-input"
+                    value={value.frameGen}
+                    onChange={(event) =>
+                      onPatchGta6({
+                        frameGen: Number(event.currentTarget.value),
+                      })
+                    }
+                  >
+                    {[2, 3, 4, 5, 6].map((multiplier) => (
+                      <option key={multiplier} value={multiplier}>
+                        {multiplier}× 帧生成
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown size={15} aria-hidden="true" />
+                </span>
+              ) : (
+                <span className="readonly-value">2× · FSR3 固定倍率</span>
+              )}
+            </label>
+          </div>
+
+          <div className="toggle-row">
+            <div>
+              <strong>Series S 目标规格</strong>
+              <span>以 720p 渲染再升频，更省显存与带宽。</span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={value.seriesS}
+              aria-label="Series S 目标规格"
+              className="switch"
+              onClick={() => onPatchGta6({ seriesS: !value.seriesS })}
+            >
+              <span className="switch-thumb" aria-hidden="true" />
+            </button>
+          </div>
 
           <div className="inline-note">
-            默认使用 2× 帧生成与 Series S 目标规格；DLSS 档位需要 RTX
-            显卡，并在 Windows 设置中开启硬件加速 GPU 计划。
+            {value.profile === "fsr"
+              ? "FSR3 帧生成要求同时开启 DLSS 升频；建议保持均衡或质量模式。"
+              : "DLSS 帧生成只支持 RTX 显卡，且需要 Windows 的硬件加速 GPU 计划。"}
           </div>
         </section>
       </div>

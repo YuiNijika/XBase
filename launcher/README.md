@@ -5,7 +5,8 @@
 
 XBase Launcher 从 G2M Next 中单独抽离，只保留启动所需的三项配置：游戏路径、
 VIctory 运行时和渲染档位。工作目录按 `victory.exe` 所在目录自动推导，不单独配置。
-MOD 管理、诊断页、多游戏库、主题切换和系统级 GPU 调度都已移除。
+本地 MOD 管理、诊断页、多游戏库、主题切换和系统级 GPU 调度都已移除；MOD 下载页
+改为读取 GTA ModX 社区资源。
 
 项目使用 [Kasumi](https://blog.miomoe.cn/docs/kasumi) 框架构建。前端为
 React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能力通过
@@ -16,10 +17,10 @@ React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能
 页面保持单屏启动台结构：
 
 - 自绘标题栏：品牌、当前游戏、拖动区域、最小化 / 最大化 / 关闭。
-- 左侧窄导航：当前游戏、运行时信息与宿主连接状态。
+- 左侧窄导航：GTA6 启动、MOD 下载、运行时信息与宿主连接状态。
 - 启动舞台：Vice City 日落、透视网格、棕榈剪影与 `VI` 水印。
 - 启动前检查：Kasumi 宿主、`victory.exe`、GTA6 主程序、工作目录。
-- 双列配置：游戏路径与 VIctory 运行时；右侧为单一渲染档位。
+- 双列配置：游戏路径与 VIctory 运行时；右侧为帧生成器、升频、倍率与 Series S。
 - 底部保存栏：滚动到配置区时吸附，提供保存配置与恢复默认。
 
 浏览器预览会保留完整界面，但文件选择、路径检测和启动只显示预览提示。
@@ -28,8 +29,8 @@ React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能
 
 - 单一 GTA6 配置：只接受 `victory.exe` 与 `game_scarlett_master.exe`。
 - 启动链校验：检查启动器、游戏主程序、工作目录和文件名。
-- 八档渲染预设：FSR3 与 DLSS 各三档升频，另含 DLSS DLAA 与关闭升频。
-- 固定启动参数：2× 帧生成与 Series S 目标规格。
+- 渲染分控：独立选择 FSR3 / DLSS、升频模式、DLSS 插帧倍率与 Series S 目标规格。
+- MOD 下载：通过 Kasumi `http.request` 读取 GTA ModX 列表，支持分类、作品筛选和分页。
 - 原生启动：通过 `CreateProcessW` 注入 `VICTORY_*` 环境变量并拉起 VIctory。
 - XMenu 加载：自动探测 `victory.exe` 的 PID，直接注入同目录的 `XMenuVI.dll`。
 - 配置持久化：通过 Kasumi `store` 保存，加载时兼容旧版 G2M 配置键。
@@ -40,8 +41,10 @@ React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能
 
 | 路径 | 责任 |
 | --- | --- |
-| `frontend/` | React 前端、启动页、bridge 调用与样式 |
+| `frontend/` | React 前端、启动页、MOD 列表、bridge 调用与样式 |
 | `frontend/src/index.css` | 全局设计令牌、布局、组件与响应式样式 |
+| `frontend/src/lib/mods.ts` | GTA ModX 请求、数据归一化与外部链接 |
+| `frontend/src/components/mods/` | MOD 下载页、筛选、分页与资源卡片 |
 | `windows/` | Win32 + WebView2 宿主 |
 | `windows/app_plugins.cpp` | XBase 应用插件：检测、启动、XMenu 注入、文件选择、窗口最大化 |
 | `extensions/xbase.extension.json` | 应用插件清单与命令契约 |
@@ -101,10 +104,10 @@ VICTORY_FIDELITYFX_DIR
 VICTORY_LOG=warn
 ```
 
-## 渲染档位
+## 渲染参数
 
 - **FSR3**：AMD FidelityFX 帧生成，固定 2×；依赖 DLSS 升频作为输入。
-- **DLSS**：NVIDIA DLSS 帧生成，固定 2×；需要 RTX 显卡。
+- **DLSS**：NVIDIA DLSS 帧生成，可选 2×–6×；需要 RTX 显卡。
 - **Series S**：以 720p 渲染再升频，降低显存与带宽压力。
 - **升频模式**：`off`、`dlaa`、`quality`、`balanced`、`performance`。
 
@@ -123,18 +126,27 @@ DLL 按以下顺序查找：显式参数、游戏主程序目录、`victory.exe`
 
 失败时会显示注入阶段、菜单初始化的真实结果；如果游戏尚未启动，会提示先进入主界面。
 
+## MOD 下载
+
+侧栏的「MOD 下载」页通过 `https://api.miomoe.cn/modx/mods` 获取 GTA ModX 资源，
+调用由 Kasumi `http` 插件完成，避免 WebView 的跨域限制。页面支持分类、作品、每页数量
+筛选和分页；「查看下载」会由 `shell.openExternal` 打开作品详情页。
+
+GTA ModX 当前提供罪恶都市、圣安地列斯与 GTA III 资源，默认「全部作品」会显示全站内容。
+
 ## 应用插件
 
 `kasumi.config.json` 启用以下 Windows 框架能力：
 
 ```text
-core, store, window, log, dialog
+core, store, window, log, dialog, http, shell
 ```
 
 权限：
 
 ```text
-store, window.control, window.manage, log.write, dialog, app.xbase
+store, window.control, window.manage, log.write, dialog,
+http.request, shell.open, app.xbase
 ```
 
 应用插件 `xbase` 暴露七个命令：

@@ -120,7 +120,7 @@ export function TitleBar({
     <header className="title-bar">
       <div className="title-brand">
         <span className="brand-emblem" aria-hidden="true">
-          XB
+          <img src="/xbase.png" alt="" />
         </span>
         <span className="brand-copy">
           <strong>XBase</strong>

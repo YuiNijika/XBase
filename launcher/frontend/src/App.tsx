@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
-import { Sidebar } from "@/components/app/sidebar"
+import { Sidebar, type AppPage } from "@/components/app/sidebar"
 import { TitleBar } from "@/components/app/title-bar"
 import { LaunchView } from "@/components/launch/launch-view"
+import { ModsView } from "@/components/mods/mods-view"
 import { Notice } from "@/components/ui/notice"
 import {
   DEFAULT_GTA6_GAME,
@@ -69,6 +70,7 @@ function noticeId(): string {
 }
 
 export default function App() {
+  const [activePage, setActivePage] = useState<AppPage>("launch")
   const [library, setLibrary] = useState<GameLibrary>(defaultGameLibrary)
   const [savedLibrary, setSavedLibrary] =
     useState<GameLibrary>(defaultGameLibrary)
@@ -152,6 +154,10 @@ export default function App() {
       active = false
     }
   }, [pushNotice])
+
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0 })
+  }, [activePage])
 
   const inspectTarget = useCallback(
     async (game: GameProfile): Promise<XBaseInspection | null> => {
@@ -392,6 +398,8 @@ export default function App() {
           <Sidebar
             game={activeGame}
             runtimeAvailable={runtime.available}
+            activePage={activePage}
+            onSelect={setActivePage}
           />
 
           <main
@@ -401,25 +409,29 @@ export default function App() {
             tabIndex={-1}
           >
             <div className="app-content">
-              <LaunchView
-                game={activeGame}
-                inspection={inspection}
-                inspectionFresh={inspectionFresh}
-                runtime={runtime}
-                dirty={dirty}
-                saving={saving}
-                launching={launching}
-                menuLoading={menuLoading}
-                menuLoadedPid={menuLoadedPid}
-                onLaunch={() => void handleLaunch()}
-                onLoadMenu={() => void handleLoadMenu()}
-                onInspect={() => void handleInspect()}
-                onSave={() => void handleSave()}
-                onReset={() => void handleReset()}
-                onPatchGame={patchActiveGame}
-                onPatchGta6={patchGta6Runtime}
-                onNotify={pushNotice}
-              />
+              {activePage === "mods" ? (
+                <ModsView onNotify={pushNotice} />
+              ) : (
+                <LaunchView
+                  game={activeGame}
+                  inspection={inspection}
+                  inspectionFresh={inspectionFresh}
+                  runtime={runtime}
+                  dirty={dirty}
+                  saving={saving}
+                  launching={launching}
+                  menuLoading={menuLoading}
+                  menuLoadedPid={menuLoadedPid}
+                  onLaunch={() => void handleLaunch()}
+                  onLoadMenu={() => void handleLoadMenu()}
+                  onInspect={() => void handleInspect()}
+                  onSave={() => void handleSave()}
+                  onReset={() => void handleReset()}
+                  onPatchGame={patchActiveGame}
+                  onPatchGta6={patchGta6Runtime}
+                  onNotify={pushNotice}
+                />
+              )}
             </div>
           </main>
         </div>

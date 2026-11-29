@@ -14,7 +14,9 @@
       "store",
       "window",
       "log",
-      "dialog"
+      "dialog",
+      "http",
+      "shell"
     ],
     "permissions": [
       "store",
@@ -22,8 +24,20 @@
       "window.manage",
       "log.write",
       "dialog",
+      "http.request",
+      "shell.open",
       "app.xbase"
     ],
+    "http": {
+      "allowedOrigins": [
+        "https://api.miomoe.cn"
+      ]
+    },
+    "shell": {
+      "allowedOrigins": [
+        "https://gtamodx.com"
+      ]
+    },
     "decorations": false,
     "window": {
       "title": "XBase Launcher",
@@ -38,9 +52,24 @@
     "packageName": "cn.xbase.launcher",
     "version": "0.1.0",
     "frameworkPlugins": [
-      "core"
+      "core",
+      "http",
+      "shell"
     ],
-    "permissions": [],
+    "permissions": [
+      "http.request",
+      "shell.open"
+    ],
+    "http": {
+      "allowedOrigins": [
+        "https://api.miomoe.cn"
+      ]
+    },
+    "shell": {
+      "allowedOrigins": [
+        "https://gtamodx.com"
+      ]
+    },
     "webview": {
       "productionEntry": "https://app.local/index.html",
       "developmentEntries": [

@@ -17,7 +17,13 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     port: 5173,
-    strictPort: true
+    strictPort: true,
+    proxy: {
+      '/modx': {
+        target: 'https://api.miomoe.cn',
+        changeOrigin: true
+      }
+    }
   },
   build: {
     outDir: path.join(frontendRoot, 'dist'),
