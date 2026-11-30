@@ -4,16 +4,12 @@ import {
   ChevronDown,
   ChevronRight,
   Circle,
-  Cpu,
   FolderOpen,
-  Gamepad2,
   LoaderCircle,
   Play,
   RefreshCw,
   RotateCcw,
   Save,
-  ShieldCheck,
-  Sparkles,
   Wrench,
 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
@@ -195,7 +191,7 @@ function CheckRow({
   detail,
   tone,
 }: {
-  icon: typeof Cpu
+  icon: typeof Play
   label: string
   detail: string
   tone: CheckTone
@@ -208,20 +204,15 @@ function CheckRow({
         : Circle
 
   return (
-    <li className="check-row" data-tone={tone}>
-      <span className="check-glyph" aria-hidden="true">
-        <Icon size={18} strokeWidth={1.9} />
+    <li className="launch-check" data-tone={tone}>
+      <span className="launch-check-icon" aria-hidden="true">
+        <Icon size={15} strokeWidth={1.8} />
       </span>
-      <span className="check-copy">
+      <span className="launch-check-copy">
         <strong>{label}</strong>
         <span>{detail}</span>
       </span>
-      <Mark
-        className="check-mark"
-        size={17}
-        strokeWidth={2}
-        aria-hidden="true"
-      />
+      <Mark className="launch-check-mark" size={15} strokeWidth={2} aria-hidden="true" />
     </li>
   )
 }
@@ -263,20 +254,17 @@ function CheckPanel({
   const missing = hasData ? inspection.data?.missing ?? [] : []
 
   return (
-    <aside className="panel check-panel" aria-labelledby="check-title">
-      <div className="panel-heading">
-        <div>
-          <p className="panel-kicker">LAUNCH CHAIN</p>
-          <h2 id="check-title">启动前检查</h2>
-        </div>
-        <span className="panel-counter">
-          {hasData ? `${passedChecks}/${totalChecks}` : `0/${totalChecks}`}
+    <aside className="panel launch-check-panel" aria-labelledby="check-title">
+      <div className="launch-check-head">
+        <h2 id="check-title">启动检查</h2>
+        <span className="launch-check-count">
+          {hasData ? `${passedChecks} / ${totalChecks}` : `0 / ${totalChecks}`}
         </span>
       </div>
 
-      <ul className="check-list">
+      <ul className="launch-check-list">
         <CheckRow
-          icon={ShieldCheck}
+          icon={RefreshCw}
           label="Kasumi 宿主"
           detail={
             runtimePending
@@ -291,7 +279,7 @@ function CheckPanel({
         />
         {isGta6 ? (
           <CheckRow
-            icon={Cpu}
+            icon={Play}
             label="VIctory 运行时"
             detail={
               data
@@ -306,7 +294,7 @@ function CheckPanel({
           />
         ) : null}
         <CheckRow
-          icon={Gamepad2}
+          icon={Play}
           label={isGta6 ? "GTA6 主程序" : "游戏主程序"}
           detail={
             data
@@ -340,35 +328,29 @@ function CheckPanel({
       </ul>
 
       {inspection.error ? (
-        <div className="inline-alert" role="alert">
+        <div className="launch-alert" role="alert">
           <AlertTriangle size={16} aria-hidden="true" />
           <span>{inspection.error}</span>
         </div>
       ) : null}
 
       {missing.length > 0 ? (
-        <div className="inline-alert" role="alert">
+        <div className="launch-alert" role="alert">
           <AlertTriangle size={16} aria-hidden="true" />
           <span>缺少 {missing.map(missingLabel).join("、")}</span>
         </div>
       ) : null}
 
       {!configured ? (
-        <div className="inline-note">
+        <p className="launch-hint">
           先选择游戏根目录，启动器会自动查找运行库与游戏主程序。
-        </div>
+        </p>
       ) : null}
 
-      <div className="panel-note">
-        {game.gta6?.profile === "fsr"
-          ? "FSR3 插帧依赖 DLSS 升频，请保持升频模式开启。"
-          : "DLSS 帧生成需要开启 Windows 硬件加速 GPU 计划。"}
-      </div>
-
-      <div className="panel-actions">
+      <div className="launch-check-foot">
         <button
           type="button"
-          className="button button-secondary"
+          className="button"
           onClick={onInspect}
           disabled={!runtime.available || checking}
         >
@@ -516,117 +498,109 @@ function LaunchStage({
   )
 
   return (
-    <section className="game-stage" aria-labelledby="stage-title">
-      <div className="stage-sun" aria-hidden="true" />
-      <div className="stage-glow" aria-hidden="true" />
-      <div className="stage-grid" aria-hidden="true" />
-      <div className="stage-palms" aria-hidden="true">
-        <span />
-        <span />
-      </div>
-      <span className="stage-vi" aria-hidden="true">
-        VI
-      </span>
-
-      <div className="stage-topline">
-        <span className="stage-badge">
-          PC · VIctory
-          {value?.seriesS ? " · Series S" : " · Native"}
+    <section className="panel launch-summary" aria-labelledby="stage-title">
+      <div className="launch-summary-head">
+        <div>
+          <h2 id="stage-title">启动游戏</h2>
+          <p>Vice City · Leonida</p>
+        </div>
+        <span className="launch-state" data-ready={ready ? "true" : "false"}>
+          <span aria-hidden="true" />
+          {status}
         </span>
-        <span className="stage-badge stage-badge-quiet">{status}</span>
       </div>
 
-      <div className="stage-content">
-        <div className="stage-titleblock">
-          <p className="stage-eyebrow">VICE CITY · LEONIDA</p>
-          <h2 id="stage-title">
-            Grand Theft Auto
-            <span>: VI</span>
-          </h2>
-          <p>
-            {frameGen} 帧生成 · {upscale} 升频
-          </p>
+      <dl className="launch-facts">
+        <div>
+          <dt>游戏主程序</dt>
+          <dd title={game.gamePath}>{game.gamePath || "尚未选择"}</dd>
         </div>
+        <div>
+          <dt>VIctory 运行时</dt>
+          <dd title={value?.victoryPath}>{value?.victoryPath || "尚未选择"}</dd>
+        </div>
+        <div>
+          <dt>工作目录</dt>
+          <dd title={game.workingDirectory}>{game.workingDirectory || "按运行时自动推导"}</dd>
+        </div>
+        <div>
+          <dt>渲染档位</dt>
+          <dd>
+            {frameGen} · {upscale} 升频
+          </dd>
+        </div>
+      </dl>
 
-        <div className="stage-actions">
-          <span className="stage-check-time">
-            检测于 {formatCheckedAt(inspection.checkedAt)}
+      <p className="launch-hint">
+        启动时会先保存当前参数，再由 VIctory 拉起游戏。进入游戏后按 M
+        打开菜单；也可以在游戏运行后点“加载修改器”单独注入。
+      </p>
+
+      <div className="launch-actions">
+        <button
+          type="button"
+          className="launch-primary"
+          disabled={
+            isRuntimePending(runtime) ||
+            !runtime.available ||
+            !configured ||
+            launching ||
+            checking
+          }
+          onClick={onLaunch}
+        >
+          {launching ? (
+            <LoaderCircle className="spin" size={16} strokeWidth={2.2} />
+          ) : (
+            <Play size={15} fill="currentColor" strokeWidth={1.6} />
+          )}
+          <span>
+            {launchButtonLabel(
+              game,
+              runtime,
+              inspection,
+              inspectionFresh,
+              configured,
+              launching,
+            )}
           </span>
-          <div className="stage-action-row">
-            <button
-              type="button"
-              className="launch-button"
-              disabled={
-                isRuntimePending(runtime) ||
-                !runtime.available ||
-                !configured ||
-                launching ||
-                checking
-              }
-              onClick={onLaunch}
-            >
-              <span className="launch-button-icon" aria-hidden="true">
-                {launching ? (
-                  <LoaderCircle className="spin" size={19} strokeWidth={2.2} />
-                ) : (
-                  <Play size={18} fill="currentColor" strokeWidth={1.6} />
-                )}
-              </span>
-              <span>
-                {launchButtonLabel(
-                  game,
-                  runtime,
-                  inspection,
-                  inspectionFresh,
-                  configured,
-                  launching,
-                )}
-              </span>
-              <ChevronRight size={17} strokeWidth={2} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="menu-load-button"
-              disabled={
-                isRuntimePending(runtime) ||
-                !runtime.available ||
-                !configured ||
-                launching ||
-                menuLoading
-              }
-              onClick={onLoadMenu}
-            >
-              {menuLoading ? (
-                <LoaderCircle className="spin" size={17} strokeWidth={2.1} />
-              ) : menuLoadedPid ? (
-                <CheckCircle2 size={17} strokeWidth={2} />
-              ) : (
-                <Wrench size={16} strokeWidth={1.9} />
-              )}
-              <span>
-                {menuLoading
-                  ? "正在加载…"
-                  : menuLoadedPid
-                    ? "修改器已加载"
-                    : "加载修改器"}
-              </span>
-            </button>
-          </div>
-          {dirty ? (
-            <span className="stage-dirty-hint">
-              当前参数有改动，启动时会先保存并重新校验
-            </span>
-          ) : null}
-          {ready ? (
-            <span className="stage-check-time">启动链路已就绪</span>
-          ) : null}
-          {menuLoadedPid ? (
-            <span className="stage-check-time">
-              XMenu 已就绪 · 游戏内按 M 打开
-            </span>
-          ) : null}
-        </div>
+          <ChevronRight size={15} strokeWidth={2} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="launch-secondary"
+          disabled={
+            isRuntimePending(runtime) ||
+            !runtime.available ||
+            !configured ||
+            launching ||
+            menuLoading
+          }
+          onClick={onLoadMenu}
+        >
+          {menuLoading ? (
+            <LoaderCircle className="spin" size={15} strokeWidth={2.1} />
+          ) : menuLoadedPid ? (
+            <CheckCircle2 size={15} strokeWidth={2} />
+          ) : (
+            <Wrench size={15} strokeWidth={1.9} />
+          )}
+          <span>
+            {menuLoading
+              ? "正在加载…"
+              : menuLoadedPid
+                ? "修改器已加载"
+                : "加载修改器"}
+          </span>
+        </button>
       </div>
+
+      <p className="launch-meta">
+        检测于 {formatCheckedAt(inspection.checkedAt)}
+        {ready ? " · 启动链路已就绪" : ""}
+        {menuLoadedPid ? " · XMenu 已加载，游戏内按 M" : ""}
+        {dirty ? " · 参数有改动，启动前会自动保存" : ""}
+      </p>
     </section>
   )
 }
@@ -680,11 +654,6 @@ function Gta6GameView({
     return null
   }
 
-  const configured = hasLaunchPaths(game)
-  const ready =
-    inspectionFresh &&
-    inspection.status === "ready" &&
-    inspection.data?.ready === true
   const runtimePending = isRuntimePending(runtime)
 
   async function browseFile(apply: (path: string) => void) {
@@ -750,27 +719,20 @@ function Gta6GameView({
 
   return (
     <div className="view view-launch">
-      <header className="view-header">
+      <header className="launch-head">
         <div>
-          <p className="eyebrow">
-            <span>XBASE LAUNCHER</span>
-            <span className="eyebrow-slash" aria-hidden="true">
-              /
-            </span>
-            <span>VICE CITY</span>
-          </p>
+          <span className="launch-tag">GTA6 · VIctory</span>
           <h1>{game.name.trim() || "GTA6"}</h1>
-          <p className="view-lede">Grand Theft Auto: VI</p>
+          <p>Grand Theft Auto VI · Vice City</p>
         </div>
-        <div className="header-status" data-state={ready ? "ready" : "idle"}>
-          <span className="status-pulse" aria-hidden="true" />
-          <span>
-            {launchStatus(runtime, inspection, inspectionFresh, configured)}
-          </span>
-        </div>
+        <span className="launch-runtime">
+          {runtime.available
+            ? `${runtime.platform} · v${runtime.appVersion}`
+            : "未连接原生宿主"}
+        </span>
       </header>
 
-      <div className="launch-grid">
+      <div className="launch-top">
         <LaunchStage
           game={game}
           runtime={runtime}
@@ -792,16 +754,11 @@ function Gta6GameView({
         />
       </div>
 
-      <div className="game-config-grid" ref={settingsRef}>
-        <section className="panel config-card" aria-labelledby="paths-title">
-          <div className="panel-heading">
-            <div>
-              <p className="panel-kicker">FILES & FOLDERS</p>
-              <h2 id="paths-title">游戏路径</h2>
-            </div>
-            <span className="panel-icon" aria-hidden="true">
-              <FolderOpen size={18} strokeWidth={1.9} />
-            </span>
+      <div className="launch-config" ref={settingsRef}>
+        <section className="panel launch-block" aria-labelledby="paths-title">
+          <div className="launch-block-head">
+            <h2 id="paths-title">游戏路径</h2>
+            <span>选择目录后自动回填</span>
           </div>
 
           <div className="path-scan">
@@ -888,18 +845,10 @@ function Gta6GameView({
           </div>
         </section>
 
-        <section
-          className="panel config-card"
-          aria-labelledby="render-title"
-        >
-          <div className="panel-heading">
-            <div>
-              <p className="panel-kicker">RENDER STACK</p>
-              <h2 id="render-title">渲染档位</h2>
-            </div>
-            <span className="panel-icon" aria-hidden="true">
-              <Sparkles size={18} strokeWidth={1.9} />
-            </span>
+        <section className="panel launch-block" aria-labelledby="render-title">
+          <div className="launch-block-head">
+            <h2 id="render-title">渲染档位</h2>
+            <span>帧生成与升频</span>
           </div>
 
           <fieldset className="field">
@@ -1042,28 +991,17 @@ export function LaunchView(props: LaunchViewProps) {
   if (!game || !game.gta6) {
     return (
       <div className="view view-launch">
-        <header className="view-header">
+        <header className="launch-head">
           <div>
-            <p className="eyebrow">
-              <span>XBASE LAUNCHER</span>
-              <span className="eyebrow-slash" aria-hidden="true">
-                /
-              </span>
-              <span>VICE CITY</span>
-            </p>
+            <span className="launch-tag">GTA6 · VIctory</span>
             <h1>GTA6</h1>
-            <p className="view-lede">
-              GTA6 启动配置尚未加载，请稍候或重新打开应用。
-            </p>
+            <p>Grand Theft Auto VI · Vice City</p>
           </div>
         </header>
         <section className="panel">
           <div className="empty-state">
-            <span className="empty-icon" aria-hidden="true">
-              <Gamepad2 size={26} strokeWidth={1.7} />
-            </span>
             <strong>GTA6 配置未就绪</strong>
-            <p>当前没有可用的 GTA6 启动配置。</p>
+            <p>启动配置尚未加载，请稍候或重新打开应用。</p>
           </div>
         </section>
       </div>

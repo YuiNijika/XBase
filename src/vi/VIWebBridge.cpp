@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -19,6 +20,8 @@
 namespace {
 
 constexpr int kProtocolVersion = 1;
+// 单次网页调用超过该时长说明游戏线程或 Native 已异常，写入日志便于定位。
+constexpr std::uint64_t kSlowRequestMs = 1500;
 
 std::unordered_map<std::string, XBase::VIWebBridge::MethodHandler> g_methods;
 bool g_installed = false;
@@ -170,8 +173,14 @@ XBase::Json::Value PlayerJson() {
     result.Set("valid", player.valid);
     result.Set("ped", FormatEntity(player.ped));
     result.Set("position", VectorJson(player.position));
+    result.Set("health", player.health);
     result.Set("maxHealth", static_cast<double>(player.maxHealth));
+    result.Set("stamina", static_cast<double>(player.stamina));
+    result.Set("maxStamina", static_cast<double>(player.maxStamina));
+    result.Set("armourAvailable", player.armourAvailable);
+    result.Set("armourParts", player.armourParts);
     result.Set("god", XBase::VI::PlayerInvincible());
+    result.Set("maxWanted", XBase::VI::GetMaxWantedLevel());
     result.Set("updatedAtMs", static_cast<double>(player.updatedAtMs));
     return result;
 }
@@ -193,7 +202,7 @@ XBase::Json::Value WeaponJson() {
     handlers.Set("setCount", diagnostics.setCount);
     handlers.Set("inventory", diagnostics.inventory);
     handlers.Set("infiniteAmmo", diagnostics.infiniteAmmo);
-    handlers.Set("clearInfiniteAmmo", diagnostics.clearInfiniteAmmo);
+    handlers.Set("refillAmmo", diagnostics.currentWeaponAmmoRefill);
     result.Set("handlers", handlers);
     return result;
 }
@@ -229,7 +238,80 @@ XBase::Json::Value WorldJson() {
     result.Set("minute", world.minute);
     result.Set("second", world.second);
     result.Set("clockPaused", world.clockPaused);
+    result.Set("timeScale", static_cast<double>(world.timeScale));
+    result.Set("weather", static_cast<double>(world.weather));
+    result.Set("weatherNext", static_cast<double>(world.weatherNext));
+    result.Set("weatherBlend", static_cast<double>(world.weatherBlend));
+    result.Set("weatherFrozen", world.weatherFrozen);
+    result.Set("weatherValid", world.weatherValid);
     result.Set("updatedAtMs", static_cast<double>(world.updatedAtMs));
+    return result;
+}
+
+XBase::Json::Value ProtectionJson() {
+    const XBase::VI::ProtectionState state = XBase::VI::GetProtectionState();
+    XBase::Json::Value result;
+    result.Set("noRagdollAvailable", state.noRagdollAvailable);
+    result.Set("invisibleAvailable", state.invisibleAvailable);
+    result.Set("longBreathAvailable", state.longBreathAvailable);
+    result.Set("bulletproofTyresAvailable", state.bulletproofTyresAvailable);
+    result.Set("noclipAvailable", state.noclipAvailable);
+    result.Set("noRagdoll", state.noRagdoll);
+    result.Set("invisible", state.invisible);
+    result.Set("longBreath", state.longBreath);
+    result.Set("bulletproofTyres", state.bulletproofTyres);
+    result.Set("noclip", state.noclip);
+    result.Set("noclipSpeed", static_cast<double>(state.noclipSpeed));
+    return result;
+}
+
+XBase::Json::Value TeleportJson() {
+    const XBase::VI::TeleportStatus status = XBase::VI::GetTeleportStatus();
+    XBase::Json::Value result;
+    result.Set("busy", status.busy);
+    result.Set("placed", status.placed);
+    result.Set("state", std::string(status.state ? status.state : "idle"));
+    result.Set("target", VectorJson(status.target));
+    result.Set("startedAtMs", static_cast<double>(status.startedAtMs));
+    return result;
+}
+
+XBase::Json::Value LocationsJson() {
+    XBase::Json::Value items;
+    const int count = XBase::VI::GetSavedLocationCount();
+    for (int index = 0; index < count; ++index) {
+        const XBase::VI::SavedLocation* location =
+            XBase::VI::GetSavedLocation(index);
+        if (!location) continue;
+        XBase::Json::Value item;
+        item.Set("index", index);
+        item.Set("name", std::string(location->name ? location->name : ""));
+        item.Set("x", static_cast<double>(location->position.x));
+        item.Set("y", static_cast<double>(location->position.y));
+        item.Set("z", static_cast<double>(location->position.z));
+        item.Set("heading", static_cast<double>(location->heading));
+        items.Push(item);
+    }
+    XBase::Json::Value result;
+    result.Set("items", items);
+    return result;
+}
+
+XBase::Json::Value ProgressJson() {
+    const XBase::VI::ProgressState state = XBase::VI::GetProgressState();
+    XBase::Json::Value criminal;
+    criminal.Push(state.criminalPending[0]);
+    criminal.Push(state.criminalPending[1]);
+    XBase::Json::Value result;
+    result.Set("attributesAvailable", state.attributesAvailable);
+    result.Set("relationshipAvailable", state.relationshipAvailable);
+    result.Set("criminalAvailable", state.criminalAvailable);
+    result.Set("cashTransactionAvailable", state.cashTransactionAvailable);
+    result.Set("cashTransactionActive", state.cashTransactionActive);
+    result.Set("relationshipPending", state.relationshipPending);
+    result.Set("criminalPending", criminal);
+    result.Set("state", std::string(state.state ? state.state : "idle"));
+    result.Set("maxWanted", XBase::VI::GetMaxWantedLevel());
     return result;
 }
 
@@ -241,6 +323,9 @@ XBase::Json::Value SnapshotJson() {
     result.Set("vehicle", VehicleJson());
     result.Set("world", WorldJson());
     result.Set("cash", CashJson());
+    result.Set("protections", ProtectionJson());
+    result.Set("teleport", TeleportJson());
+    result.Set("progress", ProgressJson());
     return result;
 }
 
@@ -323,6 +408,149 @@ XBase::Json::Value VehiclePresetJson() {
     return items;
 }
 
+std::string FormatModel(std::uint64_t model) {
+    char buffer[24]{};
+    std::snprintf(buffer, sizeof(buffer), "0x%016llX",
+        static_cast<unsigned long long>(model));
+    return buffer;
+}
+
+bool ParseModel(const XBase::Json::Value& value, std::uint64_t& model) {
+    if (value.IsString()) {
+        const std::string text = value.AsString();
+        if (text.empty()) return false;
+        char* end = nullptr;
+        const unsigned long long parsed =
+            std::strtoull(text.c_str(), &end, 0);
+        if (!end || *end != '\0') return false;
+        model = static_cast<std::uint64_t>(parsed);
+        return true;
+    }
+    const double number = value.AsNumber(-1.0);
+    if (number < 0.0 || number > 9007199254740991.0) return false;
+    model = static_cast<std::uint64_t>(number);
+    return true;
+}
+
+std::uint32_t Joaat(const char* name) {
+    std::uint32_t hash = 0;
+    for (; *name; ++name) {
+        hash += static_cast<unsigned char>(*name);
+        hash += hash << 10;
+        hash ^= hash >> 6;
+    }
+    hash += hash << 3;
+    hash ^= hash >> 11;
+    hash += hash << 15;
+    return hash;
+}
+
+const char* WeatherName(std::uint32_t hash) {
+    if (hash == Joaat("sunny") || hash == Joaat("clear") ||
+        hash == Joaat("extrasunny")) return "晴天";
+    if (hash == Joaat("clouds") || hash == Joaat("cloudy")) return "多云";
+    if (hash == Joaat("overcast")) return "阴天";
+    if (hash == Joaat("rain") || hash == Joaat("drizzle")) return "雨天";
+    if (hash == Joaat("thunder") || hash == Joaat("thunderstorm")) return "雷暴";
+    if (hash == Joaat("fog") || hash == Joaat("foggy") ||
+        hash == Joaat("misty")) return "雾天";
+    if (hash == Joaat("snow") || hash == Joaat("snowlight") ||
+        hash == Joaat("blizzard") || hash == Joaat("xmas")) return "雪天";
+    if (hash == Joaat("hurricane")) return "飓风";
+    return "其他天气";
+}
+
+const char* WeatherNameEn(std::uint32_t hash) {
+    if (hash == Joaat("sunny") || hash == Joaat("clear") ||
+        hash == Joaat("extrasunny")) return "Clear";
+    if (hash == Joaat("clouds") || hash == Joaat("cloudy")) return "Cloudy";
+    if (hash == Joaat("overcast")) return "Overcast";
+    if (hash == Joaat("rain") || hash == Joaat("drizzle")) return "Rain";
+    if (hash == Joaat("thunder") || hash == Joaat("thunderstorm")) return "Thunder";
+    if (hash == Joaat("fog") || hash == Joaat("foggy") ||
+        hash == Joaat("misty")) return "Fog";
+    if (hash == Joaat("snow") || hash == Joaat("snowlight") ||
+        hash == Joaat("blizzard") || hash == Joaat("xmas")) return "Snow";
+    if (hash == Joaat("hurricane")) return "Hurricane";
+    return "Other";
+}
+
+XBase::Json::Value VehicleCatalogJson() {
+    XBase::Json::Value items;
+    const int count = XBase::VI::GetVehicleCatalogCount();
+    for (int index = 0; index < count; ++index) {
+        const XBase::VI::VehicleCatalogEntry* entry =
+            XBase::VI::GetVehicleCatalogEntry(index);
+        if (!entry) continue;
+        XBase::Json::Value item;
+        item.Set("model", FormatModel(entry->model));
+        item.Set("name", std::string(entry->displayName));
+        item.Set("nameEn", std::string(entry->displayName));
+        item.Set("internalName", std::string(entry->internalName));
+        item.Set("category", entry->category);
+        item.Set("categoryName", std::string(
+            XBase::VI::GetVehicleCategoryName(entry->category)));
+        item.Set("categoryNameEn", std::string(
+            XBase::VI::GetVehicleCategoryNameEn(entry->category)));
+        items.Push(item);
+    }
+    XBase::Json::Value result;
+    result.Set("items", items);
+    result.Set("spawnAvailable", XBase::VI::VehicleSpawnAvailable());
+    return result;
+}
+
+XBase::Json::Value VehicleSpawnJson() {
+    const XBase::VI::VehicleSpawnStatus status =
+        XBase::VI::GetVehicleSpawnStatus();
+    XBase::Json::Value result;
+    result.Set("busy", status.busy);
+    result.Set("submitted", status.submitted);
+    result.Set("detected", status.detected);
+    result.Set("model", FormatModel(status.model));
+    result.Set("vehicle", FormatEntity(status.vehicle));
+    result.Set("state", std::string(status.state ? status.state : "idle"));
+    result.Set("startedAtMs", static_cast<double>(status.startedAtMs));
+    return result;
+}
+
+XBase::Json::Value StaminaModifiersJson() {
+    const XBase::VI::StaminaModifiersSnapshot modifiers =
+        XBase::VI::GetStaminaModifiers();
+    XBase::Json::Value result;
+    result.Set("available", modifiers.available);
+    result.Set("active", modifiers.active);
+    result.Set("depletion", static_cast<double>(modifiers.depletion));
+    result.Set("recharge", static_cast<double>(modifiers.recharge));
+    result.Set("originalDepletion",
+        static_cast<double>(modifiers.originalDepletion));
+    result.Set("originalRecharge",
+        static_cast<double>(modifiers.originalRecharge));
+    return result;
+}
+
+XBase::Json::Value WeatherJson() {
+    const XBase::VI::WorldSnapshot world = XBase::VI::GetWorldSnapshot();
+    XBase::Json::Value items;
+    std::uint32_t hashes[512]{};
+    const int count = XBase::VI::GetWeatherTypes(hashes, 512);
+    for (int index = 0; index < count; ++index) {
+        XBase::Json::Value item;
+        item.Set("hash", static_cast<double>(hashes[index]));
+        item.Set("name", std::string(WeatherName(hashes[index])));
+        item.Set("nameEn", std::string(WeatherNameEn(hashes[index])));
+        items.Push(item);
+    }
+    XBase::Json::Value result;
+    result.Set("available", XBase::VI::WeatherAvailable());
+    result.Set("current", static_cast<double>(world.weather));
+    result.Set("currentName", std::string(WeatherName(world.weather)));
+    result.Set("currentNameEn", std::string(WeatherNameEn(world.weather)));
+    result.Set("frozen", world.weatherFrozen);
+    result.Set("types", items);
+    return result;
+}
+
 void Reply(const XBase::Json::Value& id, const XBase::Json::Value& result) {
     XBase::Json::Value response;
     response.Set("id", id);
@@ -363,6 +591,30 @@ int ClampInt(int value, int minimum, int maximum) {
     return std::clamp(value, minimum, maximum);
 }
 
+bool ParseProtection(const std::string& name, XBase::VI::Protection& feature) {
+    if (name == "noRagdoll") {
+        feature = XBase::VI::Protection::NoRagdoll;
+        return true;
+    }
+    if (name == "invisible") {
+        feature = XBase::VI::Protection::Invisible;
+        return true;
+    }
+    if (name == "longBreath") {
+        feature = XBase::VI::Protection::LongBreath;
+        return true;
+    }
+    if (name == "bulletproofTyres") {
+        feature = XBase::VI::Protection::BulletproofTyres;
+        return true;
+    }
+    if (name == "noclip") {
+        feature = XBase::VI::Protection::Noclip;
+        return true;
+    }
+    return false;
+}
+
 XBase::Json::Value CapabilitiesJson() {
     struct Entry {
         const char* method;
@@ -399,6 +651,7 @@ XBase::Json::Value CapabilitiesJson() {
         {"vi.player.setHealth", "supported"},
         {"vi.player.refillHealth", "supported"},
         {"vi.player.stamina", "supported"},
+        {"vi.player.staminaModifiers", "supported"},
         {"vi.player.wanted", "supported"},
         {"vi.player.clearWanted", "supported"},
         {"vi.player.freezeWanted", "supported"},
@@ -408,10 +661,17 @@ XBase::Json::Value CapabilitiesJson() {
         {"vi.player.cash", "supported"},
         {"vi.player.setCash", "supported"},
         {"vi.player.addCash", "supported"},
+        {"vi.player.protections", "partial"},
+        {"vi.player.refillArmour", "partial"},
+        {"vi.player.maxWanted", "supported"},
+        {"vi.player.addCashTransaction", "partial"},
+        {"vi.player.teleportStatus", "supported"},
+        {"vi.player.cancelTeleport", "supported"},
         {"vi.weapon.catalog", "supported"},
         {"vi.weapon.give", "partial"},
         {"vi.weapon.infiniteAmmo", "partial"},
         {"vi.weapon.ammo", "partial"},
+        {"vi.weapon.refillAmmo", "supported"},
         {"vi.weapon.snapshot", "supported"},
         {"vi.vehicle.snapshot", "supported"},
         {"vi.vehicle.godMode", "supported"},
@@ -424,10 +684,27 @@ XBase::Json::Value CapabilitiesJson() {
         {"vi.vehicle.extra", "supported"},
         {"vi.vehicle.dirt", "supported"},
         {"vi.vehicle.teleportWaypoint", "supported"},
+        {"vi.vehicle.refillFuel", "partial"},
+        {"vi.vehicle.nitro", "partial"},
+        {"vi.vehicle.catalog", "supported"},
+        {"vi.vehicle.spawn", "supported"},
+        {"vi.vehicle.spawnStatus", "supported"},
+        {"vi.vehicle.cancelSpawn", "supported"},
         {"vi.world.snapshot", "supported"},
         {"vi.world.setTime", "supported"},
         {"vi.world.addHour", "supported"},
         {"vi.world.pauseClock", "supported"},
+        {"vi.world.timeScale", "supported"},
+        {"vi.world.weather", "supported"},
+        {"vi.map.locations", "supported"},
+        {"vi.map.save", "supported"},
+        {"vi.map.delete", "supported"},
+        {"vi.map.teleport", "supported"},
+        {"vi.map.reload", "supported"},
+        {"vi.progress.snapshot", "supported"},
+        {"vi.progress.attributes", "partial"},
+        {"vi.progress.relationship", "partial"},
+        {"vi.progress.criminal", "partial"},
     };
 
     XBase::Json::Value methods;
@@ -470,8 +747,13 @@ bool HandleViMethod(
             Fail(id, "现金数量超出允许范围");
             return true;
         }
-        Action(id, XBase::VI::SetCash(static_cast<std::int64_t>(amount)),
-            "设置现金失败");
+        if (!XBase::VI::SetCash(static_cast<std::int64_t>(amount))) {
+            FailLastError(id, "设置现金失败");
+            return true;
+        }
+        XBase::Json::Value result = CashJson();
+        result.Set("queued", false);
+        Reply(id, result);
         return true;
     }
     if (method == "vi.player.addCash") {
@@ -481,8 +763,73 @@ bool HandleViMethod(
             Fail(id, "现金增量超出允许范围");
             return true;
         }
-        Action(id, XBase::VI::AddCash(static_cast<std::int64_t>(delta)),
-            "增加现金失败");
+        bool queued = false;
+        if (!XBase::VI::AddCash(static_cast<std::int64_t>(delta), &queued)) {
+            FailLastError(id, "增加现金失败");
+            return true;
+        }
+        XBase::Json::Value result = CashJson();
+        result.Set("queued", queued);
+        Reply(id, result);
+        return true;
+    }
+    if (method == "vi.player.addCashTransaction") {
+        const double amount = params["amount"].AsNumber(0.0);
+        if (amount < 1.0 || amount > 10000000.0) {
+            Fail(id, "交易式加现金范围是 1 到 10000000");
+            return true;
+        }
+        if (!XBase::VI::AddCashByTransaction(
+                static_cast<std::int64_t>(amount))) {
+            FailLastError(id, "交易式加现金失败");
+            return true;
+        }
+        XBase::Json::Value result = CashJson();
+        result.Set("queued", true);
+        Reply(id, result);
+        return true;
+    }
+    if (method == "vi.player.protections") {
+        if (!params["speed"].IsNull()) {
+            Action(id, XBase::VI::SetNoclipSpeed(
+                static_cast<float>(params["speed"].AsNumber(10.0))),
+                "设置穿墙速度失败");
+            return true;
+        }
+        const std::string featureName = params["feature"].AsString();
+        if (featureName.empty()) {
+            Reply(id, ProtectionJson());
+            return true;
+        }
+        XBase::VI::Protection feature{};
+        if (!ParseProtection(featureName, feature)) {
+            Fail(id, "未知的防护类型");
+            return true;
+        }
+        Action(id, XBase::VI::SetProtection(feature, params["enabled"].AsBool()),
+            "设置防护失败");
+        return true;
+    }
+    if (method == "vi.player.refillArmour") {
+        Action(id, XBase::VI::RefillPlayerArmour(), "补满护甲失败");
+        return true;
+    }
+    if (method == "vi.player.maxWanted") {
+        if (params["level"].IsNull()) {
+            Reply(id, XBase::Json::Value(XBase::VI::GetMaxWantedLevel()));
+            return true;
+        }
+        const int level = ClampInt(params["level"].AsInt(6), 0, 6);
+        Action(id, XBase::VI::SetMaxWantedLevel(level), "设置通缉等级上限失败");
+        return true;
+    }
+    if (method == "vi.player.teleportStatus") {
+        Reply(id, TeleportJson());
+        return true;
+    }
+    if (method == "vi.player.cancelTeleport") {
+        XBase::VI::CancelTeleport();
+        Reply(id, XBase::Json::Value(true));
         return true;
     }
     if (method == "vi.player.godMode") {
@@ -506,6 +853,23 @@ bool HandleViMethod(
     }
     if (method == "vi.player.stamina") {
         Action(id, XBase::VI::RefillPlayerStamina(), "回复体力失败");
+        return true;
+    }
+    if (method == "vi.player.staminaModifiers") {
+        if (params["reset"].AsBool(false)) {
+            Action(id, XBase::VI::ResetStaminaModifiers(), "恢复体力倍率失败");
+            return true;
+        }
+        if (params["depletion"].IsNull() && params["recharge"].IsNull()) {
+            Reply(id, StaminaModifiersJson());
+            return true;
+        }
+        const float depletion = static_cast<float>(
+            params["depletion"].AsNumber(1.0));
+        const float recharge = static_cast<float>(
+            params["recharge"].AsNumber(1.0));
+        Action(id, XBase::VI::SetStaminaModifiers(depletion, recharge),
+            "设置体力倍率失败");
         return true;
     }
     if (method == "vi.player.wanted") {
@@ -584,6 +948,10 @@ bool HandleViMethod(
         Action(id, XBase::VI::SetWeaponAmmo(hash, count), "设置弹药失败");
         return true;
     }
+    if (method == "vi.weapon.refillAmmo") {
+        Action(id, XBase::VI::RefillCurrentWeaponAmmo(), "当前武器补弹失败");
+        return true;
+    }
 
     if (method == "vi.vehicle.snapshot") {
         Reply(id, VehicleJson());
@@ -608,6 +976,19 @@ bool HandleViMethod(
     }
     if (method == "vi.vehicle.flip") {
         Action(id, XBase::VI::FlipVehicleUpright(), "扶正载具失败");
+        return true;
+    }
+    if (method == "vi.vehicle.refillFuel") {
+        Action(id, XBase::VI::RefillVehicleFuel(), "补满燃油失败");
+        return true;
+    }
+    if (method == "vi.vehicle.nitro") {
+        if (params["enabled"].IsNull()) {
+            Reply(id, XBase::Json::Value(XBase::VI::VehicleNitroEnabled()));
+            return true;
+        }
+        Action(id, XBase::VI::SetVehicleNitro(params["enabled"].AsBool()),
+            "设置氮气套件失败");
         return true;
     }
     if (method == "vi.vehicle.presets") {
@@ -642,6 +1023,30 @@ bool HandleViMethod(
         Action(id, XBase::VI::TeleportVehicleToWaypoint(), "载具传送到标记点失败");
         return true;
     }
+    if (method == "vi.vehicle.catalog") {
+        Reply(id, VehicleCatalogJson());
+        return true;
+    }
+    if (method == "vi.vehicle.spawnStatus") {
+        Reply(id, VehicleSpawnJson());
+        return true;
+    }
+    if (method == "vi.vehicle.spawn") {
+        std::uint64_t model = 0;
+        if (!params["model"].IsNull() && !ParseModel(params["model"], model)) {
+            Fail(id, "载具模型无效");
+            return true;
+        }
+        const float distance = std::clamp(
+            static_cast<float>(params["distance"].AsNumber(12.0)), 5.0f, 30.0f);
+        Action(id, XBase::VI::SpawnVehicle(model, distance), "生成载具失败");
+        return true;
+    }
+    if (method == "vi.vehicle.cancelSpawn") {
+        XBase::VI::CancelVehicleSpawn();
+        Reply(id, XBase::Json::Value(true));
+        return true;
+    }
 
     if (method == "vi.world.snapshot") {
         Reply(id, WorldJson());
@@ -662,16 +1067,97 @@ bool HandleViMethod(
         Action(id, XBase::VI::PauseClock(params["paused"].AsBool(true)), "暂停时钟失败");
         return true;
     }
+    if (method == "vi.world.timeScale") {
+        if (params["restore"].AsBool(false)) {
+            Action(id, XBase::VI::RestoreTimeScale(), "恢复时间倍率失败");
+            return true;
+        }
+        if (params["scale"].IsNull()) {
+            Reply(id, XBase::Json::Value(
+                static_cast<double>(XBase::VI::GetTimeScale())));
+            return true;
+        }
+        const float scale = static_cast<float>(params["scale"].AsNumber(1.0));
+        Action(id, XBase::VI::SetTimeScale(scale), "设置时间倍率失败");
+        return true;
+    }
+    if (method == "vi.world.weather") {
+        if (params["restore"].AsBool(false)) {
+            Action(id, XBase::VI::RestoreWeather(), "恢复天气失败");
+            return true;
+        }
+        if (params["hash"].IsNull()) {
+            Reply(id, WeatherJson());
+            return true;
+        }
+        const std::uint32_t hash = HashParam(params, "hash");
+        Action(id, XBase::VI::SetWeather(hash), "设置天气失败");
+        return true;
+    }
+
+    if (method == "vi.map.locations") {
+        XBase::VI::ReloadSavedLocations();
+        Reply(id, LocationsJson());
+        return true;
+    }
+    if (method == "vi.map.save") {
+        const std::string name = params["name"].AsString();
+        if (name.empty()) {
+            Fail(id, "地点名称不能为空");
+            return true;
+        }
+        Action(id, XBase::VI::SaveCurrentLocation(name.c_str()),
+            "保存当前位置失败");
+        return true;
+    }
+    if (method == "vi.map.delete") {
+        Action(id, XBase::VI::DeleteSavedLocation(params["index"].AsInt(-1)),
+            "删除收藏地点失败");
+        return true;
+    }
+    if (method == "vi.map.teleport") {
+        Action(id, XBase::VI::TeleportToSavedLocation(
+            params["index"].AsInt(-1)), "传送到收藏地点失败");
+        return true;
+    }
+    if (method == "vi.map.reload") {
+        XBase::VI::ReloadSavedLocations();
+        Reply(id, XBase::Json::Value(true));
+        return true;
+    }
+
+    if (method == "vi.progress.snapshot") {
+        Reply(id, ProgressJson());
+        return true;
+    }
+    if (method == "vi.progress.attributes") {
+        const int character = ClampInt(params["character"].AsInt(0), 0, 1);
+        const int health = ClampInt(params["health"].AsInt(50), 0, 100);
+        const int stamina = ClampInt(params["stamina"].AsInt(50), 0, 100);
+        const int melee = ClampInt(params["melee"].AsInt(50), 0, 100);
+        const int focus = ClampInt(params["focus"].AsInt(50), 0, 100);
+        Action(id, XBase::VI::SetCharacterAttributes(
+            character, health, stamina, melee, focus), "写入属性等级失败");
+        return true;
+    }
+    if (method == "vi.progress.relationship") {
+        Action(id, XBase::VI::SetRelationshipPoints(
+            ClampInt(params["points"].AsInt(50), 0, 100)),
+            "设置伴侣关系失败");
+        return true;
+    }
+    if (method == "vi.progress.criminal") {
+        const int character = ClampInt(params["character"].AsInt(0), 0, 1);
+        const int level = ClampInt(params["level"].AsInt(0), 0, 3);
+        Action(id, XBase::VI::SetCriminalRecord(character, level),
+            "设置犯罪档案失败");
+        return true;
+    }
 
     return false;
 }
 
-void HandleMessage(const std::string& json) {
-    const XBase::Json::Value request = XBase::Json::Value::Parse(json);
-    if (!request.IsObject()) {
-        XBase::Log::Warn("VIWebBridge: 忽略非法请求");
-        return;
-    }
+void DispatchRequest(const XBase::Json::Value& request) {
     const XBase::Json::Value& id = request["id"];
     const std::string method = request["method"].AsString();
     const XBase::Json::Value& params = request["params"];
@@ -741,6 +1227,41 @@ void HandleMessage(const std::string& json) {
     }
 
     Fail(id, "unknown method: " + method);
+}
+
+void HandleMessage(const std::string& json) {
+    const std::uint64_t started = XBase::Platform::MonotonicMilliseconds();
+    XBase::Json::Value request;
+    try {
+        request = XBase::Json::Value::Parse(json);
+    } catch (...) {
+        XBase::Log::Warn("VIWebBridge: 请求解析异常，已丢弃");
+        return;
+    }
+    if (!request.IsObject()) {
+        XBase::Log::Warn("VIWebBridge: 忽略非法请求");
+        return;
+    }
+    // 网页侧等待超时后不会再收到应答，因此任何异常都必须转成失败应答。
+    try {
+        DispatchRequest(request);
+    } catch (const std::exception& error) {
+        XBase::Log::Error(std::string("VIWebBridge: 请求处理异常：") + error.what());
+        Fail(request["id"], "native 请求处理异常");
+    } catch (...) {
+        XBase::Log::Error("VIWebBridge: 请求处理发生未知异常");
+        Fail(request["id"], "native 请求处理异常");
+    }
+    const std::uint64_t elapsed =
+        XBase::Platform::MonotonicMilliseconds() - started;
+    if (elapsed >= kSlowRequestMs) {
+        char message[192]{};
+        std::snprintf(message, sizeof(message),
+            "VIWebBridge: %s 处理耗时 %llu ms",
+            request["method"].AsString("?").c_str(),
+            static_cast<unsigned long long>(elapsed));
+        XBase::Log::Warn(message);
+    }
 }
 
 } // namespace

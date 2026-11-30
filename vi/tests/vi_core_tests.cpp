@@ -74,6 +74,8 @@ void TestJson() {
 void TestNativeQueueGuards() {
     Check(!XBase::Detail::VI::Queue([] {}), "queue rejected before init");
     Check(!XBase::Detail::VI::FlushActions(1), "flush rejected before init");
+    Check(!XBase::VI::GameImageReady(),
+        "game image not reported ready in test host");
 }
 
 void TestWeaponGuards() {
@@ -93,6 +95,17 @@ void TestWeaponGuards() {
     Check(!XBase::VI::SetWeaponAmmo(0, 100), "set ammo rejects zero hash");
     Check(!XBase::VI::SetPlayerInfiniteAmmo(true, 0),
         "infinite ammo rejected before runtime init");
+}
+
+void TestPlayerSnapshotDefaults() {
+    const XBase::VI::PlayerSnapshot player = XBase::VI::GetPlayerSnapshot();
+    Check(!player.valid, "player snapshot invalid before runtime init");
+    Check(player.health == 0 && player.maxHealth == 0,
+        "player health empty before runtime init");
+    Check(player.stamina == 0.0f && player.maxStamina == 0.0f,
+        "player stamina empty before runtime init");
+    Check(!player.armourAvailable && player.armourParts == 0,
+        "player armour empty before runtime init");
 }
 
 void TestCashGuards() {
@@ -118,6 +131,103 @@ void TestClockGuards() {
         "set clock rejected before runtime init");
     Check(!XBase::VI::AddClockTime(1, 0, 0),
         "add clock rejected before runtime init");
+}
+
+void TestProtectionGuards() {
+    const XBase::VI::ProtectionState protection =
+        XBase::VI::GetProtectionState();
+    Check(!protection.noRagdoll && !protection.invisible &&
+            !protection.longBreath && !protection.bulletproofTyres &&
+            !protection.noclip,
+        "protections disabled before runtime init");
+    Check(!protection.noRagdollAvailable && !protection.noclipAvailable,
+        "protections unavailable before runtime init");
+    Check(protection.noclipSpeed > 0.0f, "noclip speed has default");
+    Check(!XBase::VI::SetProtection(
+            XBase::VI::Protection::Noclip, true),
+        "noclip rejected before runtime init");
+    Check(XBase::VI::SetNoclipSpeed(25.0f),
+        "noclip speed can be configured without runtime");
+    Check(!XBase::VI::RefillPlayerArmour(),
+        "armour refill rejected before runtime init");
+    Check(XBase::VI::GetMaxWantedLevel() == 6,
+        "max wanted level defaults to six");
+    Check(!XBase::VI::SetMaxWantedLevel(3),
+        "max wanted level rejected before runtime init");
+    Check(XBase::VI::GetMaxWantedLevel() == 6,
+        "failed max wanted change keeps previous value");
+}
+
+void TestTeleportGuards() {
+    const XBase::VI::TeleportStatus status = XBase::VI::GetTeleportStatus();
+    Check(!status.busy && !status.placed, "teleport idle before runtime init");
+    Check(!XBase::VI::TeleportToWaypoint(false),
+        "waypoint teleport rejected before runtime init");
+    Check(!XBase::VI::TeleportTo(1.0f, 2.0f, 3.0f, false),
+        "coordinate teleport rejected before runtime init");
+    Check(!XBase::VI::TeleportVehicleToWaypoint(),
+        "vehicle teleport rejected before runtime init");
+
+    Check(!XBase::VI::SaveCurrentLocation("测试地点"),
+        "location save rejected before runtime init");
+    Check(!XBase::VI::SaveCurrentLocation(""),
+        "location save rejects empty name");
+    Check(XBase::VI::GetSavedLocation(-1) == nullptr,
+        "negative location index rejected");
+    Check(!XBase::VI::DeleteSavedLocation(-1),
+        "location delete rejects invalid index");
+    Check(!XBase::VI::TeleportToSavedLocation(0),
+        "saved location teleport rejects invalid index");
+}
+
+void TestVehicleExtras() {
+    Check(!XBase::VI::RefillVehicleFuel(),
+        "fuel refill rejected before runtime init");
+    Check(!XBase::VI::VehicleNitroAvailable(),
+        "nitro unavailable before runtime init");
+    Check(!XBase::VI::SetVehicleNitro(true),
+        "nitro rejected before runtime init");
+    Check(!XBase::VI::VehicleNitroEnabled(),
+        "nitro disabled before runtime init");
+}
+
+void TestProgressGuards() {
+    const XBase::VI::ProgressState progress = XBase::VI::GetProgressState();
+    Check(!progress.attributesAvailable && !progress.relationshipAvailable &&
+            !progress.criminalAvailable && !progress.cashTransactionAvailable,
+        "progress unavailable before runtime init");
+    Check(!progress.cashTransactionActive && !progress.relationshipPending,
+        "progress actions idle before runtime init");
+    Check(!XBase::VI::SetCharacterAttributes(0, 10, 20, 30, 40),
+        "attributes rejected before runtime init");
+    Check(!XBase::VI::SetRelationshipPoints(50),
+        "relationship rejected before runtime init");
+    Check(!XBase::VI::SetCriminalRecord(0, 3),
+        "criminal record rejected before runtime init");
+    Check(!XBase::VI::AddCashByTransaction(1000),
+        "cash transaction rejected before runtime init");
+}
+
+void TestVehicleCatalog() {
+    const int count = XBase::VI::GetVehicleCatalogCount();
+    Check(count >= 300, "vehicle catalog has entries");
+    const XBase::VI::VehicleCatalogEntry* first =
+        XBase::VI::GetVehicleCatalogEntry(0);
+    Check(first && first->model != 0 && first->displayName[0] != '\0',
+        "vehicle catalog entry has model and name");
+    Check(XBase::VI::GetVehicleCatalogEntry(-1) == nullptr,
+        "negative vehicle catalog index rejected");
+    Check(XBase::VI::GetVehicleCatalogEntry(count) == nullptr,
+        "out-of-range vehicle catalog index rejected");
+    Check(XBase::VI::GetVehicleCategoryName(0)[0] != '\0' &&
+            XBase::VI::GetVehicleCategoryNameEn(0)[0] != '\0',
+        "vehicle category names available");
+    Check(!XBase::VI::VehicleSpawnAvailable(),
+        "vehicle spawn unavailable before runtime init");
+    Check(!XBase::VI::SpawnVehicle(1, 10.0f),
+        "vehicle spawn rejected before runtime init");
+    Check(!XBase::VI::GetVehicleSpawnStatus().busy,
+        "vehicle spawn idle before runtime init");
 }
 
 void FillReturnValue(XBase::Detail::VI::CallContext* context) {
@@ -168,8 +278,14 @@ int main() {
     TestJson();
     TestNativeQueueGuards();
     TestWeaponGuards();
+    TestPlayerSnapshotDefaults();
     TestCashGuards();
     TestClockGuards();
+    TestProtectionGuards();
+    TestTeleportGuards();
+    TestVehicleExtras();
+    TestProgressGuards();
+    TestVehicleCatalog();
     TestNativeContextLayout();
     std::printf("XBaseVI tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

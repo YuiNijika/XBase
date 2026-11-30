@@ -4,16 +4,24 @@
 
 #include <XBase/Log.h>
 #include <XBase/Platform.h>
+#include <XBase/VIWebView.h>
 
 #include <Windows.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <locale>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -33,12 +41,23 @@ constexpr std::uint64_t kGetVehiclePedIsIn = 0xE5D157829F6B52FE;
 constexpr std::uint64_t kGetEntityCoords = 0x6C660BB25792A0F9;
 constexpr std::uint64_t kSetEntityCoords = 0x53E25C7ADC65CCAE;
 
-constexpr std::uint64_t kSetEntityHealth = 0x3F1794613C2B48AB;
-constexpr std::uint64_t kGetPedMaxHealth = 0x49EC11AA34BD501D;
-constexpr std::uint64_t kSetPlayerInfiniteAmmo = 0x0C193C41D7E53FD3;
-constexpr std::uint64_t kClearPlayerInfiniteAmmo = 0x16CFD25ABCDDB94E;
+// 2026-11-30 对 Scarlett 1.0.2.1 的 handler 复核：
+// 生命读写都是整数返回，SLOT 布局与旧版公开数据库标注的 float 版本不同。
+constexpr std::uint64_t kGetEntityHealth = 0x158C3F087DC97878;
+constexpr std::uint64_t kGetPedMaxHealth = 0x17CDB10CB8FF5BE9;
+constexpr std::uint64_t kSetEntityHealth = 0x742054EA53D89812;
+constexpr std::uint64_t kDoesEntityExist = 0xD1F0E9882BD42914;
+constexpr std::uint64_t kSetPlayerInfiniteAmmo = 0x494358BE0455E1F9;
+constexpr std::uint64_t kRefillAmmoInCurrentPedWeapon = 0x543FAA0BF5D54848;
 constexpr std::uint64_t kGiveItem = 0x338DA2FB7665FB50;
 constexpr std::uint64_t kSetInventoryItemCount = 0xEE189281A02E1E0F;
+
+constexpr std::uint64_t kGetStamina = 0x76C5574A88A5E358;
+constexpr std::uint64_t kGetMaxStamina = 0x49EC11AA34BD501D;
+constexpr std::uint64_t kGetStaminaDepletion = 0xA65F76A47DA0922A;
+constexpr std::uint64_t kGetStaminaRecharge = 0x09CB540F1897814D;
+constexpr std::uint64_t kSetStaminaDepletion = 0x7A276DB410A5C2DD;
+constexpr std::uint64_t kSetStaminaRecharge = 0xC5754B5BCBA36066;
 
 // Scarlett 1.0.2.1 库存布局。SET_INVENTORY_ITEM_COUNT 会先检查物品定义
 // 的 [def+0x19] == 1，武器条目不满足该条件时会被静默跳过；因此武器计数
@@ -59,10 +78,49 @@ constexpr std::uint64_t kSetVehiclePreset = 0x6641A3E95C5A9BCF;
 constexpr std::uint64_t kAddVehicleRecipe = 0xF8D9720AB9633C40;
 constexpr std::uint64_t kRemoveVehicleRecipe = 0xBAF45734DD937C4E;
 constexpr std::uint64_t kSetVehicleExtra = 0xADABD80B915ED8C2;
-constexpr std::uint64_t kSetVehicleDirtLevel = 0xAB0EAE71BC5183FC;
+constexpr std::uint64_t kSetVehicleDirtLevel = 0x116EA2F58A73CB9F;
 constexpr std::uint64_t kGetEntityRotation = 0x3CD34B701F635079;
 constexpr std::uint64_t kSetEntityRotation = 0x0121BBE16337CEB2;
 constexpr std::uint64_t kGetEntityUpsideDown = 0xBE5526B5EF621C25;
+constexpr std::uint64_t kGetEntityHeading = 0x91D0AAF83DCF226A;
+constexpr std::uint64_t kGetEntityModel = 0x6DEF2C9A2589560C;
+constexpr std::uint64_t kIsModelValid = 0xF848F103C6D37271;
+constexpr std::uint64_t kIsModelAVehicle = 0xD21824F5CAB09D98;
+constexpr std::uint64_t kRequestModel = 0x9DB903CF05D701C5;
+constexpr std::uint64_t kHasModelLoaded = 0x622A2E49ED7C4747;
+constexpr std::uint64_t kSetModelAsNoLongerNeeded = 0xD742B065B5269106;
+constexpr std::uint64_t kRequestCollisionAtCoord = 0xAF2E76B07C5728E9;
+constexpr std::uint64_t kSetEntityVisible = 0x37B27ED0E86B4B03;
+constexpr std::uint64_t kIsEntityVisible = 0x805BFB3500369134;
+constexpr std::uint64_t kSetPedCanRagdoll = 0xA95AB1D54ED7C88F;
+constexpr std::uint64_t kSetPedLongBreath = 0xD7261ADD945BD73A;
+constexpr std::uint64_t kSetVehicleTyresCanBurst = 0xCAEF901A142F5B16;
+constexpr std::uint64_t kGetPedArmourMax = 0x9B2B5774602469A3;
+constexpr std::uint64_t kSetPedArmour = 0xC3357AF4A6E5DEC9;
+constexpr std::uint64_t kSetVehicleFuel = 0x27AF2B2CB362AC7B;
+constexpr std::uint64_t kSetFocus = 0x99BABF1DDA091077;
+constexpr std::uint64_t kClearFocus = 0x1B6C104179335083;
+constexpr std::uint64_t kHasCollisionLoadedAtCoord = 0xEC63BA54940423B9;
+constexpr std::uint64_t kGetGroundZForCoord = 0x9CE61954D5D63565;
+constexpr std::uint64_t kSetEntityCoordsAndHeading = 0xA3DF0FC3F6E71CA9;
+constexpr std::uint64_t kFreezeEntity = 0x294E68AB82610485;
+constexpr std::uint64_t kIsEntityFrozen = 0xA848BFF0F7C2B682;
+constexpr std::uint64_t kSetEntityCollision = 0xB7EC78A51FA7F137;
+constexpr std::uint64_t kIsEntityCollisionDisabled = 0xF0BA562555D0522C;
+constexpr std::uint64_t kSetEntityVelocity = 0x91692E90E3664484;
+constexpr std::uint64_t kGetCameraRotation = 0xA7D6A859FDAD2D4A;
+constexpr std::uint64_t kNitroFill = 0xF8608BD96BB7A1E7;
+
+constexpr std::uint64_t kSetRank = 0xC9441974E6FA0BD7;
+constexpr std::uint64_t kSetStat = 0x6A19A1115B220A20;
+constexpr std::uint64_t kSetRelationship = 0xE511D254B392363D;
+constexpr std::uint64_t kSetRelationshipGrade = 0x3F29BC097139E9E0;
+constexpr std::uint64_t kGetRelationship = 0x90E741FD01D39097;
+constexpr std::uint64_t kSetCriminalScore = 0x4FA3A918D3A62600;
+constexpr std::uint64_t kGetCriminalLevel = 0x6FD083FFCF8D1155;
+constexpr std::uint64_t kGetCriminalState = 0x8E7E5529D775CC9F;
+constexpr std::uint64_t kResetCriminalRecord = 0xB99BA0E3611EFFBB;
+constexpr std::uint64_t kTransitionCriminalRecord = 0x708516B9C4A33070;
 
 constexpr std::uint64_t kSetClockTime = 0x04D21127C5AD3A60;
 constexpr std::uint64_t kAddClockTime = 0x88FE2CC95483DAE3;
@@ -71,9 +129,70 @@ constexpr std::uint64_t kIsClockPaused = 0xE140157F368C1995;
 constexpr std::uint64_t kGetClockHours = 0x3D4E6E6637D30DF7;
 constexpr std::uint64_t kGetClockMinutes = 0x47DC2440B1E9DDCE;
 constexpr std::uint64_t kGetClockSeconds = 0x9D4A0F7F49EFE541;
+constexpr std::uint64_t kSetTimeScale = 0xAF7AB7A9697D509F;
+constexpr std::uint64_t kGetWeather = 0xCBD0EB0DF539864D;
+constexpr std::uint64_t kSetWeather = 0x5E2192A205C1C357;
+
+constexpr std::uintptr_t kTimeScaleRequestRva = 0x06DD88F4;
+constexpr std::uintptr_t kWeatherCountRva = 0x0AB45E80;
+constexpr std::uintptr_t kWeatherTableRva = 0x0AB45EB8;
+constexpr std::uintptr_t kWeatherFrozenRva = 0x0AB461D0;
+constexpr std::uintptr_t kResolvePedRva = 0x0526E340;
+constexpr std::uintptr_t kResolveInventoryComponentRva = 0x004DD470;
+constexpr std::uintptr_t kResolveWeaponComponentRva = 0x052DA260;
+constexpr std::uintptr_t kVehicleSpawnRequestRva = 0x04ABE250;
+constexpr std::uintptr_t kEntityGuidRva = 0x002A6520;
+constexpr std::uintptr_t kVehiclePoolRva = 0x0ABBE8C8;
+constexpr std::uintptr_t kResolveEntityRva = 0x007BA630;
+constexpr std::uintptr_t kNoRagdollComponentRva = 0x050F21C0;
+constexpr std::uintptr_t kSetRagdollStateRva = 0x00EC7D40;
+constexpr std::uintptr_t kBreathComponentRva = 0x05049640;
+constexpr std::uintptr_t kBreathFallbackRva = 0x00A78F00;
+constexpr std::uintptr_t kTyresComponentRva = 0x0515D910;
+constexpr std::uintptr_t kVehiclePartComponentRva = 0x04E681D0;
+constexpr std::uintptr_t kGetVehiclePartRva = 0x01244DC0;
+constexpr std::uintptr_t kRelationshipObjectRva = 0x0A94B7A8;
+constexpr std::uintptr_t kCashBalanceRva = 0x00B1EF00;
+constexpr std::uintptr_t kCashGrantRva = 0x01BDFAB0;
+constexpr std::uintptr_t kCashRewardVtableRva = 0x0670ED20;
+constexpr std::uintptr_t kCashInvalidTransactionRva = 0x0AB3CD80;
+
+constexpr std::uint32_t kCharacterHashes[] = {0x2FE5AF54, 0x257E5BAC};
+constexpr std::uint32_t kCharacterScopes[] = {0xB3634B85, 0x25350E5C};
+constexpr std::uint32_t kAttributeItems[] = {
+    0x9DCAFF51, 0xBCE54899, 0x5370CE85, 0x3FCF821A};
+constexpr std::uint32_t kNitroCategory = 0xCF237743;
+constexpr std::uint32_t kNitroPart = 0x587B20F4;
+constexpr std::uint32_t kCashRewardHash = 0x64C35A35;
+constexpr std::int64_t kMaxTransactionCash = 10'000'000;
+constexpr std::int64_t kCashBatch = 100'000;
 
 constexpr std::uint64_t kRefreshIntervalMs = 400;
+constexpr std::uint64_t kVehicleSpawnTimeoutMs = 20000;
+constexpr std::uint64_t kVehicleSpawnPollMs = 100;
+constexpr std::uint64_t kTeleportTimeoutMs = 12000;
+constexpr std::uint64_t kTeleportVerifyDelayMs = 100;
+constexpr float kTeleportVerifyDistance = 5.0f;
+constexpr std::uint64_t kProgressStepMs = 1500;
+constexpr std::uint64_t kRelationshipGradeDelayMs = 250;
+constexpr std::uint64_t kCashTransactionTimeoutMs = 10000;
+constexpr std::uint64_t kTransientIntervalMs = 16;
+constexpr float kLongBreathSeconds = 100000.0f;
+constexpr int kMaxArmourParts = 6;
+constexpr float kMaxArmourValue = 100000.0f;
+constexpr int kMaxAttributeRank = 100;
+constexpr int kAttributeRankOffset = 30;
+constexpr int kMaxRelationshipPoints = 100;
+constexpr int kMaxCriminalLevel = 3;
 constexpr int kMaxWantedLevel = 6;
+
+constexpr std::uint32_t kStatKindPrimary = 0xE118B47Eu;
+constexpr std::uint32_t kStatKindSecondary = 0x87F41B44u;
+constexpr std::uint32_t kCriminalActionUp = 0xA03E7082u;
+constexpr std::uint32_t kCriminalActionFromFour = 0x6D9937B9u;
+constexpr std::uint32_t kCriminalActionDefault = 0x5BF31C91u;
+constexpr float kCriminalFallbackScores[] = {
+    -85.0f, -56.0f, -26.0f, 0.0f};
 
 std::mutex g_snapshotMutex;
 PlayerSnapshot g_player;
@@ -92,6 +211,7 @@ std::atomic<bool> g_infiniteAmmoApplied{false};
 std::atomic<std::uint32_t> g_infiniteAmmoWeapon{0};
 std::atomic<bool> g_wantedFrozen{false};
 std::atomic<int> g_frozenWantedLevel{0};
+std::atomic<int> g_maxWantedLevel{6};
 std::atomic<bool> g_clockPauseOwned{false};
 std::atomic<bool> g_clockPreviousPaused{false};
 std::atomic<bool> g_clockUnavailableLogged{false};
@@ -102,6 +222,325 @@ std::atomic<std::uint64_t> g_lastRefreshMs{0};
 std::mutex g_godMutex;
 Entity g_lastGodPed;
 Entity g_lastGodVehicle;
+
+struct AmmoFlagState {
+    bool valid = false;
+    bool inventory = false;
+    bool weapon = false;
+    bool weaponValid = false;
+};
+
+struct StaminaState {
+    bool active = false;
+    Entity ped;
+    float depletion = 0.0f;
+    float recharge = 0.0f;
+    bool haveOriginal = false;
+    float originalDepletion = 0.0f;
+    float originalRecharge = 0.0f;
+};
+
+struct WeatherState {
+    bool valid = false;
+    std::uint32_t previous = 0;
+    std::uint32_t next = 0;
+    float blend = 0.0f;
+    bool frozen = false;
+};
+
+std::mutex g_modifierMutex;
+Entity g_ammoPed;
+AmmoFlagState g_ammoOriginal;
+StaminaState g_stamina;
+bool g_timeScaleOwned = false;
+float g_originalTimeScale = 1.0f;
+bool g_weatherOwned = false;
+WeatherState g_originalWeather;
+
+constexpr std::size_t kProtectionCount = 5;
+
+struct ProtectionApplied {
+    Entity entity;
+    bool active = false;
+    bool flag = false;
+    float number = 0.0f;
+    int state = 0;
+};
+
+std::mutex g_protectionMutex;
+std::array<std::atomic<bool>, kProtectionCount> g_protectionDesired{};
+std::array<ProtectionApplied, kProtectionCount> g_protectionApplied{};
+std::atomic<float> g_noclipSpeed{10.0f};
+std::atomic<std::uint64_t> g_lastNoclipMs{0};
+
+enum class TeleportPhase {
+    Idle,
+    Loading,
+    Verifying,
+    Placed,
+    Timeout,
+    Cancelled,
+    Failed,
+};
+
+const char* TeleportPhaseName(TeleportPhase phase) {
+    switch (phase) {
+    case TeleportPhase::Idle: return "idle";
+    case TeleportPhase::Loading: return "loading";
+    case TeleportPhase::Verifying: return "verifying";
+    case TeleportPhase::Placed: return "placed";
+    case TeleportPhase::Timeout: return "timeout";
+    case TeleportPhase::Cancelled: return "cancelled";
+    case TeleportPhase::Failed: return "failed";
+    default: return "idle";
+    }
+}
+
+struct TeleportWork {
+    bool active = false;
+    bool useVehicle = false;
+    bool vehicleOnly = false;
+    bool ground = false;
+    bool moved = false;
+    Entity ped;
+    Entity entity;
+    Vector3 target;
+    float heading = 0.0f;
+    std::uint64_t startedAtMs = 0;
+    std::uint64_t placedAtMs = 0;
+    unsigned readySamples = 0;
+    TeleportPhase phase = TeleportPhase::Idle;
+};
+
+std::mutex g_teleportMutex;
+TeleportWork g_teleport;
+std::atomic<bool> g_teleportBusy{false};
+
+struct LocationRecord {
+    std::string name;
+    Vector3 position;
+    float heading = 0.0f;
+};
+
+std::mutex g_locationMutex;
+std::vector<LocationRecord> g_locations;
+bool g_locationsLoaded = false;
+
+enum class ProgressPhase {
+    Idle,
+    Pending,
+    Applied,
+    Failed,
+    CashPending,
+    CashComplete,
+    CashFailed,
+};
+
+const char* ProgressPhaseName(ProgressPhase phase) {
+    switch (phase) {
+    case ProgressPhase::Idle: return "idle";
+    case ProgressPhase::Pending: return "pending";
+    case ProgressPhase::Applied: return "applied";
+    case ProgressPhase::Failed: return "failed";
+    case ProgressPhase::CashPending: return "cashPending";
+    case ProgressPhase::CashComplete: return "cashComplete";
+    case ProgressPhase::CashFailed: return "cashFailed";
+    default: return "idle";
+    }
+}
+
+struct CriminalWork {
+    bool active = false;
+    int target = 0;
+    int steps = 0;
+    bool fallback = false;
+    std::uint64_t startedAtMs = 0;
+    std::uint64_t dueAtMs = 0;
+};
+
+struct CashTransactionWork {
+    bool active = false;
+    Entity ped;
+    void* owner = nullptr;
+    std::int64_t remaining = 0;
+    std::int64_t expected = 0;
+    std::uint64_t submittedAtMs = 0;
+    std::uint32_t transaction = 0;
+};
+
+std::mutex g_progressMutex;
+int g_pendingRelation = -1;
+std::uint64_t g_relationDueAtMs = 0;
+std::uintptr_t g_relationOwner = 0;
+CriminalWork g_criminal[2];
+CashTransactionWork g_cashTransaction;
+ProgressPhase g_progressPhase = ProgressPhase::Idle;
+
+enum class NitroPhase {
+    Idle,
+    Installing,
+    Active,
+    Restoring,
+};
+
+struct NitroState {
+    Entity vehicle;
+    std::uint32_t original = 0;
+    NitroPhase phase = NitroPhase::Idle;
+    std::uint64_t submittedAtMs = 0;
+};
+
+std::mutex g_nitroMutex;
+NitroState g_nitro;
+std::atomic<bool> g_nitroDesired{false};
+
+std::atomic<bool> g_transientQueued{false};
+std::atomic<std::uint64_t> g_lastTransientMs{0};
+
+struct VehiclePreset {
+    std::uint64_t model;
+    const char* internalName;
+    const char* displayName;
+    std::size_t category;
+};
+
+constexpr VehiclePreset kVehiclePresets[] = {
+#include "vi/vehicle_catalog.inc"
+};
+
+constexpr const char* kVehicleCategoriesZh[] = {
+    "超跑", "跑车", "经典跑车", "肌肉车", "双门轿跑", "轿车",
+    "紧凑型车", "SUV", "皮卡", "越野车", "厢型车", "摩托车",
+    "自行车", "船艇", "直升机", "飞机", "应急车辆", "军用车辆",
+    "卡车", "作业车辆", "工业车辆", "多功能车", "挂车", "列车", "其他",
+};
+
+constexpr const char* kVehicleCategoriesEn[] = {
+    "Super", "Sports", "Sports Classics", "Muscle", "Coupes", "Sedans",
+    "Compacts", "SUVs", "Pickups", "Off-Road", "Vans", "Motorcycles",
+    "Bicycles", "Boats", "Helicopters", "Planes", "Emergency", "Military",
+    "Trucks", "Service", "Industrial", "Utility", "Trailers", "Trains", "Other",
+};
+
+static_assert(std::size(kVehicleCategoriesZh) ==
+    std::size(kVehicleCategoriesEn));
+
+enum class SpawnPhase {
+    Idle,
+    Loading,
+    Submitted,
+    Detected,
+    Ambiguous,
+    Timeout,
+    Rejected,
+    Cancelled,
+    PoolUnavailable,
+    InvalidModel,
+    Stopped,
+};
+
+const char* SpawnPhaseName(SpawnPhase phase) {
+    switch (phase) {
+    case SpawnPhase::Idle: return "idle";
+    case SpawnPhase::Loading: return "loading";
+    case SpawnPhase::Submitted: return "submitted";
+    case SpawnPhase::Detected: return "detected";
+    case SpawnPhase::Ambiguous: return "ambiguous";
+    case SpawnPhase::Timeout: return "timeout";
+    case SpawnPhase::Rejected: return "rejected";
+    case SpawnPhase::Cancelled: return "cancelled";
+    case SpawnPhase::PoolUnavailable: return "poolUnavailable";
+    case SpawnPhase::InvalidModel: return "invalidModel";
+    case SpawnPhase::Stopped: return "stopped";
+    default: return "unknown";
+    }
+}
+
+struct alignas(16) NativeVector3 {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float reserved = 0.0f;
+};
+static_assert(sizeof(NativeVector3) == 16);
+
+struct alignas(16) VehicleSpawnRequest {
+    std::uint64_t model{};
+    std::uint32_t randomType{};
+    std::uint32_t reserved0{};
+    void* variation{};
+    std::uint32_t variationHash{};
+    std::int32_t region{-1};
+    NativeVector3 position{};
+    float heading{};
+    float groundOffset{};
+    std::uint8_t flags[0x18]{};
+    float tuning{};
+    float placementRadius{3.0f};
+    std::uint64_t reserved1{};
+    std::uint32_t modCapacity{9};
+    std::uint32_t modCount{};
+    std::uint32_t* mods{};
+    std::uint32_t inlineMods[9]{};
+    std::uint32_t reserved2[3]{};
+    NativeVector3 rotation{};
+    std::uint32_t scriptHash{};
+    std::int32_t sourceIndex{-1};
+    float extraTuning{};
+    std::uint32_t reserved3{};
+};
+static_assert(sizeof(VehicleSpawnRequest) == 0xC0);
+static_assert(offsetof(VehicleSpawnRequest, position) == 0x20);
+static_assert(offsetof(VehicleSpawnRequest, mods) == 0x68);
+static_assert(offsetof(VehicleSpawnRequest, inlineMods) == 0x70);
+static_assert(offsetof(VehicleSpawnRequest, extraTuning) == 0xB8);
+
+struct VehiclePool {
+    std::uintptr_t storage{};
+    std::uint32_t stride{};
+    std::uint32_t capacity{};
+    std::uint32_t used{};
+    std::uint32_t reserved{};
+    std::uintptr_t pages{};
+    std::uint64_t freeHead{};
+    std::uintptr_t slots{};
+    std::uint32_t mask{};
+    std::uint32_t padding{};
+};
+static_assert(sizeof(VehiclePool) == 0x38);
+static_assert(offsetof(VehiclePool, slots) == 0x28);
+
+struct VehicleSpawnWork {
+    bool active = false;
+    bool submitted = false;
+    Entity ped;
+    std::uint64_t model = 0;
+    Vector3 target;
+    float heading = 0.0f;
+    std::uint64_t startedAtMs = 0;
+    std::uint64_t submittedAtMs = 0;
+    std::uint64_t nextPollMs = 0;
+    std::uint32_t requestId = 0;
+    VehiclePool pool;
+    std::vector<std::uint32_t> before;
+    SpawnPhase phase = SpawnPhase::Idle;
+};
+
+VehicleSpawnWork g_vehicleSpawn;
+std::mutex g_vehicleSpawnStatusMutex;
+VehicleSpawnStatus g_vehicleSpawnStatus;
+
+void PublishVehicleSpawnStatus(const VehicleSpawnWork& work,
+    const Entity& detected = {}) {
+    std::lock_guard lock(g_vehicleSpawnStatusMutex);
+    g_vehicleSpawnStatus.busy = work.active;
+    g_vehicleSpawnStatus.submitted = work.submitted;
+    g_vehicleSpawnStatus.detected = work.phase == SpawnPhase::Detected;
+    g_vehicleSpawnStatus.model = work.model;
+    g_vehicleSpawnStatus.vehicle = detected;
+    g_vehicleSpawnStatus.state = SpawnPhaseName(work.phase);
+    g_vehicleSpawnStatus.startedAtMs = work.startedAtMs;
+}
 
 void SetActionError(std::string message) {
     {
@@ -116,6 +555,11 @@ void ClearActionError() {
     g_actionError.clear();
 }
 
+void PublishArmourParts(int parts) {
+    std::lock_guard lock(g_snapshotMutex);
+    g_player.armourParts = parts;
+}
+
 void SetClockUnavailable(const char* message) {
     {
         std::lock_guard lock(g_actionMutex);
@@ -125,6 +569,170 @@ void SetClockUnavailable(const char* message) {
     if (!g_clockUnavailableLogged.exchange(true, std::memory_order_acq_rel)) {
         XBase::Log::Warn(message);
     }
+}
+
+bool VerifiedScarlettProfile() {
+    const Detail::VI::GameProfile* profile = Detail::VI::Profile();
+    return profile && profile->validated && profile->id == "scarlett-1.0.2.1";
+}
+
+template <typename T>
+bool SafeRead(std::uintptr_t address, T& value) {
+    if (!address) return false;
+    __try {
+        std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(T));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+template <typename T>
+bool SafeWrite(std::uintptr_t address, const T& value) {
+    if (!address) return false;
+    __try {
+        DWORD oldProtect = 0;
+        if (!VirtualProtect(reinterpret_cast<void*>(address), sizeof(T),
+                PAGE_READWRITE, &oldProtect)) {
+            return false;
+        }
+        std::memcpy(reinterpret_cast<void*>(address), &value, sizeof(T));
+        DWORD ignored = 0;
+        VirtualProtect(reinterpret_cast<void*>(address), sizeof(T),
+            oldProtect, &ignored);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool ReadAmmoFlags(const Entity& ped, AmmoFlagState& state) {
+    if (!ped.IsValid() || !VerifiedScarlettProfile()) return false;
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    if (!base) return false;
+    __try {
+        const auto resolvePed = reinterpret_cast<void* (*)(const Entity*)>(
+            base + kResolvePedRva);
+        Entity handle = ped;
+        void* entity = resolvePed(&handle);
+        if (!entity) return false;
+
+        std::uint32_t componentId = 0;
+        std::memcpy(&componentId,
+            static_cast<std::uint8_t*>(entity) + 0x9C,
+            sizeof(componentId));
+        const auto resolveInventory = reinterpret_cast<void* (*)(std::uint32_t)>(
+            base + kResolveInventoryComponentRva);
+        const auto inventory = reinterpret_cast<std::uintptr_t>(
+            resolveInventory(componentId));
+        if (!inventory) return false;
+
+        std::uint8_t inventoryFlags = 0;
+        std::memcpy(&inventoryFlags,
+            reinterpret_cast<const void*>(inventory + 0x44E),
+            sizeof(inventoryFlags));
+        state.inventory = (inventoryFlags & 1u) != 0;
+
+        const auto resolveWeapon = reinterpret_cast<void* (*)(void*)>(
+            base + kResolveWeaponComponentRva);
+        const auto weapon = reinterpret_cast<std::uintptr_t>(
+            resolveWeapon(entity));
+        state.weaponValid = weapon != 0;
+        state.weapon = false;
+        if (weapon) {
+            std::uint32_t weaponFlags = 0;
+            std::memcpy(&weaponFlags,
+                reinterpret_cast<const void*>(weapon + 0x15D4),
+                sizeof(weaponFlags));
+            state.weapon = (weaponFlags & (1u << 11)) != 0;
+        }
+        state.valid = true;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        state = {};
+        return false;
+    }
+}
+
+bool RestoreAmmoFlag(const Entity& ped, bool enabled) {
+    if (!ped.IsValid() || !VerifiedScarlettProfile()) return false;
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    if (!base) return false;
+    __try {
+        const auto resolvePed = reinterpret_cast<void* (*)(const Entity*)>(
+            base + kResolvePedRva);
+        Entity handle = ped;
+        void* entity = resolvePed(&handle);
+        if (!entity) return false;
+        const auto resolveWeapon = reinterpret_cast<void* (*)(void*)>(
+            base + kResolveWeaponComponentRva);
+        const auto weapon = reinterpret_cast<std::uintptr_t>(
+            resolveWeapon(entity));
+        if (!weapon) return false;
+        std::uint32_t flags = 0;
+        std::memcpy(&flags,
+            reinterpret_cast<const void*>(weapon + 0x15D4),
+            sizeof(flags));
+        flags = (flags & ~(1u << 11)) |
+            (static_cast<std::uint32_t>(enabled) << 11);
+        DWORD oldProtect = 0;
+        if (!VirtualProtect(reinterpret_cast<void*>(weapon + 0x15D4),
+                sizeof(flags), PAGE_READWRITE, &oldProtect)) {
+            return false;
+        }
+        std::memcpy(reinterpret_cast<void*>(weapon + 0x15D4),
+            &flags, sizeof(flags));
+        DWORD ignored = 0;
+        VirtualProtect(reinterpret_cast<void*>(weapon + 0x15D4),
+            sizeof(flags), oldProtect, &ignored);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool ReadTimeScale(float& value) {
+    if (!VerifiedScarlettProfile()) return false;
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    if (!base || !SafeRead(base + kTimeScaleRequestRva, value)) return false;
+    return std::isfinite(value) && value > 0.0f;
+}
+
+std::vector<std::uint32_t> LoadedWeatherTypes() {
+    std::vector<std::uint32_t> result;
+    if (!VerifiedScarlettProfile()) return result;
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    if (!base) return result;
+    std::uint32_t count = 0;
+    std::uintptr_t table = 0;
+    if (!SafeRead(base + kWeatherCountRva, count) || count == 0 || count > 512) {
+        return result;
+    }
+    if (!SafeRead(base + kWeatherTableRva, table) || !table) return result;
+    result.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        std::uint32_t hash = 0;
+        if (!SafeRead(table + static_cast<std::uintptr_t>(index) * 0x38, hash)) {
+            result.clear();
+            return result;
+        }
+        if (hash == 0) continue;
+        if (std::find(result.begin(), result.end(), hash) == result.end()) {
+            result.push_back(hash);
+        }
+    }
+    return result;
+}
+
+bool ReadWeatherState(WeatherState& state) {
+    if (!VerifiedScarlettProfile()) return false;
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    if (!base) return false;
+    std::uint8_t frozen = 0;
+    if (!SafeRead(base + kWeatherFrozenRva, frozen)) return false;
+    state.frozen = frozen != 0;
+    state.valid = true;
+    return true;
 }
 
 bool RequireHandlers(std::initializer_list<std::uint64_t> hashes) {
@@ -213,6 +821,310 @@ bool IsExecutableAddress(std::uintptr_t address, std::uintptr_t moduleBase) {
         PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
 }
 
+bool ExecutableRva(std::uintptr_t rva) {
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    return base && IsExecutableAddress(base + rva, base);
+}
+
+std::uintptr_t ResolveEntityAddress(const Entity& entity) noexcept {
+    if (!entity.IsValid() || !VerifiedScarlettProfile()) return 0;
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    if (!base || !IsExecutableAddress(base + kResolveEntityRva, base)) return 0;
+    __try {
+        Entity copy = entity;
+        const auto resolve = reinterpret_cast<std::uintptr_t (*)(const Entity*)>(
+            base + kResolveEntityRva);
+        return resolve(&copy);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+std::uintptr_t ResolveComponentAddress(
+    const Entity& entity, std::uintptr_t getterRva) noexcept {
+    if (!entity.IsValid() || !VerifiedScarlettProfile()) return 0;
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    if (!base || !IsExecutableAddress(base + getterRva, base)) return 0;
+    const std::uintptr_t address = ResolveEntityAddress(entity);
+    std::uint32_t componentId = 0;
+    if (!address || !SafeRead(address + 0x9C, componentId)) return 0;
+    __try {
+        const auto resolve = reinterpret_cast<std::uintptr_t (*)(std::uint32_t)>(
+            base + getterRva);
+        return resolve(componentId);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+bool ReadRagdollState(const Entity& entity, int& state) noexcept {
+    const std::uintptr_t component =
+        ResolveComponentAddress(entity, kNoRagdollComponentRva);
+    std::uint32_t flags = 0;
+    if (!component || !SafeRead(component + 0x4AC, flags)) return false;
+    state = static_cast<int>(flags & 0xFu);
+    return true;
+}
+
+bool ReadBreathLimit(const Entity& entity, float& limit) noexcept {
+    const std::uintptr_t component =
+        ResolveComponentAddress(entity, kBreathComponentRva);
+    std::uintptr_t data = 0;
+    if (component && SafeRead(component + 0x20, data) &&
+        SafeRead(data + 0x1C, limit) && std::isfinite(limit)) {
+        return true;
+    }
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    const std::uintptr_t address = ResolveEntityAddress(entity);
+    if (!base || !address ||
+        !IsExecutableAddress(base + kBreathFallbackRva, base)) {
+        return false;
+    }
+    __try {
+        const auto readLimit = reinterpret_cast<float (*)(void*)>(
+            base + kBreathFallbackRva);
+        limit = readLimit(reinterpret_cast<void*>(address));
+        return std::isfinite(limit);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool ReadVehiclePart(const Entity& entity, std::uint32_t category,
+    std::uint32_t& part) noexcept {
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    const std::uintptr_t address = ResolveEntityAddress(entity);
+    std::uint32_t componentId = 0;
+    if (!base || !address || !SafeRead(address + 0x9C, componentId) ||
+        !ExecutableRva(kVehiclePartComponentRva) ||
+        !ExecutableRva(kGetVehiclePartRva)) {
+        return false;
+    }
+    __try {
+        const auto readPart = reinterpret_cast<void (*)(std::uint32_t*,
+            std::uint32_t, std::uint32_t)>(base + kGetVehiclePartRva);
+        readPart(&part, componentId, category);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+std::size_t ProtectionIndex(Protection feature) {
+    switch (feature) {
+    case Protection::NoRagdoll: return 0;
+    case Protection::Invisible: return 1;
+    case Protection::LongBreath: return 2;
+    case Protection::BulletproofTyres: return 3;
+    case Protection::Noclip: return 4;
+    default: return kProtectionCount;
+    }
+}
+
+bool CaptureProtection(
+    Protection feature, const Entity& entity, ProtectionApplied& state) {
+    switch (feature) {
+    case Protection::NoRagdoll:
+        if (!ReadRagdollState(entity, state.state)) return false;
+        break;
+    case Protection::Invisible:
+        if (!Detail::VI::Find(kIsEntityVisible)) return false;
+        state.flag = Detail::VI::Invoke<bool>(kIsEntityVisible, entity);
+        break;
+    case Protection::LongBreath:
+        if (!ReadBreathLimit(entity, state.number)) return false;
+        break;
+    case Protection::BulletproofTyres: {
+        const std::uintptr_t component =
+            ResolveComponentAddress(entity, kTyresComponentRva);
+        std::uint32_t flags = 0;
+        if (!component || !SafeRead(component + 0x10, flags)) return false;
+        state.flag = (flags & 0x20u) != 0;
+        break;
+    }
+    case Protection::Noclip:
+        if (!Detail::VI::Find(kIsEntityFrozen) ||
+            !Detail::VI::Find(kIsEntityCollisionDisabled)) {
+            return false;
+        }
+        state.flag = !Detail::VI::Invoke<bool>(
+            kIsEntityCollisionDisabled, entity);
+        state.state =
+            Detail::VI::Invoke<bool>(kIsEntityFrozen, entity) ? 1 : 0;
+        break;
+    default:
+        return false;
+    }
+    state.entity = entity;
+    state.active = true;
+    return true;
+}
+
+bool EntityExists(const Entity& entity) {
+    if (!entity.IsValid()) return false;
+    if (!Detail::VI::Find(kDoesEntityExist)) return true;
+    return Detail::VI::Invoke<bool>(kDoesEntityExist, entity);
+}
+
+void RestoreProtectionLocked(std::size_t index) {
+    ProtectionApplied& state = g_protectionApplied[index];
+    if (state.active && EntityExists(state.entity)) {
+        switch (static_cast<Protection>(index)) {
+        case Protection::NoRagdoll:
+            if (ExecutableRva(kNoRagdollComponentRva) &&
+                ExecutableRva(kSetRagdollStateRva)) {
+                const std::uintptr_t component = ResolveComponentAddress(
+                    state.entity, kNoRagdollComponentRva);
+                const std::uintptr_t base = Detail::VI::ImageBase();
+                if (component && base) {
+                    __try {
+                        reinterpret_cast<void (*)(void*, int)>(
+                            base + kSetRagdollStateRva)(
+                            reinterpret_cast<void*>(component), state.state);
+                    } __except (EXCEPTION_EXECUTE_HANDLER) {
+                    }
+                }
+            }
+            break;
+        case Protection::Invisible:
+            Detail::VI::Invoke<void>(
+                kSetEntityVisible, state.entity, state.flag);
+            break;
+        case Protection::LongBreath:
+            Detail::VI::Invoke<void>(
+                kSetPedLongBreath, state.entity, state.number);
+            break;
+        case Protection::BulletproofTyres:
+            Detail::VI::Invoke<void>(
+                kSetVehicleTyresCanBurst, state.entity, state.flag);
+            break;
+        case Protection::Noclip:
+            Detail::VI::Invoke<void>(
+                kSetEntityVelocity, state.entity, Vector3{});
+            Detail::VI::Invoke<void>(
+                kSetEntityCollision, state.entity, state.flag, true);
+            Detail::VI::Invoke<void>(
+                kFreezeEntity, state.entity, state.state != 0);
+            g_lastNoclipMs.store(0, std::memory_order_release);
+            break;
+        default:
+            break;
+        }
+    }
+    state = {};
+}
+
+void NoclipMove(const Entity& entity) {
+    Detail::VI::Invoke<void>(kFreezeEntity, entity, true);
+    Detail::VI::Invoke<void>(kSetEntityCollision, entity, false, true);
+    Detail::VI::Invoke<void>(kSetEntityVelocity, entity, Vector3{});
+    if (XBase::VIWebView::IsVisible() ||
+        g_teleportBusy.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    const HWND foreground = GetForegroundWindow();
+    DWORD processId = 0;
+    GetWindowThreadProcessId(foreground, &processId);
+    if (processId != GetCurrentProcessId()) return;
+
+    const auto key = [](int value) {
+        return (GetAsyncKeyState(value) & 0x8000) ? 1.0f : 0.0f;
+    };
+    const float forward = key('W') - key('S');
+    const float side = key('D') - key('A');
+    const float up = key(VK_SPACE) - key(VK_CONTROL);
+    const float length = std::sqrt(forward * forward + side * side + up * up);
+    if (length <= 0.0f) return;
+
+    const std::uint64_t now = XBase::Platform::MonotonicMilliseconds();
+    const std::uint64_t previous =
+        g_lastNoclipMs.exchange(now, std::memory_order_acq_rel);
+    const float elapsed = previous
+        ? std::min((now - previous) / 1000.0f, 0.05f) : 0.0f;
+    g_lastNoclipMs.store(now, std::memory_order_release);
+    if (elapsed <= 0.0f) return;
+
+    const Vector3 rotation =
+        Detail::VI::Invoke<Vector3>(kGetCameraRotation, 2);
+    Vector3 position =
+        Detail::VI::Invoke<Vector3>(kGetEntityCoords, entity, true);
+    if (!std::isfinite(rotation.x) || !std::isfinite(rotation.z) ||
+        !std::isfinite(position.x) || !std::isfinite(position.y) ||
+        !std::isfinite(position.z)) {
+        return;
+    }
+
+    const float yaw = rotation.z;
+    const float pitch = rotation.x;
+    const float speed = g_noclipSpeed.load(std::memory_order_acquire) *
+        elapsed * (key(VK_SHIFT) ? 3.0f : 1.0f) / length;
+    position.x += (-std::sin(yaw) * std::cos(pitch) * forward +
+        std::cos(yaw) * side) * speed;
+    position.y += (std::cos(yaw) * std::cos(pitch) * forward +
+        std::sin(yaw) * side) * speed;
+    position.z += (std::sin(pitch) * forward + up) * speed;
+    Detail::VI::Invoke<void>(kSetEntityCoordsAndHeading, entity, position,
+        Detail::VI::Invoke<float>(kGetEntityHeading, entity), false,
+        std::int32_t{0}, 0.0f);
+}
+
+Entity ProtectionTarget(std::size_t index, const Entity& ped,
+    const Entity& vehicle) {
+    if (index == ProtectionIndex(Protection::BulletproofTyres)) return vehicle;
+    if (index == ProtectionIndex(Protection::Noclip) && vehicle.IsValid()) {
+        return vehicle;
+    }
+    return ped;
+}
+
+void TickProtections(const Entity& ped, const Entity& vehicle) {
+    std::lock_guard lock(g_protectionMutex);
+    for (std::size_t index = 0; index < kProtectionCount; ++index) {
+        const Protection feature = static_cast<Protection>(index);
+        const Entity target = ProtectionTarget(index, ped, vehicle);
+        ProtectionApplied& state = g_protectionApplied[index];
+        const bool wanted =
+            g_protectionDesired[index].load(std::memory_order_acquire);
+        if (!wanted || !target.IsValid() || state.entity != target) {
+            RestoreProtectionLocked(index);
+            if (!wanted) continue;
+        }
+        if (!target.IsValid() || !EntityExists(target)) continue;
+        if (!state.active && !CaptureProtection(feature, target, state)) {
+            continue;
+        }
+        switch (feature) {
+        case Protection::NoRagdoll:
+            Detail::VI::Invoke<void>(kSetPedCanRagdoll, target, false);
+            break;
+        case Protection::Invisible:
+            Detail::VI::Invoke<void>(kSetEntityVisible, target, false);
+            break;
+        case Protection::LongBreath:
+            Detail::VI::Invoke<void>(
+                kSetPedLongBreath, target, kLongBreathSeconds);
+            break;
+        case Protection::BulletproofTyres:
+            Detail::VI::Invoke<void>(kSetVehicleTyresCanBurst, target, false);
+            break;
+        case Protection::Noclip:
+            NoclipMove(target);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+void RestoreAllProtections() {
+    std::lock_guard lock(g_protectionMutex);
+    for (std::size_t index = 0; index < kProtectionCount; ++index) {
+        g_protectionDesired[index].store(false, std::memory_order_release);
+        RestoreProtectionLocked(index);
+    }
+}
+
 bool BuildInventoryApi(InventoryApi& api, const char** error) {
     if (!Detail::VI::Ready()) {
         if (error) *error = "Native 运行时尚未就绪";
@@ -257,7 +1169,9 @@ bool BuildInventoryApi(InventoryApi& api, const char** error) {
     return true;
 }
 
-bool ReadCashNow(std::int64_t& amount, const char** error) {
+bool ReadCashNow(std::int64_t& amount, const char** error,
+    bool* missingItem = nullptr) {
+    if (missingItem) *missingItem = false;
     InventoryApi api;
     if (!BuildInventoryApi(api, error)) return false;
 
@@ -280,7 +1194,9 @@ bool ReadCashNow(std::int64_t& amount, const char** error) {
             api.imageBase + kInventoryFindFirstItemCallback);
         api.for_eachCollection(inventory, definition, &find);
         if (!cash) {
-            if (error) *error = "本地玩家库存中没有现金物品";
+            if (missingItem) *missingItem = true;
+            if (error) *error = "当前存档没有现金条目（余额为 0）；"
+                "请先用交易式加现金或先在游戏内获得现金";
             return false;
         }
         amount = cash->quantity;
@@ -296,7 +1212,8 @@ bool ReadCashNow(std::int64_t& amount, const char** error) {
 }
 
 bool WriteCashNow(std::int64_t desired, std::int64_t& previous,
-    std::int64_t& actual, const char** error) {
+    std::int64_t& actual, const char** error, bool* missingItem = nullptr) {
+    if (missingItem) *missingItem = false;
     InventoryApi api;
     if (!BuildInventoryApi(api, error)) return false;
     if (desired < 0 || desired > kMaxCash) {
@@ -323,7 +1240,9 @@ bool WriteCashNow(std::int64_t desired, std::int64_t& previous,
             api.imageBase + kInventoryFindFirstItemCallback);
         api.for_eachCollection(inventory, definition, &find);
         if (!cash) {
-            if (error) *error = "本地玩家库存中没有现金物品";
+            if (missingItem) *missingItem = true;
+            if (error) *error = "当前存档没有现金条目（余额为 0）；"
+                "请先用交易式加现金或先在游戏内获得现金";
             return false;
         }
         previous = cash->quantity;
@@ -393,6 +1312,7 @@ struct ActionOutcome {
     std::atomic<bool> done{false};
     bool ok = false;
     int actual = 0;
+    bool missingItem = false;
     std::string error;
 };
 
@@ -421,12 +1341,956 @@ bool ApplyInvincible(const Entity& entity, bool enabled) {
     return true;
 }
 
+void FinishTeleportOnGameThread(TeleportPhase phase) {
+    {
+        std::lock_guard lock(g_teleportMutex);
+        g_teleport.active = false;
+        g_teleport.phase = phase;
+    }
+    g_teleportBusy.store(false, std::memory_order_release);
+    Detail::VI::Invoke<void>(kClearFocus);
+}
+
+void StartTeleportOnGameThread(const Entity& ped, const Entity& entity,
+    const Vector3& target, float heading, bool ground, bool useVehicle,
+    bool vehicleOnly) {
+    const std::uint64_t now = XBase::Platform::MonotonicMilliseconds();
+    Detail::VI::Invoke<void>(kSetFocus, target, Vector3{});
+    Detail::VI::Invoke<void>(kRequestCollisionAtCoord, target);
+    {
+        std::lock_guard lock(g_teleportMutex);
+        g_teleport.active = true;
+        g_teleport.useVehicle = useVehicle;
+        g_teleport.vehicleOnly = vehicleOnly;
+        g_teleport.ground = ground;
+        g_teleport.moved = false;
+        g_teleport.ped = ped;
+        g_teleport.entity = entity;
+        g_teleport.target = target;
+        g_teleport.heading = heading;
+        g_teleport.startedAtMs = now;
+        g_teleport.placedAtMs = 0;
+        g_teleport.readySamples = 0;
+        g_teleport.phase = TeleportPhase::Loading;
+    }
+    g_teleportBusy.store(true, std::memory_order_release);
+}
+
+void TickTeleportOnGameThread() {
+    TeleportWork work;
+    {
+        std::lock_guard lock(g_teleportMutex);
+        work = g_teleport;
+    }
+    if (!work.active) return;
+
+    const std::uint64_t now = XBase::Platform::MonotonicMilliseconds();
+    const Entity ped = GetPlayerPed();
+    if (!ped.IsValid() || ped != work.ped) {
+        FinishTeleportOnGameThread(TeleportPhase::Cancelled);
+        return;
+    }
+    const Entity vehicle = Detail::VI::Invoke<Entity>(
+        kGetVehiclePedIsIn, ped, false);
+    const Entity expected = work.vehicleOnly
+        ? vehicle
+        : (work.useVehicle && vehicle.IsValid() ? vehicle : ped);
+    if (!expected.IsValid() || expected != work.entity ||
+        !EntityExists(work.entity)) {
+        FinishTeleportOnGameThread(TeleportPhase::Cancelled);
+        return;
+    }
+    if (now - work.startedAtMs > kTeleportTimeoutMs) {
+        FinishTeleportOnGameThread(TeleportPhase::Timeout);
+        return;
+    }
+    if (work.moved) {
+        if (now - work.placedAtMs < kTeleportVerifyDelayMs) return;
+        const Vector3 after = Detail::VI::Invoke<Vector3>(
+            kGetEntityCoords, work.entity, true);
+        const float dx = after.x - work.target.x;
+        const float dy = after.y - work.target.y;
+        const float dz = after.z - work.target.z;
+        const bool verified = std::isfinite(dx) && std::isfinite(dy) &&
+            std::isfinite(dz) &&
+            std::sqrt(dx * dx + dy * dy + dz * dz) < kTeleportVerifyDistance;
+        FinishTeleportOnGameThread(
+            verified ? TeleportPhase::Placed : TeleportPhase::Failed);
+        return;
+    }
+
+    Detail::VI::Invoke<void>(kRequestCollisionAtCoord, work.target);
+    if (work.ground) {
+        Vector3 probe = work.target;
+        probe.z = std::max(probe.z, 1000.0f);
+        float ground = 0.0f;
+        Vector3 normal;
+        if (!Detail::VI::Invoke<bool>(
+                kGetGroundZForCoord, probe, &ground, &normal) ||
+            !std::isfinite(ground)) {
+            return;
+        }
+        work.target.z = ground +
+            (work.entity == work.ped ? 0.5f : 1.0f);
+    }
+    if (!Detail::VI::Invoke<bool>(
+            kHasCollisionLoadedAtCoord, work.target)) {
+        work.readySamples = 0;
+        std::lock_guard lock(g_teleportMutex);
+        g_teleport.readySamples = 0;
+        return;
+    }
+    if (++work.readySamples < 3 || now - work.startedAtMs < 200) {
+        std::lock_guard lock(g_teleportMutex);
+        g_teleport.readySamples = work.readySamples;
+        g_teleport.target = work.target;
+        return;
+    }
+
+    Detail::VI::Invoke<void>(kSetEntityCoordsAndHeading, work.entity,
+        work.target, work.heading, false, std::int32_t{0}, 0.0f);
+    work.moved = true;
+    work.placedAtMs = now;
+    work.phase = TeleportPhase::Verifying;
+    {
+        std::lock_guard lock(g_teleportMutex);
+        g_teleport = work;
+    }
+}
+
+std::filesystem::path LocationPath() {
+    const DWORD size = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
+    if (size == 0 || size > 32768) return {};
+    std::wstring directory(size, L'\0');
+    const DWORD length = GetEnvironmentVariableW(
+        L"LOCALAPPDATA", directory.data(), size);
+    if (length == 0 || length >= size) return {};
+    directory.resize(length);
+    return std::filesystem::path(directory) / L"XBase" / L"XMenuVI" /
+        L"locations.txt";
+}
+
+bool ValidLocationName(const std::string& name) {
+    return !name.empty() && name.size() < 128 &&
+        name.find_first_not_of(" \t") != std::string::npos &&
+        name.find_first_of("\r\n\0", 0, 3) == std::string::npos;
+}
+
+bool ReadLocationFile(const std::filesystem::path& path,
+    std::vector<LocationRecord>& locations) {
+    std::error_code error;
+    const bool exists = std::filesystem::exists(path, error);
+    if (error) return false;
+    if (!exists) {
+        locations.clear();
+        return true;
+    }
+    std::ifstream stream(path, std::ios::binary);
+    stream.imbue(std::locale::classic());
+    std::string header;
+    if (!std::getline(stream, header) || header != "XMENU_VI_LOCATIONS 1") {
+        return false;
+    }
+    std::vector<LocationRecord> loaded;
+    while (stream >> std::ws && stream.peek() != std::char_traits<char>::eof()) {
+        LocationRecord record;
+        if (!(stream >> std::quoted(record.name) >> record.position.x >>
+                record.position.y >> record.position.z >> record.heading) ||
+            !ValidLocationName(record.name) ||
+            !std::isfinite(record.position.x) ||
+            !std::isfinite(record.position.y) ||
+            !std::isfinite(record.position.z) ||
+            !std::isfinite(record.heading) ||
+            std::any_of(loaded.begin(), loaded.end(),
+                [&](const LocationRecord& existing) {
+                    return existing.name == record.name;
+                })) {
+            return false;
+        }
+        loaded.push_back(std::move(record));
+    }
+    if (stream.bad()) return false;
+    locations = std::move(loaded);
+    return true;
+}
+
+bool WriteLocationFile(const std::filesystem::path& path,
+    const std::vector<LocationRecord>& locations) {
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+    if (error) return false;
+    auto temporary = path;
+    temporary += L".tmp." + std::to_wstring(GetCurrentProcessId());
+    {
+        std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
+        stream.imbue(std::locale::classic());
+        stream << "XMENU_VI_LOCATIONS 1\n" <<
+            std::setprecision(std::numeric_limits<float>::max_digits10);
+        for (const LocationRecord& record : locations) {
+            stream << std::quoted(record.name) << ' ' << record.position.x
+                << ' ' << record.position.y << ' ' << record.position.z
+                << ' ' << record.heading << '\n';
+        }
+        stream.flush();
+        if (!stream) return false;
+    }
+    if (MoveFileExW(temporary.c_str(), path.c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        return true;
+    }
+    std::filesystem::remove(temporary, error);
+    return false;
+}
+
+bool EnsureLocationsLoadedLocked() {
+    if (g_locationsLoaded) return true;
+    const std::filesystem::path path = LocationPath();
+    if (path.empty()) return false;
+    if (!ReadLocationFile(path, g_locations)) return false;
+    g_locationsLoaded = true;
+    return true;
+}
+
+bool SaveLocationRecord(const LocationRecord& record) {
+    if (!ValidLocationName(record.name)) return false;
+    std::lock_guard lock(g_locationMutex);
+    if (!EnsureLocationsLoadedLocked()) return false;
+    std::vector<LocationRecord> updated = g_locations;
+    const auto existing = std::find_if(updated.begin(), updated.end(),
+        [&](const LocationRecord& item) { return item.name == record.name; });
+    if (existing == updated.end()) updated.push_back(record);
+    else *existing = record;
+    if (!WriteLocationFile(LocationPath(), updated)) return false;
+    g_locations = std::move(updated);
+    g_locationsLoaded = true;
+    return true;
+}
+
+std::uintptr_t RelationshipObject() {
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    std::uintptr_t object = 0;
+    if (!base || !SafeRead(base + kRelationshipObjectRva, object)) return 0;
+    return object;
+}
+
+bool SubmitRelationship(int points, std::uintptr_t object) noexcept {
+    int high = 0;
+    int low = 0;
+    std::uint8_t blocked = 0;
+    if (!object || !SafeRead(object + 0x188, high) ||
+        !SafeRead(object + 0x18C, low) ||
+        !SafeRead(object + 0x191, blocked)) {
+        return false;
+    }
+    __try {
+        __try {
+            *reinterpret_cast<int*>(object + 0x188) = std::max(high, points);
+            *reinterpret_cast<int*>(object + 0x18C) = std::min(low, points);
+            *reinterpret_cast<std::uint8_t*>(object + 0x191) = 0;
+            Detail::VI::Invoke<void>(
+                kSetRelationship, points, std::uint32_t{0});
+        } __finally {
+            *reinterpret_cast<int*>(object + 0x188) = high;
+            *reinterpret_cast<int*>(object + 0x18C) = low;
+            *reinterpret_cast<std::uint8_t*>(object + 0x191) = blocked;
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool SubmitRelationshipGrade(int grade, std::uintptr_t object) noexcept {
+    std::uint8_t blocked = 0;
+    if (!object || !SafeRead(object + 0x191, blocked)) return false;
+    __try {
+        __try {
+            *reinterpret_cast<std::uint8_t*>(object + 0x191) = 0;
+            Detail::VI::Invoke<void>(kSetRelationshipGrade, grade);
+        } __finally {
+            *reinterpret_cast<std::uint8_t*>(object + 0x191) = blocked;
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+struct CashReward {
+    std::uint32_t hash;
+    float amount;
+    std::uint32_t flags;
+};
+
+struct RewardRequest {
+    std::uintptr_t vtable;
+    std::uint64_t context;
+    std::uint32_t type;
+    std::uint32_t flags;
+    std::uint32_t reason;
+    std::uint32_t reserved;
+    std::uint32_t capacity;
+    std::uint32_t count;
+    CashReward* rewards;
+    std::uint32_t extraCapacity;
+    std::uint32_t extraCount;
+    void* extra;
+};
+
+static_assert(sizeof(CashReward) == 12);
+static_assert(sizeof(RewardRequest) == 0x40);
+static_assert(offsetof(RewardRequest, rewards) == 0x28);
+
+bool ReadCashBalanceNow(void* owner, std::int64_t& amount) noexcept {
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    if (!base || !owner ||
+        !IsExecutableAddress(base + kCashBalanceRva, base)) {
+        return false;
+    }
+    __try {
+        const auto readBalance = reinterpret_cast<std::int64_t (*)(
+            void*, std::uint32_t, std::uint32_t)>(base + kCashBalanceRva);
+        amount = readBalance(owner, kCurrencyCashHash, kCashItemHash);
+        return amount >= 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool GrantCashNow(void* owner, std::int64_t amount,
+    std::uint32_t& transaction) noexcept {
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    if (!base || !owner ||
+        !IsExecutableAddress(base + kCashGrantRva, base)) {
+        return false;
+    }
+    CashReward reward{kCashRewardHash, static_cast<float>(amount), 0};
+    RewardRequest request{base + kCashRewardVtableRva, 0, 0xBC9403C8u, 0,
+        0xE9458527u, 0, 1, 1, &reward, 0, 0, nullptr};
+    __try {
+        const auto grant = reinterpret_cast<void (*)(
+            void*, std::uint32_t*, const RewardRequest*, std::uint8_t)>(
+            base + kCashGrantRva);
+        grant(owner, &transaction, &request, 2);
+        std::uint32_t invalid = 0;
+        return SafeRead(base + kCashInvalidTransactionRva, invalid) &&
+            transaction != invalid;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool SubmitCashBatch(CashTransactionWork& work) {
+    std::int64_t before = 0;
+    if (!ReadCashBalanceNow(work.owner, before)) return false;
+    const std::int64_t amount = std::min<std::int64_t>(
+        work.remaining, kCashBatch);
+    if (amount <= 0 || before > std::numeric_limits<std::int64_t>::max() -
+            amount) {
+        return false;
+    }
+    work.expected = before + amount;
+    if (!GrantCashNow(work.owner, amount, work.transaction)) return false;
+    work.remaining -= amount;
+    work.submittedAtMs = XBase::Platform::MonotonicMilliseconds();
+    return true;
+}
+
+void TickProgressOnGameThread() {
+    int points = -1;
+    std::uintptr_t owner = 0;
+    {
+        std::lock_guard lock(g_progressMutex);
+        if (g_pendingRelation >= 0 &&
+            XBase::Platform::MonotonicMilliseconds() >= g_relationDueAtMs) {
+            points = g_pendingRelation;
+            owner = g_relationOwner;
+            g_pendingRelation = -1;
+        }
+    }
+    if (points >= 0) {
+        const int grade = points < 21 ? 0 : points < 61 ? 1 :
+            points < 86 ? 2 : 3;
+        bool applied = false;
+        if (RelationshipObject() == owner &&
+            SubmitRelationshipGrade(grade, owner)) {
+            const float actual =
+                Detail::VI::Invoke<float>(kGetRelationship);
+            applied = std::isfinite(actual) &&
+                std::abs(actual - points) < 0.5f;
+        }
+        std::lock_guard lock(g_progressMutex);
+        g_progressPhase = applied ? ProgressPhase::Applied
+                                  : ProgressPhase::Failed;
+    }
+
+    for (int character = 0; character < 2; ++character) {
+        CriminalWork record;
+        {
+            std::lock_guard lock(g_progressMutex);
+            record = g_criminal[character];
+        }
+        if (!record.active) continue;
+        const std::uint64_t now = XBase::Platform::MonotonicMilliseconds();
+        if (now < record.dueAtMs) continue;
+        const int actual = Detail::VI::Invoke<int>(
+            kGetCriminalLevel, kCharacterHashes[character]);
+        const int mapped = actual == 2 ? 0 : actual == 4 ? 1 :
+            actual == 5 ? 2 : actual == 7 ? 3 : -1;
+        if (mapped == record.target) {
+            std::lock_guard lock(g_progressMutex);
+            g_criminal[character].active = false;
+            g_progressPhase = ProgressPhase::Applied;
+        } else if (mapped < 0 || record.fallback ||
+            now - record.startedAtMs > 20000) {
+            std::lock_guard lock(g_progressMutex);
+            g_criminal[character].active = false;
+            g_progressPhase = ProgressPhase::Failed;
+        } else if (record.steps >= 6) {
+            Detail::VI::Invoke<void>(kSetCriminalScore,
+                kCharacterHashes[character],
+                kCriminalFallbackScores[record.target]);
+            std::lock_guard lock(g_progressMutex);
+            g_criminal[character].fallback = true;
+            g_criminal[character].dueAtMs = now + kProgressStepMs;
+        } else {
+            if (Detail::VI::Invoke<int>(kGetCriminalState,
+                    kCharacterHashes[character]) == 3) {
+                Detail::VI::Invoke<void>(kResetCriminalRecord,
+                    kCharacterHashes[character], 0);
+            }
+            const std::uint32_t action = mapped < record.target
+                ? kCriminalActionUp
+                : (actual == 4 ? kCriminalActionFromFour
+                               : kCriminalActionDefault);
+            Detail::VI::Invoke<void>(kTransitionCriminalRecord,
+                kCharacterHashes[character], action, NativeVector3{});
+            std::lock_guard lock(g_progressMutex);
+            ++g_criminal[character].steps;
+            g_criminal[character].dueAtMs = now + kProgressStepMs;
+        }
+    }
+
+    CashTransactionWork cash;
+    {
+        std::lock_guard lock(g_progressMutex);
+        cash = g_cashTransaction;
+    }
+    if (!cash.active) return;
+    if (!(GetPlayerPed() == cash.ped)) {
+        std::lock_guard lock(g_progressMutex);
+        g_cashTransaction = {};
+        g_progressPhase = ProgressPhase::CashFailed;
+        return;
+    }
+    InventoryApi api;
+    if (!BuildInventoryApi(api, nullptr) ||
+        api.getLocalPlayerInventory() != cash.owner) {
+        std::lock_guard lock(g_progressMutex);
+        g_cashTransaction = {};
+        g_progressPhase = ProgressPhase::CashFailed;
+        return;
+    }
+    std::int64_t balance = 0;
+    if (!ReadCashBalanceNow(cash.owner, balance)) {
+        std::lock_guard lock(g_progressMutex);
+        g_cashTransaction = {};
+        g_progressPhase = ProgressPhase::CashFailed;
+        return;
+    }
+    const std::uint64_t now = XBase::Platform::MonotonicMilliseconds();
+    if (balance == cash.expected) {
+        if (cash.remaining == 0) {
+            std::lock_guard lock(g_progressMutex);
+            g_cashTransaction = {};
+            g_progressPhase = ProgressPhase::CashComplete;
+            return;
+        }
+        if (!SubmitCashBatch(cash)) {
+            std::lock_guard lock(g_progressMutex);
+            g_cashTransaction = {};
+            g_progressPhase = ProgressPhase::CashFailed;
+            return;
+        }
+        std::lock_guard lock(g_progressMutex);
+        g_cashTransaction = cash;
+        g_progressPhase = ProgressPhase::CashPending;
+        return;
+    }
+    if (now - cash.submittedAtMs > kCashTransactionTimeoutMs) {
+        std::lock_guard lock(g_progressMutex);
+        g_cashTransaction = {};
+        g_progressPhase = ProgressPhase::CashFailed;
+    }
+}
+
+bool NitroHandlersAvailable() {
+    return Detail::VI::Ready() && HavePlayer() &&
+        Detail::VI::Find(kGetVehiclePedIsIn) &&
+        Detail::VI::Find(kAddVehicleRecipe) &&
+        Detail::VI::Find(kRemoveVehicleRecipe) &&
+        Detail::VI::Find(kNitroFill) &&
+        ExecutableRva(kResolveEntityRva) &&
+        ExecutableRva(kVehiclePartComponentRva) &&
+        ExecutableRva(kGetVehiclePartRva);
+}
+
+void RestoreNitroOnGameThread() {
+    NitroState state;
+    {
+        std::lock_guard lock(g_nitroMutex);
+        state = g_nitro;
+        if (state.phase == NitroPhase::Idle) {
+            g_nitroDesired.store(false, std::memory_order_release);
+            return;
+        }
+        if (state.phase == NitroPhase::Restoring) return;
+        g_nitro.phase = NitroPhase::Restoring;
+        g_nitro.submittedAtMs = XBase::Platform::MonotonicMilliseconds();
+    }
+    g_nitroDesired.store(false, std::memory_order_release);
+    if (!EntityExists(state.vehicle) ||
+        state.original == kNitroPart) {
+        std::lock_guard lock(g_nitroMutex);
+        g_nitro = {};
+        return;
+    }
+    Detail::VI::Invoke<void>(kRemoveVehicleRecipe,
+        state.vehicle, kNitroPart);
+    if (state.original) {
+        Detail::VI::Invoke<void>(kAddVehicleRecipe,
+            state.vehicle, state.original);
+    }
+}
+
+void TickNitroOnGameThread(const Entity& vehicle) {
+    const bool desired = g_nitroDesired.load(std::memory_order_acquire);
+    NitroState state;
+    {
+        std::lock_guard lock(g_nitroMutex);
+        state = g_nitro;
+    }
+    const std::uint64_t now = XBase::Platform::MonotonicMilliseconds();
+
+    if (state.phase == NitroPhase::Restoring) {
+        std::uint32_t actual = 0;
+        if (!EntityExists(state.vehicle) ||
+            (now - state.submittedAtMs >= 100 &&
+                ReadVehiclePart(state.vehicle, kNitroCategory, actual) &&
+                actual == state.original)) {
+            std::lock_guard lock(g_nitroMutex);
+            g_nitro = {};
+        } else if (now - state.submittedAtMs > 5000) {
+            XBase::Log::Warn(
+                "VI: 氮气部件恢复未确认，已停止自动安装");
+            std::lock_guard lock(g_nitroMutex);
+            g_nitro = {};
+            g_nitroDesired.store(false, std::memory_order_release);
+        }
+        return;
+    }
+
+    if (!desired || !vehicle.IsValid() ||
+        (state.phase != NitroPhase::Idle && state.vehicle != vehicle)) {
+        if (state.phase != NitroPhase::Idle) {
+            RestoreNitroOnGameThread();
+        }
+        return;
+    }
+    if (!EntityExists(vehicle)) return;
+
+    if (state.phase == NitroPhase::Idle) {
+        std::uint32_t original = 0;
+        if (!ReadVehiclePart(vehicle, kNitroCategory, original)) return;
+        {
+            std::lock_guard lock(g_nitroMutex);
+            g_nitro = {vehicle, original, NitroPhase::Installing, now};
+        }
+        if (original != kNitroPart) {
+            if (original) {
+                Detail::VI::Invoke<void>(kRemoveVehicleRecipe,
+                    vehicle, original);
+            }
+            Detail::VI::Invoke<void>(kAddVehicleRecipe,
+                vehicle, kNitroPart);
+        }
+        XBase::Log::Info("VI: 已提交氮气部件安装");
+        return;
+    }
+
+    std::uint32_t actual = 0;
+    if (ReadVehiclePart(vehicle, kNitroCategory, actual) &&
+        actual == kNitroPart) {
+        if (state.phase == NitroPhase::Installing) {
+            std::lock_guard lock(g_nitroMutex);
+            g_nitro.phase = NitroPhase::Active;
+            XBase::Log::Info("VI: 氮气部件已确认");
+        }
+        Detail::VI::Invoke<void>(kNitroFill, vehicle, 1.0f);
+        return;
+    }
+    if (state.phase == NitroPhase::Active ||
+        now - state.submittedAtMs > 5000) {
+        XBase::Log::Warn("VI: 氮气部件安装未确认，已回滚");
+        g_nitroDesired.store(false, std::memory_order_release);
+        RestoreNitroOnGameThread();
+    }
+}
+
+bool TransientNeeded() {
+    if (g_teleportBusy.load(std::memory_order_acquire)) return true;
+    {
+        std::lock_guard lock(g_protectionMutex);
+        for (std::size_t index = 0; index < kProtectionCount; ++index) {
+            if (g_protectionDesired[index].load(std::memory_order_acquire) ||
+                g_protectionApplied[index].active) {
+                return true;
+            }
+        }
+    }
+    if (g_nitroDesired.load(std::memory_order_acquire)) return true;
+    {
+        std::lock_guard lock(g_nitroMutex);
+        if (g_nitro.phase != NitroPhase::Idle) return true;
+    }
+    {
+        std::lock_guard lock(g_progressMutex);
+        if (g_pendingRelation >= 0 || g_cashTransaction.active ||
+            g_criminal[0].active || g_criminal[1].active) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void TickTransientOnGameThread() {
+    const Entity ped = GetPlayerPed();
+    const Entity vehicle = ped.IsValid()
+        ? Detail::VI::Invoke<Entity>(kGetVehiclePedIsIn, ped, false)
+        : Entity{};
+    TickTeleportOnGameThread();
+    TickProtections(ped, vehicle);
+    TickNitroOnGameThread(vehicle);
+    TickProgressOnGameThread();
+}
+
 void RestorePersistentStateNow() {
     std::lock_guard lock(g_godMutex);
     if (g_lastGodPed.IsValid()) ApplyInvincible(g_lastGodPed, false);
     if (g_lastGodVehicle.IsValid()) ApplyInvincible(g_lastGodVehicle, false);
     g_lastGodPed = {};
     g_lastGodVehicle = {};
+}
+
+void RestoreAmmoStateNow() {
+    std::lock_guard lock(g_modifierMutex);
+    if (g_ammoPed.IsValid()) {
+        if (g_ammoOriginal.valid) {
+            Detail::VI::Invoke<void>(
+                kSetPlayerInfiniteAmmo, g_ammoPed, g_ammoOriginal.inventory);
+            if (g_ammoOriginal.weaponValid) {
+                RestoreAmmoFlag(g_ammoPed, g_ammoOriginal.weapon);
+            }
+        } else {
+            Detail::VI::Invoke<void>(kSetPlayerInfiniteAmmo, g_ammoPed, false);
+        }
+    }
+    g_ammoPed = {};
+    g_ammoOriginal = {};
+}
+
+void RestoreStaminaStateNow() {
+    std::lock_guard lock(g_modifierMutex);
+    if (g_stamina.ped.IsValid() && g_stamina.haveOriginal) {
+        if (Detail::VI::Find(kSetStaminaDepletion)) {
+            Detail::VI::Invoke<void>(
+                kSetStaminaDepletion, g_stamina.ped, g_stamina.originalDepletion);
+        }
+        if (Detail::VI::Find(kSetStaminaRecharge)) {
+            Detail::VI::Invoke<void>(
+                kSetStaminaRecharge, g_stamina.ped, g_stamina.originalRecharge);
+        }
+    }
+    g_stamina = {};
+}
+
+void RestoreTimeScaleNow() {
+    float original = 1.0f;
+    {
+        std::lock_guard lock(g_modifierMutex);
+        if (!g_timeScaleOwned) return;
+        original = g_originalTimeScale;
+        g_timeScaleOwned = false;
+    }
+    Detail::VI::Invoke<void>(kSetTimeScale, original);
+}
+
+void RestoreWeatherNow() {
+    WeatherState original;
+    {
+        std::lock_guard lock(g_modifierMutex);
+        if (!g_weatherOwned) return;
+        original = g_originalWeather;
+        g_weatherOwned = false;
+    }
+    Detail::VI::Invoke<void>(kSetWeather, original.previous, original.next,
+        original.blend, original.frozen);
+}
+
+bool VehicleSpawnHandlersAvailable() {
+    constexpr std::uint64_t hashes[] = {
+        kGetPlayerPed, kGetVehiclePedIsIn, kGetEntityCoords, kGetEntityHeading,
+        kGetEntityModel, kDoesEntityExist, kIsModelValid, kIsModelAVehicle,
+        kRequestModel, kHasModelLoaded, kSetModelAsNoLongerNeeded,
+        kRequestCollisionAtCoord,
+    };
+    for (const std::uint64_t hash : hashes) {
+        if (!Detail::VI::Find(hash)) return false;
+    }
+    return true;
+}
+
+bool ReadVehiclePool(VehiclePool& result) {
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    if (!base) return false;
+    std::uintptr_t address = 0;
+    if (!SafeRead(base + kVehiclePoolRva, address) || !address) return false;
+    if (!SafeRead(address, result)) return false;
+    return result.storage && result.slots && result.stride == 0x100 &&
+        result.capacity > 0 && result.capacity <= 16384 &&
+        result.mask == 0x1FFFF;
+}
+
+bool ReadVehicleSlots(
+    const VehiclePool& pool, std::vector<std::uint32_t>& result) {
+    if (!pool.slots || pool.capacity == 0) return false;
+    result.resize(pool.capacity);
+    __try {
+        std::memcpy(result.data(), reinterpret_cast<const void*>(pool.slots),
+            result.size() * sizeof(result[0]));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        result.clear();
+        return false;
+    }
+}
+
+std::uint32_t SubmitVehicleRequest(
+    VehicleSpawnRequest* request, int& status) {
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    status = -1;
+    if (!base) return std::numeric_limits<std::uint32_t>::max();
+    alignas(16) std::array<std::uintptr_t, 12> callbacks{};
+    __try {
+        const auto submit = reinterpret_cast<std::uint32_t (*)(
+            VehicleSpawnRequest*, const void*, int*)>(
+            base + kVehicleSpawnRequestRva);
+        return submit(request, callbacks.data(), &status);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        status = -1;
+        return std::numeric_limits<std::uint32_t>::max();
+    }
+}
+
+Entity EntityToGuid(std::uintptr_t entity) {
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    Entity result;
+    if (!base || !entity) return result;
+    __try {
+        const auto convert = reinterpret_cast<void (*)(void*, Entity*, int)>(
+            base + kEntityGuidRva);
+        convert(reinterpret_cast<void*>(entity), &result, 2);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        result = {};
+    }
+    return result;
+}
+
+void FinishVehicleSpawn(SpawnPhase phase, const Entity& detected = {}) {
+    if (g_vehicleSpawn.model && Detail::VI::Find(kSetModelAsNoLongerNeeded)) {
+        Detail::VI::Invoke<void>(kSetModelAsNoLongerNeeded, g_vehicleSpawn.model);
+    }
+    g_vehicleSpawn = {};
+    g_vehicleSpawn.phase = phase;
+    PublishVehicleSpawnStatus(g_vehicleSpawn, detected);
+}
+
+int FindSpawnedVehicle(Entity& result) {
+    VehiclePool current;
+    if (!ReadVehiclePool(current) ||
+        current.storage != g_vehicleSpawn.pool.storage ||
+        current.slots != g_vehicleSpawn.pool.slots ||
+        current.capacity != g_vehicleSpawn.pool.capacity) {
+        return -1;
+    }
+    std::vector<std::uint32_t> after;
+    if (!ReadVehicleSlots(current, after)) return -1;
+    int found = 0;
+    for (std::size_t index = 0; index < after.size(); ++index) {
+        if (after[index] == g_vehicleSpawn.before[index] ||
+            (after[index] & current.mask) != current.mask) {
+            continue;
+        }
+        const std::uintptr_t entity = current.storage + index * current.stride;
+        std::uintptr_t archetype = 0;
+        std::uint64_t model = 0;
+        std::uint8_t entityType = 0;
+        if (!SafeRead(entity + 0x30, entityType) || entityType != 2 ||
+            !SafeRead(entity + 0x20, archetype) || !archetype ||
+            !SafeRead(archetype + 0x60, model) ||
+            model != g_vehicleSpawn.model) {
+            continue;
+        }
+        const Entity candidate = EntityToGuid(entity);
+        if (!candidate.IsValid() ||
+            !Detail::VI::Invoke<bool>(kDoesEntityExist, candidate)) {
+            continue;
+        }
+        const Vector3 position = Detail::VI::Invoke<Vector3>(
+            kGetEntityCoords, candidate, true);
+        if (!std::isfinite(position.x) || !std::isfinite(position.y) ||
+            !std::isfinite(position.z) ||
+            std::hypot(std::hypot(position.x - g_vehicleSpawn.target.x,
+                          position.y - g_vehicleSpawn.target.y),
+                position.z - g_vehicleSpawn.target.z) > 20.0f) {
+            continue;
+        }
+        std::uint32_t stable = 0;
+        if (!SafeRead(current.slots + index * sizeof(stable), stable) ||
+            stable != after[index]) {
+            continue;
+        }
+        result = candidate;
+        if (++found > 1) return 2;
+    }
+    return found;
+}
+
+void BeginVehicleSpawn(std::uint64_t model, float distance) {
+    if (g_vehicleSpawn.active) {
+        SetActionError("已有载具生成请求正在进行");
+        return;
+    }
+    const Entity ped = GetPlayerPed();
+    if (!ped.IsValid() ||
+        !Detail::VI::Invoke<bool>(kDoesEntityExist, ped)) {
+        SetActionError("本地 Ped 尚未就绪");
+        return;
+    }
+    if (model == 0) {
+        const Entity vehicle = Detail::VI::Invoke<Entity>(
+            kGetVehiclePedIsIn, ped, false);
+        if (!vehicle.IsValid()) {
+            SetActionError("当前未乘坐载具，无法复制车型");
+            return;
+        }
+        model = Detail::VI::Invoke<std::uint64_t>(kGetEntityModel, vehicle);
+    }
+    if (model == 0 ||
+        !Detail::VI::Invoke<bool>(kIsModelValid, model) ||
+        !Detail::VI::Invoke<bool>(kIsModelAVehicle, model)) {
+        g_vehicleSpawn = {};
+        g_vehicleSpawn.phase = SpawnPhase::InvalidModel;
+        PublishVehicleSpawnStatus(g_vehicleSpawn);
+        SetActionError("载具模型无效或不是载具");
+        return;
+    }
+    const Vector3 position =
+        Detail::VI::Invoke<Vector3>(kGetEntityCoords, ped, true);
+    const float heading = Detail::VI::Invoke<float>(kGetEntityHeading, ped);
+    if (!std::isfinite(position.x) || !std::isfinite(position.y) ||
+        !std::isfinite(position.z) || !std::isfinite(heading)) {
+        SetActionError("无法读取玩家坐标或朝向");
+        return;
+    }
+    g_vehicleSpawn = {};
+    g_vehicleSpawn.active = true;
+    g_vehicleSpawn.ped = ped;
+    g_vehicleSpawn.model = model;
+    g_vehicleSpawn.heading = heading;
+    g_vehicleSpawn.target = {
+        position.x - std::sin(heading) * distance,
+        position.y + std::cos(heading) * distance,
+        position.z + 1.0f,
+    };
+    g_vehicleSpawn.startedAtMs = XBase::Platform::MonotonicMilliseconds();
+    g_vehicleSpawn.phase = SpawnPhase::Loading;
+    if (!Detail::VI::InvokeChecked(kRequestModel, model)) {
+        FinishVehicleSpawn(SpawnPhase::Rejected);
+        SetActionError("载具模型请求失败");
+        return;
+    }
+    PublishVehicleSpawnStatus(g_vehicleSpawn);
+}
+
+void TickVehicleSpawn() {
+    if (!g_vehicleSpawn.active) return;
+    const std::uint64_t now = XBase::Platform::MonotonicMilliseconds();
+    if (!Detail::VI::Invoke<bool>(kDoesEntityExist, g_vehicleSpawn.ped) ||
+        GetPlayerPed() != g_vehicleSpawn.ped) {
+        FinishVehicleSpawn(g_vehicleSpawn.submitted
+            ? SpawnPhase::Stopped : SpawnPhase::Cancelled);
+        return;
+    }
+    if (now - g_vehicleSpawn.startedAtMs > kVehicleSpawnTimeoutMs) {
+        FinishVehicleSpawn(g_vehicleSpawn.submitted
+            ? SpawnPhase::Timeout : SpawnPhase::Rejected);
+        return;
+    }
+    if (now < g_vehicleSpawn.nextPollMs) return;
+    g_vehicleSpawn.nextPollMs = now + kVehicleSpawnPollMs;
+    Detail::VI::Invoke<void>(
+        kRequestCollisionAtCoord, g_vehicleSpawn.target);
+    if (!g_vehicleSpawn.submitted) {
+        if (!Detail::VI::Invoke<bool>(
+                kHasModelLoaded, g_vehicleSpawn.model)) {
+            return;
+        }
+        VehiclePool pool;
+        std::vector<std::uint32_t> before;
+        if (!ReadVehiclePool(pool) || !ReadVehicleSlots(pool, before)) {
+            FinishVehicleSpawn(SpawnPhase::PoolUnavailable);
+            return;
+        }
+        VehicleSpawnRequest request;
+        request.model = g_vehicleSpawn.model;
+        request.position = {
+            g_vehicleSpawn.target.x, g_vehicleSpawn.target.y,
+            g_vehicleSpawn.target.z, 0.0f};
+        request.heading = g_vehicleSpawn.heading;
+        request.mods = request.inlineMods;
+        request.flags[0x3A - 0x38] = 1;
+        request.flags[0x45 - 0x38] = 1;
+        int status = 0;
+        const std::uint32_t requestId = SubmitVehicleRequest(&request, status);
+        if (status == 1 &&
+            requestId == std::numeric_limits<std::uint32_t>::max()) {
+            g_vehicleSpawn.nextPollMs = now + 250;
+            return;
+        }
+        if (status != 5 ||
+            requestId == std::numeric_limits<std::uint32_t>::max()) {
+            FinishVehicleSpawn(SpawnPhase::Rejected);
+            return;
+        }
+        g_vehicleSpawn.pool = pool;
+        g_vehicleSpawn.before = std::move(before);
+        g_vehicleSpawn.requestId = requestId;
+        g_vehicleSpawn.submitted = true;
+        g_vehicleSpawn.submittedAtMs = now;
+        g_vehicleSpawn.phase = SpawnPhase::Submitted;
+        PublishVehicleSpawnStatus(g_vehicleSpawn);
+        return;
+    }
+    Entity detected;
+    const int match = FindSpawnedVehicle(detected);
+    if (match < 0) {
+        FinishVehicleSpawn(SpawnPhase::Stopped);
+    } else if (match > 1) {
+        FinishVehicleSpawn(SpawnPhase::Ambiguous);
+    } else if (match == 1) {
+        FinishVehicleSpawn(SpawnPhase::Detected, detected);
+    }
 }
 
 void ApplyPendingPersistentState(const Entity& ped, const Entity& vehicle) {
@@ -461,9 +2325,64 @@ void ApplyPendingPersistentState(const Entity& ped, const Entity& vehicle) {
 void ApplyPendingAmmoState(const Entity& ped) {
     if (!g_playerInfiniteAmmo.load(std::memory_order_acquire) || !ped.IsValid()) return;
     if (!Detail::VI::Find(kSetPlayerInfiniteAmmo)) return;
-    Detail::VI::Invoke<void>(kSetPlayerInfiniteAmmo, ped, true,
-        g_infiniteAmmoWeapon.load(std::memory_order_acquire));
+    {
+        std::lock_guard lock(g_modifierMutex);
+        if (g_ammoPed != ped) {
+            if (g_ammoPed.IsValid()) {
+                if (g_ammoOriginal.valid) {
+                    Detail::VI::Invoke<void>(
+                        kSetPlayerInfiniteAmmo, g_ammoPed,
+                        g_ammoOriginal.inventory);
+                    if (g_ammoOriginal.weaponValid) {
+                        RestoreAmmoFlag(g_ammoPed, g_ammoOriginal.weapon);
+                    }
+                } else {
+                    Detail::VI::Invoke<void>(
+                        kSetPlayerInfiniteAmmo, g_ammoPed, false);
+                }
+            }
+            g_ammoPed = ped;
+            g_ammoOriginal = {};
+            ReadAmmoFlags(ped, g_ammoOriginal);
+        }
+    }
+    Detail::VI::Invoke<void>(kSetPlayerInfiniteAmmo, ped, true);
     g_infiniteAmmoApplied.store(true, std::memory_order_release);
+}
+
+void ApplyPendingStaminaState(const Entity& ped) {
+    if (!ped.IsValid()) return;
+    std::lock_guard lock(g_modifierMutex);
+    if (!g_stamina.active) return;
+    if (g_stamina.ped != ped) {
+        if (g_stamina.ped.IsValid() && g_stamina.haveOriginal) {
+            if (Detail::VI::Find(kSetStaminaDepletion)) {
+                Detail::VI::Invoke<void>(kSetStaminaDepletion, g_stamina.ped,
+                    g_stamina.originalDepletion);
+            }
+            if (Detail::VI::Find(kSetStaminaRecharge)) {
+                Detail::VI::Invoke<void>(kSetStaminaRecharge, g_stamina.ped,
+                    g_stamina.originalRecharge);
+            }
+        }
+        g_stamina.ped = ped;
+        g_stamina.haveOriginal = false;
+    }
+    if (!g_stamina.haveOriginal) {
+        const float depletion =
+            Detail::VI::Invoke<float>(kGetStaminaDepletion, ped);
+        const float recharge =
+            Detail::VI::Invoke<float>(kGetStaminaRecharge, ped);
+        if (!std::isfinite(depletion) || !std::isfinite(recharge) ||
+            depletion < 0.0f || recharge < 0.0f) {
+            return;
+        }
+        g_stamina.originalDepletion = depletion;
+        g_stamina.originalRecharge = recharge;
+        g_stamina.haveOriginal = true;
+    }
+    Detail::VI::Invoke<void>(kSetStaminaDepletion, ped, g_stamina.depletion);
+    Detail::VI::Invoke<void>(kSetStaminaRecharge, ped, g_stamina.recharge);
 }
 
 void StoreWeaponSnapshot(std::uint32_t hash, int quantity, int actualQuantity,
@@ -482,7 +2401,8 @@ void ApplyPendingWantedState(const Entity& ped) {
     if (!g_wantedFrozen.load(std::memory_order_acquire) || !ped.IsValid()) return;
     if (!Detail::VI::Find(kSetPlayerWantedLevel)) return;
     if (Detail::VI::Find(kSetMaxWantedLevel)) {
-        Detail::VI::Invoke<void>(kSetMaxWantedLevel, kMaxWantedLevel);
+        Detail::VI::Invoke<void>(kSetMaxWantedLevel,
+            g_maxWantedLevel.load(std::memory_order_acquire));
     }
     Detail::VI::Invoke<void>(kSetPlayerWantedLevel, ped,
         g_frozenWantedLevel.load(std::memory_order_acquire));
@@ -570,8 +2490,38 @@ bool Shutdown() {
         g_clockPreviousPaused.exchange(false, std::memory_order_acq_rel);
     g_wantedFrozen.store(false, std::memory_order_release);
 
+    bool hadModifierState = false;
+    {
+        std::lock_guard lock(g_modifierMutex);
+        hadModifierState = g_stamina.active || g_timeScaleOwned || g_weatherOwned ||
+            g_ammoOriginal.valid;
+    }
+    bool hadTransientState =
+        g_teleportBusy.load(std::memory_order_acquire) ||
+        g_nitroDesired.load(std::memory_order_acquire);
+    {
+        std::lock_guard lock(g_protectionMutex);
+        for (std::size_t index = 0; index < kProtectionCount; ++index) {
+            hadTransientState = hadTransientState ||
+                g_protectionDesired[index].load(std::memory_order_acquire) ||
+                g_protectionApplied[index].active;
+        }
+    }
+    {
+        std::lock_guard lock(g_nitroMutex);
+        hadTransientState = hadTransientState ||
+            g_nitro.phase != NitroPhase::Idle;
+    }
+    {
+        std::lock_guard lock(g_progressMutex);
+        hadTransientState = hadTransientState || g_pendingRelation >= 0 ||
+            g_cashTransaction.active || g_criminal[0].active ||
+            g_criminal[1].active;
+    }
+    const bool hadVehicleSpawn = GetVehicleSpawnStatus().busy;
     bool hasTrackedState =
-        hadPlayerGod || hadVehicleGod || hadInfiniteAmmo || hadClockPause;
+        hadPlayerGod || hadVehicleGod || hadInfiniteAmmo || hadClockPause ||
+        hadModifierState || hadVehicleSpawn || hadTransientState;
     {
         std::lock_guard lock(g_godMutex);
         hasTrackedState = hasTrackedState ||
@@ -579,14 +2529,26 @@ bool Shutdown() {
     }
     if (hasTrackedState && Detail::VI::Ready()) {
         const bool queued = Detail::VI::Queue([hadClockPause, previousClockPaused] {
-            RestorePersistentStateNow();
-            if (Detail::VI::Find(kGetPlayerPed) &&
-                Detail::VI::Find(kClearPlayerInfiniteAmmo)) {
-                const Entity ped = GetPlayerPed();
-                if (ped.IsValid()) {
-                    Detail::VI::Invoke<void>(kClearPlayerInfiniteAmmo, ped);
-                }
+            if (g_vehicleSpawn.active) {
+                FinishVehicleSpawn(SpawnPhase::Cancelled);
             }
+            FinishTeleportOnGameThread(TeleportPhase::Cancelled);
+            RestorePersistentStateNow();
+            RestoreAllProtections();
+            RestoreNitroOnGameThread();
+            {
+                std::lock_guard lock(g_progressMutex);
+                g_pendingRelation = -1;
+                g_relationOwner = 0;
+                g_criminal[0] = {};
+                g_criminal[1] = {};
+                g_cashTransaction = {};
+                g_progressPhase = ProgressPhase::Idle;
+            }
+            RestoreAmmoStateNow();
+            RestoreStaminaStateNow();
+            RestoreTimeScaleNow();
+            RestoreWeatherNow();
             if (hadClockPause && Detail::VI::Find(kPauseClock)) {
                 const bool restored = Detail::VI::WorldClockReady()
                     ? Detail::VI::InvokeChecked(kPauseClock, previousClockPaused)
@@ -599,7 +2561,7 @@ bool Shutdown() {
         });
         if (!queued || !Detail::VI::FlushActions(1000)) {
             XBase::Log::Warn(
-                "VI: 关闭前未能确认恢复无敌/无限弹药状态，效果可能保留到下次读档");
+                "VI: 关闭前未能确认恢复无敌/无限弹药/世界状态，效果可能保留到下次读档");
         }
     }
 
@@ -614,6 +2576,35 @@ bool Shutdown() {
         g_cash = {};
     }
     g_frozenWantedLevel.store(0, std::memory_order_release);
+    g_maxWantedLevel.store(kMaxWantedLevel, std::memory_order_release);
+    g_nitroDesired.store(false, std::memory_order_release);
+    g_transientQueued.store(false, std::memory_order_release);
+    g_lastTransientMs.store(0, std::memory_order_release);
+    {
+        std::lock_guard lock(g_protectionMutex);
+        for (std::size_t index = 0; index < kProtectionCount; ++index) {
+            g_protectionDesired[index].store(false, std::memory_order_release);
+            g_protectionApplied[index] = {};
+        }
+    }
+    {
+        std::lock_guard lock(g_nitroMutex);
+        g_nitro = {};
+    }
+    {
+        std::lock_guard lock(g_teleportMutex);
+        g_teleport = {};
+    }
+    g_teleportBusy.store(false, std::memory_order_release);
+    {
+        std::lock_guard lock(g_progressMutex);
+        g_pendingRelation = -1;
+        g_relationOwner = 0;
+        g_criminal[0] = {};
+        g_criminal[1] = {};
+        g_cashTransaction = {};
+        g_progressPhase = ProgressPhase::Idle;
+    }
     {
         std::lock_guard lock(g_godMutex);
         g_lastGodPed = {};
@@ -633,6 +2624,10 @@ bool Shutdown() {
 
 bool IsReady() {
     return Detail::VI::Ready();
+}
+
+bool GameImageReady() {
+    return Detail::VI::GameImageReady();
 }
 
 RuntimeInfo GetRuntimeInfo() {
@@ -691,10 +2686,27 @@ bool HandlersAvailable() {
 
 bool Refresh() {
     if (g_stopping.load(std::memory_order_acquire)) return false;
-    if (!Detail::VI::Ready() || g_refreshQueued.exchange(true, std::memory_order_acq_rel)) {
+    if (!Detail::VI::Ready()) return false;
+    const std::uint64_t now = XBase::Platform::MonotonicMilliseconds();
+    if (TransientNeeded() && now -
+            g_lastTransientMs.load(std::memory_order_acquire) >=
+                kTransientIntervalMs &&
+        !g_transientQueued.exchange(true, std::memory_order_acq_rel)) {
+        g_lastTransientMs.store(now, std::memory_order_release);
+        if (!Detail::VI::Queue([] {
+            struct TransientQueueGuard {
+                ~TransientQueueGuard() {
+                    g_transientQueued.store(false, std::memory_order_release);
+                }
+            } guard;
+            TickTransientOnGameThread();
+        })) {
+            g_transientQueued.store(false, std::memory_order_release);
+        }
+    }
+    if (g_refreshQueued.exchange(true, std::memory_order_acq_rel)) {
         return false;
     }
-    const std::uint64_t now = XBase::Platform::MonotonicMilliseconds();
     if (now - g_lastRefreshMs.load(std::memory_order_acquire) < kRefreshIntervalMs) {
         g_refreshQueued.store(false, std::memory_order_release);
         return false;
@@ -712,20 +2724,38 @@ bool Refresh() {
         Vector3 position;
         Vector3 vehiclePosition;
         Vector3 vehicleRotation;
-        float maxHealth = 0.0f;
+        int health = 0;
+        int maxHealth = 0;
+        float stamina = 0.0f;
+        float maxStamina = 0.0f;
         bool upsideDown = false;
         int hour = 0;
         int minute = 0;
         int second = 0;
         bool clockPaused = false;
         bool clockValid = false;
+        float timeScale = 1.0f;
+        std::uint32_t weather = 0;
+        std::uint32_t weatherNext = 0;
+        float weatherBlend = 0.0f;
+        bool weatherFrozen = false;
+        bool weatherValid = false;
         std::int64_t cashAmount = 0;
         bool cashValid = false;
         if (ped.IsValid()) {
             position = Detail::VI::Invoke<Vector3>(kGetEntityCoords, ped, true);
             vehicle = Detail::VI::Invoke<Entity>(kGetVehiclePedIsIn, ped, false);
+            if (Detail::VI::Find(kGetEntityHealth)) {
+                health = Detail::VI::Invoke<int>(kGetEntityHealth, ped);
+            }
             if (Detail::VI::Find(kGetPedMaxHealth)) {
-                maxHealth = Detail::VI::Invoke<float>(kGetPedMaxHealth, ped);
+                maxHealth = Detail::VI::Invoke<int>(kGetPedMaxHealth, ped);
+            }
+            if (Detail::VI::Find(kGetStamina)) {
+                stamina = Detail::VI::Invoke<float>(kGetStamina, ped);
+            }
+            if (Detail::VI::Find(kGetMaxStamina)) {
+                maxStamina = Detail::VI::Invoke<float>(kGetMaxStamina, ped);
             }
             if (vehicle.IsValid()) {
                 vehiclePosition = Detail::VI::Invoke<Vector3>(
@@ -749,6 +2779,16 @@ bool Refresh() {
             }
             clockValid = true;
         }
+        ReadTimeScale(timeScale);
+        if (Detail::VI::Find(kGetWeather)) {
+            WeatherState state;
+            const bool read = Detail::VI::InvokeChecked(kGetWeather, &weather,
+                &weatherNext, &weatherBlend);
+            if (read && std::isfinite(weatherBlend) && ReadWeatherState(state)) {
+                weatherFrozen = state.frozen;
+                weatherValid = true;
+            }
+        }
         InventoryApi cashApi;
         const bool cashAvailable = BuildInventoryApi(cashApi, nullptr);
         if (cashAvailable && ped.IsValid()) {
@@ -760,7 +2800,12 @@ bool Refresh() {
             std::lock_guard lock(g_snapshotMutex);
             g_player.ped = ped;
             g_player.position = position;
+            g_player.health = health;
             g_player.maxHealth = maxHealth;
+            g_player.stamina = stamina;
+            g_player.maxStamina = maxStamina;
+            g_player.armourAvailable = Detail::VI::Find(kGetPedArmourMax) != nullptr
+                && Detail::VI::Find(kSetPedArmour) != nullptr;
             g_player.valid = ped.IsValid();
             g_player.updatedAtMs = XBase::Platform::MonotonicMilliseconds();
 
@@ -775,6 +2820,12 @@ bool Refresh() {
             g_world.minute = minute;
             g_world.second = second;
             g_world.clockPaused = clockPaused;
+            g_world.timeScale = timeScale;
+            g_world.weather = weather;
+            g_world.weatherNext = weatherNext;
+            g_world.weatherBlend = weatherBlend;
+            g_world.weatherFrozen = weatherFrozen;
+            g_world.weatherValid = weatherValid;
             g_world.valid = clockValid;
             g_world.updatedAtMs = g_player.updatedAtMs;
 
@@ -785,7 +2836,9 @@ bool Refresh() {
         }
         ApplyPendingPersistentState(ped, vehicle);
         ApplyPendingAmmoState(ped);
+        ApplyPendingStaminaState(ped);
         ApplyPendingWantedState(ped);
+        TickVehicleSpawn();
     })) {
         g_refreshQueued.store(false, std::memory_order_release);
         return false;
@@ -801,6 +2854,88 @@ PlayerSnapshot GetPlayerSnapshot() {
 VehicleSnapshot GetVehicleSnapshot() {
     std::lock_guard lock(g_snapshotMutex);
     return g_vehicle;
+}
+
+int GetVehicleCatalogCount() {
+    return static_cast<int>(std::size(kVehiclePresets));
+}
+
+const VehicleCatalogEntry* GetVehicleCatalogEntry(int index) {
+    if (index < 0 || index >= GetVehicleCatalogCount()) return nullptr;
+    const VehiclePreset& preset = kVehiclePresets[index];
+    static thread_local VehicleCatalogEntry entry;
+    entry.model = preset.model;
+    entry.internalName = preset.internalName;
+    entry.displayName = preset.displayName;
+    entry.category = static_cast<int>(preset.category);
+    return &entry;
+}
+
+const char* GetVehicleCategoryName(int category) {
+    if (category < 0 ||
+        category >= static_cast<int>(std::size(kVehicleCategoriesZh))) {
+        return kVehicleCategoriesZh[std::size(kVehicleCategoriesZh) - 1];
+    }
+    return kVehicleCategoriesZh[category];
+}
+
+const char* GetVehicleCategoryNameEn(int category) {
+    if (category < 0 ||
+        category >= static_cast<int>(std::size(kVehicleCategoriesEn))) {
+        return kVehicleCategoriesEn[std::size(kVehicleCategoriesEn) - 1];
+    }
+    return kVehicleCategoriesEn[category];
+}
+
+bool VehicleSpawnAvailable() {
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    return Detail::VI::Ready() && VerifiedScarlettProfile() &&
+        VehicleSpawnHandlersAvailable() && base &&
+        IsExecutableAddress(base + kVehicleSpawnRequestRva, base) &&
+        IsExecutableAddress(base + kEntityGuidRva, base);
+}
+
+bool SpawnVehicle(std::uint64_t model, float distance) {
+    if (Stopping()) return false;
+    if (!VehicleSpawnAvailable()) {
+        SetActionError("载具生成不可用：当前版本缺少所需函数或 Native");
+        return false;
+    }
+    if (GetVehicleSpawnStatus().busy) {
+        SetActionError("已有载具生成请求正在进行");
+        return false;
+    }
+    if (!std::isfinite(distance)) {
+        SetActionError("生成距离无效");
+        return false;
+    }
+    distance = std::clamp(distance, 5.0f, 30.0f);
+    if (!Detail::VI::Queue([model, distance] {
+        BeginVehicleSpawn(model, distance);
+    })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
+bool SpawnCurrentVehicle(float distance) {
+    return SpawnVehicle(0, distance);
+}
+
+void CancelVehicleSpawn() {
+    if (!Detail::VI::Ready()) return;
+    Detail::VI::Queue([] {
+        if (!g_vehicleSpawn.active) return;
+        FinishVehicleSpawn(g_vehicleSpawn.submitted
+            ? SpawnPhase::Stopped : SpawnPhase::Cancelled);
+    });
+}
+
+VehicleSpawnStatus GetVehicleSpawnStatus() {
+    std::lock_guard lock(g_vehicleSpawnStatusMutex);
+    return g_vehicleSpawnStatus;
 }
 
 CashSnapshot GetCashSnapshot() {
@@ -854,7 +2989,8 @@ bool SetCash(std::int64_t amount) {
     return WaitForOutcome(outcome, "现金动作等待游戏线程超时");
 }
 
-bool AddCash(std::int64_t delta) {
+bool AddCash(std::int64_t delta, bool* queued) {
+    if (queued) *queued = false;
     if (Stopping()) return false;
     if (delta == 0 || delta < -kMaxCash || delta > kMaxCash) {
         SetActionError("现金增量无效");
@@ -872,14 +3008,17 @@ bool AddCash(std::int64_t delta) {
         std::int64_t previous = 0;
         std::int64_t actual = 0;
         const char* error = nullptr;
-        if (!ReadCashNow(current, &error)) {
+        bool missingItem = false;
+        if (!ReadCashNow(current, &error, &missingItem)) {
+            outcome->missingItem = missingItem;
             outcome->error = error ? error : "读取现金失败";
             outcome->done.store(true, std::memory_order_release);
             return;
         }
         const std::int64_t target = std::clamp<std::int64_t>(
             current + delta, 0, kMaxCash);
-        if (!WriteCashNow(target, previous, actual, &error)) {
+        if (!WriteCashNow(target, previous, actual, &error, &missingItem)) {
+            outcome->missingItem = missingItem;
             outcome->error = error ? error : "写入现金失败";
             outcome->done.store(true, std::memory_order_release);
             return;
@@ -906,7 +3045,19 @@ bool AddCash(std::int64_t delta) {
         SetActionError("动作无法排入游戏线程");
         return false;
     }
-    return WaitForOutcome(outcome, "现金动作等待游戏线程超时");
+    if (!WaitForOutcome(outcome, "现金动作等待游戏线程超时")) {
+        // 存档还没有现金条目时直接写库存必然失败；改走游戏内奖励交易，
+        // 由引擎创建现金条目，避免用户必须先手动获得一笔现金。
+        if (outcome->missingItem && delta > 0 && CashTransactionAvailable() &&
+            AddCashByTransaction(delta)) {
+            if (queued) *queued = true;
+            ClearActionError();
+            XBase::Log::Warn("VI: 存档没有现金条目，已改用交易式加现金");
+            return true;
+        }
+        return false;
+    }
+    return true;
 }
 
 bool SetPlayerInvincible(bool enabled) {
@@ -998,22 +3149,242 @@ bool RefillPlayerStamina() {
     return true;
 }
 
-bool SetWantedLevel(int level) {
+StaminaModifiersSnapshot GetStaminaModifiers() {
+    StaminaModifiersSnapshot result;
+    result.available = Detail::VI::Ready() &&
+        Detail::VI::Find(kGetStaminaDepletion) != nullptr &&
+        Detail::VI::Find(kGetStaminaRecharge) != nullptr &&
+        Detail::VI::Find(kSetStaminaDepletion) != nullptr &&
+        Detail::VI::Find(kSetStaminaRecharge) != nullptr;
+    std::lock_guard lock(g_modifierMutex);
+    result.active = g_stamina.active;
+    result.depletion = g_stamina.depletion;
+    result.recharge = g_stamina.recharge;
+    result.originalDepletion = g_stamina.originalDepletion;
+    result.originalRecharge = g_stamina.originalRecharge;
+    return result;
+}
+
+bool SetStaminaModifiers(float depletion, float recharge) {
     if (Stopping()) return false;
-    if (!RequireHandlers({kGetPlayerPed, kSetPlayerWantedLevel, kSetMaxWantedLevel})) {
+    if (!std::isfinite(depletion) || !std::isfinite(recharge) ||
+        depletion < 0.0f || recharge < 0.0f) {
+        SetActionError("体力倍率无效");
         return false;
     }
-    level = level < 0 ? 0 : (level > kMaxWantedLevel ? kMaxWantedLevel : level);
-    if (g_wantedFrozen.load(std::memory_order_acquire)) {
-        g_frozenWantedLevel.store(level, std::memory_order_release);
+    if (!RequireHandlers({kGetPlayerPed, kGetStaminaDepletion,
+            kGetStaminaRecharge, kSetStaminaDepletion, kSetStaminaRecharge})) {
+        return false;
     }
-    if (!Detail::VI::Queue([level] {
+    {
+        std::lock_guard lock(g_modifierMutex);
+        g_stamina.active = true;
+        g_stamina.depletion = depletion;
+        g_stamina.recharge = recharge;
+    }
+    if (!Detail::VI::Queue([] {
         const Entity ped = GetPlayerPed();
         if (!ped.IsValid()) {
             SetActionError("本地 Ped 尚未就绪");
             return;
         }
-        Detail::VI::Invoke<void>(kSetMaxWantedLevel, kMaxWantedLevel);
+        ApplyPendingStaminaState(ped);
+        XBase::Log::Info("VI: 已应用体力倍率");
+    })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
+bool ResetStaminaModifiers() {
+    if (Stopping()) return false;
+    {
+        std::lock_guard lock(g_modifierMutex);
+        g_stamina.active = false;
+    }
+    if (!Detail::VI::Ready()) return true;
+    if (!Detail::VI::Queue([] {
+        RestoreStaminaStateNow();
+        XBase::Log::Info("VI: 已恢复原始体力倍率");
+    })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
+bool ProtectionAvailable(std::size_t index) {
+    if (!Detail::VI::Ready() || !HavePlayer()) return false;
+    switch (static_cast<Protection>(index)) {
+    case Protection::NoRagdoll:
+        return Detail::VI::Find(kSetPedCanRagdoll) &&
+            ExecutableRva(kNoRagdollComponentRva) &&
+            ExecutableRva(kSetRagdollStateRva);
+    case Protection::Invisible:
+        return Detail::VI::Find(kSetEntityVisible) &&
+            Detail::VI::Find(kIsEntityVisible);
+    case Protection::LongBreath:
+        return Detail::VI::Find(kSetPedLongBreath) &&
+            ExecutableRva(kBreathComponentRva) &&
+            ExecutableRva(kBreathFallbackRva);
+    case Protection::BulletproofTyres:
+        return Detail::VI::Find(kSetVehicleTyresCanBurst) &&
+            Detail::VI::Find(kGetVehiclePedIsIn) &&
+            ExecutableRva(kTyresComponentRva);
+    case Protection::Noclip:
+        return Detail::VI::Find(kFreezeEntity) &&
+            Detail::VI::Find(kIsEntityFrozen) &&
+            Detail::VI::Find(kSetEntityCollision) &&
+            Detail::VI::Find(kIsEntityCollisionDisabled) &&
+            Detail::VI::Find(kSetEntityVelocity) &&
+            Detail::VI::Find(kGetEntityCoords) &&
+            Detail::VI::Find(kGetEntityHeading) &&
+            Detail::VI::Find(kSetEntityCoordsAndHeading) &&
+            Detail::VI::Find(kGetCameraRotation);
+    default:
+        return false;
+    }
+}
+
+ProtectionState GetProtectionState() {
+    ProtectionState result;
+    result.noRagdollAvailable = ProtectionAvailable(0);
+    result.invisibleAvailable = ProtectionAvailable(1);
+    result.longBreathAvailable = ProtectionAvailable(2);
+    result.bulletproofTyresAvailable = ProtectionAvailable(3);
+    result.noclipAvailable = ProtectionAvailable(4);
+    result.noRagdoll =
+        g_protectionDesired[0].load(std::memory_order_acquire);
+    result.invisible =
+        g_protectionDesired[1].load(std::memory_order_acquire);
+    result.longBreath =
+        g_protectionDesired[2].load(std::memory_order_acquire);
+    result.bulletproofTyres =
+        g_protectionDesired[3].load(std::memory_order_acquire);
+    result.noclip =
+        g_protectionDesired[4].load(std::memory_order_acquire);
+    result.noclipSpeed = g_noclipSpeed.load(std::memory_order_acquire);
+    return result;
+}
+
+bool SetProtection(Protection feature, bool enabled) {
+    if (Stopping()) return false;
+    const std::size_t index = ProtectionIndex(feature);
+    if (index >= kProtectionCount) {
+        SetActionError("未知的防护类型");
+        return false;
+    }
+    if (!ProtectionAvailable(index)) {
+        SetActionError("当前游戏版本不支持该防护功能");
+        return false;
+    }
+    g_protectionDesired[index].store(enabled, std::memory_order_release);
+    if (!Detail::VI::Queue([enabled, index] {
+        const Entity ped = GetPlayerPed();
+        const Entity vehicle = ped.IsValid()
+            ? Detail::VI::Invoke<Entity>(kGetVehiclePedIsIn, ped, false)
+            : Entity{};
+        TickProtections(ped, vehicle);
+        char message[96]{};
+        std::snprintf(message, sizeof(message),
+            "VI: 防护 %zu 已%s", index, enabled ? "开启" : "关闭");
+        XBase::Log::Info(message);
+    })) {
+        g_protectionDesired[index].store(false, std::memory_order_release);
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
+bool SetNoclipSpeed(float speed) {
+    if (!std::isfinite(speed)) {
+        SetActionError("穿墙速度无效");
+        return false;
+    }
+    g_noclipSpeed.store(std::clamp(speed, 1.0f, 100.0f),
+        std::memory_order_release);
+    ClearActionError();
+    return true;
+}
+
+bool RefillPlayerArmour() {
+    if (Stopping()) return false;
+    if (!RequireHandlers({kGetPlayerPed, kGetPedArmourMax, kSetPedArmour})) {
+        return false;
+    }
+    if (!Detail::VI::Queue([] {
+        const Entity ped = GetPlayerPed();
+        if (!ped.IsValid()) {
+            PublishArmourParts(0);
+            SetActionError("本地 Ped 尚未就绪");
+            return;
+        }
+        // 先读齐上限再统一写入：上限异常说明 handler 与当前版本不匹配，
+        // 继续写入会把垃圾数值灌进护甲组件。
+        float maxima[kMaxArmourParts]{};
+        for (int part = 0; part < kMaxArmourParts; ++part) {
+            const float maximum =
+                Detail::VI::Invoke<float>(kGetPedArmourMax, ped, part);
+            if (!std::isfinite(maximum) || maximum <= 0.0f
+                || maximum > kMaxArmourValue) {
+                char detail[128]{};
+                std::snprintf(detail, sizeof(detail),
+                    "VI: 护甲部位 %d 上限异常（%.3f），已跳过", part,
+                    static_cast<double>(maximum));
+                XBase::Log::Warn(detail);
+                continue;
+            }
+            maxima[part] = maximum;
+        }
+        int parts = 0;
+        for (int part = 0; part < kMaxArmourParts; ++part) {
+            if (maxima[part] <= 0.0f) continue;
+            if (!Detail::VI::InvokeChecked(
+                    kSetPedArmour, ped, maxima[part], part)) {
+                continue;
+            }
+            ++parts;
+        }
+        PublishArmourParts(parts);
+        if (parts == 0) {
+            SetActionError("当前版本没有可补满的护甲部位");
+            return;
+        }
+        char message[96]{};
+        std::snprintf(message, sizeof(message),
+            "VI: 已补满 %d 个护甲部位", parts);
+        XBase::Log::Info(message);
+    })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
+bool SetWantedLevel(int level) {
+    if (Stopping()) return false;
+    if (!RequireHandlers({kGetPlayerPed, kSetPlayerWantedLevel, kSetMaxWantedLevel})) {
+        return false;
+    }
+    const int maximum = std::clamp(
+        g_maxWantedLevel.load(std::memory_order_acquire), 0, kMaxWantedLevel);
+    level = std::clamp(level, 0, maximum);
+    if (g_wantedFrozen.load(std::memory_order_acquire)) {
+        g_frozenWantedLevel.store(level, std::memory_order_release);
+    }
+    if (!Detail::VI::Queue([level, maximum] {
+        const Entity ped = GetPlayerPed();
+        if (!ped.IsValid()) {
+            SetActionError("本地 Ped 尚未就绪");
+            return;
+        }
+        Detail::VI::Invoke<void>(kSetMaxWantedLevel, maximum);
         Detail::VI::Invoke<void>(kSetPlayerWantedLevel, ped, level);
     })) {
         SetActionError("动作无法排入游戏线程");
@@ -1027,21 +3398,78 @@ bool ClearWantedLevel() {
     return SetWantedLevel(0);
 }
 
+bool SetMaxWantedLevel(int level) {
+    if (Stopping()) return false;
+    level = std::clamp(level, 0, kMaxWantedLevel);
+    if (!RequireHandlers({kSetMaxWantedLevel, kGetPlayerPed,
+            kSetPlayerWantedLevel})) {
+        return false;
+    }
+    g_maxWantedLevel.store(level, std::memory_order_release);
+    if (g_wantedFrozen.load(std::memory_order_acquire) &&
+        g_frozenWantedLevel.load(std::memory_order_acquire) > level) {
+        g_frozenWantedLevel.store(level, std::memory_order_release);
+    }
+    if (!Detail::VI::Queue([level] {
+        Detail::VI::Invoke<void>(kSetMaxWantedLevel, level);
+        if (g_wantedFrozen.load(std::memory_order_acquire)) {
+            const Entity ped = GetPlayerPed();
+            if (ped.IsValid()) {
+                Detail::VI::Invoke<void>(kSetPlayerWantedLevel, ped,
+                    g_frozenWantedLevel.load(std::memory_order_acquire));
+            }
+        }
+    })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
+int GetMaxWantedLevel() {
+    return g_maxWantedLevel.load(std::memory_order_acquire);
+}
+
 bool SetPlayerHealth(float health) {
     if (Stopping()) return false;
     if (!std::isfinite(health)) {
         SetActionError("生命值无效");
         return false;
     }
-    health = std::clamp(health, 0.0f, 1000.0f);
-    if (!RequireHandlers({kGetPlayerPed, kSetEntityHealth})) return false;
-    if (!Detail::VI::Queue([health] {
+    const int target = std::clamp(static_cast<int>(std::lround(health)), 1, 100000);
+    if (!RequireHandlers({kGetPlayerPed, kGetEntityHealth, kSetEntityHealth})) {
+        return false;
+    }
+    if (!Detail::VI::Queue([target] {
         const Entity ped = GetPlayerPed();
         if (!ped.IsValid()) {
             SetActionError("本地 Ped 尚未就绪");
             return;
         }
-        Detail::VI::Invoke<void>(kSetEntityHealth, ped, health);
+        int desired = target;
+        if (Detail::VI::Find(kGetPedMaxHealth)) {
+            const int maximum = Detail::VI::Invoke<int>(kGetPedMaxHealth, ped);
+            if (maximum > 0) desired = std::min(desired, maximum);
+        }
+        if (!Detail::VI::InvokeChecked(kSetEntityHealth, ped, desired,
+                Entity{}, false, std::int32_t{0})) {
+            SetActionError("设置生命值失败：Native 调用未完成");
+            return;
+        }
+        const int actual = Detail::VI::Invoke<int>(kGetEntityHealth, ped);
+        {
+            std::lock_guard lock(g_snapshotMutex);
+            g_player.health = actual;
+        }
+        if (actual <= 0) {
+            SetActionError("生命值写入后回读失败");
+            return;
+        }
+        char message[96]{};
+        std::snprintf(message, sizeof(message),
+            "VI: 生命值 %d -> %d（回读确认）", target, actual);
+        XBase::Log::Info(message);
     })) {
         SetActionError("动作无法排入游戏线程");
         return false;
@@ -1052,7 +3480,8 @@ bool SetPlayerHealth(float health) {
 
 bool RefillPlayerHealth() {
     if (Stopping()) return false;
-    if (!RequireHandlers({kGetPlayerPed, kGetPedMaxHealth, kSetEntityHealth})) {
+    if (!RequireHandlers({kGetPlayerPed, kGetEntityHealth, kGetPedMaxHealth,
+            kSetEntityHealth})) {
         return false;
     }
     if (!Detail::VI::Queue([] {
@@ -1061,9 +3490,22 @@ bool RefillPlayerHealth() {
             SetActionError("本地 Ped 尚未就绪");
             return;
         }
-        float maxHealth = Detail::VI::Invoke<float>(kGetPedMaxHealth, ped);
-        if (!std::isfinite(maxHealth) || maxHealth <= 0.0f) maxHealth = 200.0f;
-        Detail::VI::Invoke<void>(kSetEntityHealth, ped, maxHealth);
+        int maxHealth = Detail::VI::Invoke<int>(kGetPedMaxHealth, ped);
+        if (maxHealth <= 0) maxHealth = 200;
+        if (!Detail::VI::InvokeChecked(kSetEntityHealth, ped, maxHealth,
+                Entity{}, false, std::int32_t{0})) {
+            SetActionError("回复生命值失败：Native 调用未完成");
+            return;
+        }
+        const int actual = Detail::VI::Invoke<int>(kGetEntityHealth, ped);
+        {
+            std::lock_guard lock(g_snapshotMutex);
+            g_player.health = actual;
+            g_player.maxHealth = maxHealth;
+        }
+        if (actual < maxHealth) {
+            SetActionError("生命值回复后回读未达到上限");
+        }
     })) {
         SetActionError("动作无法排入游戏线程");
         return false;
@@ -1073,7 +3515,8 @@ bool RefillPlayerHealth() {
 }
 
 bool FreezeWantedLevel(bool enabled, int level) {
-    level = level < 0 ? 0 : (level > kMaxWantedLevel ? kMaxWantedLevel : level);
+    level = std::clamp(level, 0, std::clamp(
+        g_maxWantedLevel.load(std::memory_order_acquire), 0, kMaxWantedLevel));
     g_wantedFrozen.store(enabled, std::memory_order_release);
     g_frozenWantedLevel.store(level, std::memory_order_release);
     if (!enabled) {
@@ -1089,11 +3532,7 @@ bool WantedLevelFrozen() {
 
 bool SetPlayerInfiniteAmmo(bool enabled, std::uint32_t weaponHash) {
     if (Stopping()) return false;
-    if (enabled) {
-        if (!RequireHandlers({kGetPlayerPed, kSetPlayerInfiniteAmmo})) return false;
-    } else if (!RequireHandlers({kGetPlayerPed, kClearPlayerInfiniteAmmo})) {
-        return false;
-    }
+    if (!RequireHandlers({kGetPlayerPed, kSetPlayerInfiniteAmmo})) return false;
     g_playerInfiniteAmmo.store(enabled, std::memory_order_release);
     g_infiniteAmmoWeapon.store(weaponHash, std::memory_order_release);
     StoreWeaponSnapshot(weaponHash, 0, 0, enabled, false, false);
@@ -1105,11 +3544,45 @@ bool SetPlayerInfiniteAmmo(bool enabled, std::uint32_t weaponHash) {
         }
         bool ok = false;
         if (enabled) {
-            ok = Detail::VI::InvokeChecked(
-                kSetPlayerInfiniteAmmo, ped, true, weaponHash);
-            g_infiniteAmmoApplied.store(true, std::memory_order_release);
+            {
+                std::lock_guard lock(g_modifierMutex);
+                if (g_ammoPed != ped) {
+                    if (g_ammoPed.IsValid()) {
+                        if (g_ammoOriginal.valid) {
+                            Detail::VI::Invoke<void>(kSetPlayerInfiniteAmmo,
+                                g_ammoPed, g_ammoOriginal.inventory);
+                            if (g_ammoOriginal.weaponValid) {
+                                RestoreAmmoFlag(
+                                    g_ammoPed, g_ammoOriginal.weapon);
+                            }
+                        } else {
+                            Detail::VI::Invoke<void>(
+                                kSetPlayerInfiniteAmmo, g_ammoPed, false);
+                        }
+                    }
+                    g_ammoPed = ped;
+                    g_ammoOriginal = {};
+                    ReadAmmoFlags(ped, g_ammoOriginal);
+                }
+            }
+            ok = Detail::VI::InvokeChecked(kSetPlayerInfiniteAmmo, ped, true);
+            g_infiniteAmmoApplied.store(ok, std::memory_order_release);
         } else {
-            ok = Detail::VI::InvokeChecked(kClearPlayerInfiniteAmmo, ped);
+            std::lock_guard lock(g_modifierMutex);
+            const Entity target = g_ammoPed.IsValid() ? g_ammoPed : ped;
+            if (g_ammoOriginal.valid) {
+                Detail::VI::Invoke<void>(kSetPlayerInfiniteAmmo, target,
+                    g_ammoOriginal.inventory);
+                if (g_ammoOriginal.weaponValid) {
+                    RestoreAmmoFlag(target, g_ammoOriginal.weapon);
+                }
+                ok = true;
+            } else {
+                ok = Detail::VI::InvokeChecked(
+                    kSetPlayerInfiniteAmmo, target, false);
+            }
+            g_ammoPed = {};
+            g_ammoOriginal = {};
             g_infiniteAmmoApplied.store(false, std::memory_order_release);
         }
         StoreWeaponSnapshot(weaponHash, 0, 0, enabled, ok, false);
@@ -1142,8 +3615,8 @@ WeaponDiagnostics GetWeaponDiagnostics() {
     InventoryApi api;
     result.inventory = BuildInventoryApi(api, nullptr);
     result.infiniteAmmo = Detail::VI::Find(kSetPlayerInfiniteAmmo) != nullptr;
-    result.clearInfiniteAmmo =
-        Detail::VI::Find(kClearPlayerInfiniteAmmo) != nullptr;
+    result.currentWeaponAmmoRefill =
+        Detail::VI::Find(kRefillAmmoInCurrentPedWeapon) != nullptr;
     return result;
 }
 
@@ -1319,11 +3792,38 @@ bool SetWeaponAmmo(std::uint32_t weaponHash, int count) {
     return WaitForOutcome(outcome, "弹药动作等待游戏线程超时");
 }
 
+bool RefillCurrentWeaponAmmo() {
+    if (Stopping()) return false;
+    if (!RequireHandlers({kGetPlayerPed, kRefillAmmoInCurrentPedWeapon})) {
+        return false;
+    }
+    if (!Detail::VI::Queue([] {
+        const Entity ped = GetPlayerPed();
+        if (!ped.IsValid()) {
+            SetActionError("本地 Ped 尚未就绪");
+            return;
+        }
+        if (!Detail::VI::Invoke<bool>(kRefillAmmoInCurrentPedWeapon, ped)) {
+            SetActionError("补弹失败：当前没有可补弹的武器");
+            return;
+        }
+        XBase::Log::Info("VI: 当前武器已补满弹药");
+    })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
 bool TeleportToWaypoint(bool includeVehicle) {
     if (Stopping()) return false;
     if (!RequireHandlers({
             kGetPlayerPed, kIsWaypointActive, kGetWaypointCoords,
-            kGetVehiclePedIsIn, kSetEntityCoords})) {
+            kGetVehiclePedIsIn, kGetEntityHeading,
+            kSetEntityCoordsAndHeading, kSetFocus, kClearFocus,
+            kRequestCollisionAtCoord, kHasCollisionLoadedAtCoord,
+            kGetGroundZForCoord, kDoesEntityExist})) {
         return false;
     }
     if (!Detail::VI::Queue([includeVehicle] {
@@ -1343,9 +3843,11 @@ bool TeleportToWaypoint(bool includeVehicle) {
                 kGetVehiclePedIsIn, ped, false);
             if (vehicle.IsValid()) entity = vehicle;
         }
-        Detail::VI::Invoke<void>(kSetEntityCoords, entity, target,
-            false, false, false, 0.0f);
-        XBase::Log::Info("VI: 传送到地图标点完成");
+        const float heading = Detail::VI::Invoke<float>(
+            kGetEntityHeading, entity);
+        StartTeleportOnGameThread(
+            ped, entity, target, heading, true, includeVehicle, false);
+        XBase::Log::Info("VI: 已提交地图标点传送，等待碰撞加载");
     })) {
         SetActionError("动作无法排入游戏线程");
         return false;
@@ -1360,7 +3862,11 @@ bool TeleportTo(float x, float y, float z, bool includeVehicle) {
         SetActionError("目标坐标无效");
         return false;
     }
-    if (!RequireHandlers({kGetPlayerPed, kGetVehiclePedIsIn, kSetEntityCoords})) {
+    if (!RequireHandlers({kGetPlayerPed, kGetVehiclePedIsIn,
+            kGetEntityHeading, kSetEntityCoordsAndHeading, kSetFocus,
+            kClearFocus, kRequestCollisionAtCoord,
+            kHasCollisionLoadedAtCoord, kGetGroundZForCoord,
+            kDoesEntityExist})) {
         return false;
     }
     const Vector3 target{x, y, z};
@@ -1376,8 +3882,11 @@ bool TeleportTo(float x, float y, float z, bool includeVehicle) {
                 kGetVehiclePedIsIn, ped, false);
             if (vehicle.IsValid()) entity = vehicle;
         }
-        Detail::VI::Invoke<void>(kSetEntityCoords, entity, target,
-            false, false, false, 0.0f);
+        const float heading = Detail::VI::Invoke<float>(
+            kGetEntityHeading, entity);
+        StartTeleportOnGameThread(
+            ped, entity, target, heading, false, includeVehicle, false);
+        XBase::Log::Info("VI: 已提交坐标传送，等待碰撞加载");
     })) {
         SetActionError("动作无法排入游戏线程");
         return false;
@@ -1390,7 +3899,10 @@ bool TeleportVehicleToWaypoint() {
     if (Stopping()) return false;
     if (!RequireHandlers({
             kGetPlayerPed, kGetVehiclePedIsIn, kIsWaypointActive,
-            kGetWaypointCoords, kSetEntityCoords})) {
+            kGetWaypointCoords, kGetEntityHeading,
+            kSetEntityCoordsAndHeading, kSetFocus, kClearFocus,
+            kRequestCollisionAtCoord, kHasCollisionLoadedAtCoord,
+            kGetGroundZForCoord, kDoesEntityExist})) {
         return false;
     }
     if (!Detail::VI::Queue([] {
@@ -1410,14 +3922,170 @@ bool TeleportVehicleToWaypoint() {
             SetActionError("当前未乘坐载具");
             return;
         }
-        Detail::VI::Invoke<void>(kSetEntityCoords, vehicle, target,
-            false, false, false, 0.0f);
+        const float heading = Detail::VI::Invoke<float>(
+            kGetEntityHeading, vehicle);
+        StartTeleportOnGameThread(
+            ped, vehicle, target, heading, true, true, true);
     })) {
         SetActionError("动作无法排入游戏线程");
         return false;
     }
     ClearActionError();
     return true;
+}
+
+TeleportStatus GetTeleportStatus() {
+    TeleportStatus status;
+    std::lock_guard lock(g_teleportMutex);
+    status.busy = g_teleport.active;
+    status.placed = g_teleport.phase == TeleportPhase::Placed;
+    status.target = g_teleport.target;
+    status.state = TeleportPhaseName(g_teleport.phase);
+    status.startedAtMs = g_teleport.startedAtMs;
+    return status;
+}
+
+void CancelTeleport() {
+    if (!Detail::VI::Ready() ||
+        !g_teleportBusy.load(std::memory_order_acquire)) {
+        return;
+    }
+    Detail::VI::Queue([] {
+        if (g_teleportBusy.load(std::memory_order_acquire)) {
+            FinishTeleportOnGameThread(TeleportPhase::Cancelled);
+        }
+    });
+}
+
+int GetSavedLocationCount() {
+    std::lock_guard lock(g_locationMutex);
+    if (!EnsureLocationsLoadedLocked()) return 0;
+    return static_cast<int>(g_locations.size());
+}
+
+const SavedLocation* GetSavedLocation(int index) {
+    static thread_local std::string name;
+    static thread_local SavedLocation entry;
+    std::lock_guard lock(g_locationMutex);
+    if (!EnsureLocationsLoadedLocked() || index < 0 ||
+        index >= static_cast<int>(g_locations.size())) {
+        return nullptr;
+    }
+    const LocationRecord& record = g_locations[static_cast<std::size_t>(index)];
+    name = record.name;
+    entry.name = name.c_str();
+    entry.position = record.position;
+    entry.heading = record.heading;
+    return &entry;
+}
+
+bool SaveCurrentLocation(const char* name) {
+    if (Stopping()) return false;
+    if (!name || !ValidLocationName(name)) {
+        SetActionError("地点名称无效");
+        return false;
+    }
+    const std::string copy(name);
+    if (!RequireHandlers({kGetPlayerPed, kGetVehiclePedIsIn,
+            kGetEntityCoords, kGetEntityHeading})) {
+        return false;
+    }
+    if (!Detail::VI::Queue([copy] {
+        const Entity ped = GetPlayerPed();
+        if (!ped.IsValid()) {
+            SetActionError("本地 Ped 尚未就绪");
+            return;
+        }
+        Entity entity = ped;
+        const Entity vehicle = Detail::VI::Invoke<Entity>(
+            kGetVehiclePedIsIn, ped, false);
+        if (vehicle.IsValid()) entity = vehicle;
+        const Vector3 position = Detail::VI::Invoke<Vector3>(
+            kGetEntityCoords, entity, true);
+        const float heading = Detail::VI::Invoke<float>(
+            kGetEntityHeading, entity);
+        if (!std::isfinite(position.x) || !std::isfinite(position.y) ||
+            !std::isfinite(position.z) || !std::isfinite(heading)) {
+            SetActionError("读取当前位置失败");
+            return;
+        }
+        if (!SaveLocationRecord({copy, position, heading})) {
+            SetActionError("保存地点失败，无法写入地点文件");
+            return;
+        }
+        ClearActionError();
+        XBase::Log::Info("VI: 已保存地点 " + copy);
+    })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
+bool TeleportToSavedLocation(int index) {
+    if (Stopping()) return false;
+    LocationRecord record;
+    {
+        std::lock_guard lock(g_locationMutex);
+        if (!EnsureLocationsLoadedLocked() || index < 0 ||
+            index >= static_cast<int>(g_locations.size())) {
+            SetActionError("收藏地点索引无效");
+            return false;
+        }
+        record = g_locations[static_cast<std::size_t>(index)];
+    }
+    if (!RequireHandlers({kGetPlayerPed, kGetVehiclePedIsIn,
+            kGetEntityHeading, kSetEntityCoordsAndHeading, kSetFocus,
+            kClearFocus, kRequestCollisionAtCoord,
+            kHasCollisionLoadedAtCoord, kGetGroundZForCoord,
+            kDoesEntityExist})) {
+        return false;
+    }
+    if (!Detail::VI::Queue([record] {
+        const Entity ped = GetPlayerPed();
+        if (!ped.IsValid()) {
+            SetActionError("本地 Ped 尚未就绪");
+            return;
+        }
+        const Entity vehicle = Detail::VI::Invoke<Entity>(
+            kGetVehiclePedIsIn, ped, false);
+        const Entity entity = vehicle.IsValid() ? vehicle : ped;
+        StartTeleportOnGameThread(ped, entity, record.position,
+            record.heading, false, vehicle.IsValid(), vehicle.IsValid());
+    })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
+bool DeleteSavedLocation(int index) {
+    std::lock_guard lock(g_locationMutex);
+    if (!EnsureLocationsLoadedLocked() || index < 0 ||
+        index >= static_cast<int>(g_locations.size())) {
+        SetActionError("收藏地点索引无效");
+        return false;
+    }
+    std::vector<LocationRecord> updated = g_locations;
+    updated.erase(updated.begin() + index);
+    const std::filesystem::path path = LocationPath();
+    if (path.empty() || !WriteLocationFile(path, updated)) {
+        SetActionError("删除地点失败，无法写入地点文件");
+        return false;
+    }
+    g_locations = std::move(updated);
+    g_locationsLoaded = true;
+    ClearActionError();
+    return true;
+}
+
+void ReloadSavedLocations() {
+    std::lock_guard lock(g_locationMutex);
+    g_locations.clear();
+    g_locationsLoaded = false;
+    EnsureLocationsLoadedLocked();
 }
 
 bool RepairVehicle() {
@@ -1491,6 +4159,49 @@ bool FlipVehicleUpright() {
             const Vector3 upright{0.0f, 0.0f, rotation.z};
             Detail::VI::Invoke<void>(kSetEntityRotation, vehicle, upright, 2, true);
         });
+}
+
+bool RefillVehicleFuel() {
+    return QueueVehicleAction({kSetVehicleFuel}, [](const Entity& vehicle) {
+        Detail::VI::Invoke<void>(kSetVehicleFuel, vehicle, 1.0f);
+    });
+}
+
+bool VehicleNitroAvailable() {
+    return NitroHandlersAvailable();
+}
+
+bool SetVehicleNitro(bool enabled) {
+    if (Stopping()) return false;
+    if (!NitroHandlersAvailable()) {
+        SetActionError("当前游戏版本不支持氮气部件");
+        return false;
+    }
+    g_nitroDesired.store(enabled, std::memory_order_release);
+    if (!Detail::VI::Queue([enabled] {
+        if (!enabled) {
+            RestoreNitroOnGameThread();
+            return;
+        }
+        const Entity ped = GetPlayerPed();
+        if (!ped.IsValid()) {
+            SetActionError("本地 Ped 尚未就绪");
+            return;
+        }
+        const Entity vehicle = Detail::VI::Invoke<Entity>(
+            kGetVehiclePedIsIn, ped, false);
+        TickNitroOnGameThread(vehicle);
+    })) {
+        g_nitroDesired.store(false, std::memory_order_release);
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
+bool VehicleNitroEnabled() {
+    return g_nitroDesired.load(std::memory_order_acquire);
 }
 
 WorldSnapshot GetWorldSnapshot() {
@@ -1575,6 +4286,411 @@ bool PauseClock(bool paused) {
         }
         ClearActionError();
     })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
+bool TimeScaleAvailable() {
+    return Detail::VI::Find(kSetTimeScale) != nullptr;
+}
+
+float GetTimeScale() {
+    float value = 0.0f;
+    if (ReadTimeScale(value)) return value;
+    std::lock_guard lock(g_snapshotMutex);
+    return g_world.timeScale;
+}
+
+bool SetTimeScale(float scale) {
+    if (Stopping()) return false;
+    if (!std::isfinite(scale) || scale < 0.1f || scale > 1.0f) {
+        SetActionError("时间倍率必须在 0.1 到 1.0 之间");
+        return false;
+    }
+    if (!RequireHandlers({kSetTimeScale})) return false;
+    float original = 0.0f;
+    if (!ReadTimeScale(original)) {
+        SetActionError("当前版本无法读取时间倍率，已拒绝修改");
+        return false;
+    }
+    {
+        std::lock_guard lock(g_modifierMutex);
+        if (!g_timeScaleOwned) {
+            g_originalTimeScale = original;
+            g_timeScaleOwned = true;
+        }
+    }
+    if (!Detail::VI::Queue([scale] {
+        if (!Detail::VI::InvokeChecked(kSetTimeScale, scale)) {
+            SetActionError("设置时间倍率失败：Native 调用未完成");
+            return;
+        }
+        {
+            std::lock_guard lock(g_snapshotMutex);
+            g_world.timeScale = scale;
+        }
+        char message[80]{};
+        std::snprintf(message, sizeof(message),
+            "VI: 时间倍率已设为 %.2f", scale);
+        XBase::Log::Info(message);
+    })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
+bool RestoreTimeScale() {
+    if (Stopping()) return false;
+    if (!RequireHandlers({kSetTimeScale})) return false;
+    float original = 1.0f;
+    {
+        std::lock_guard lock(g_modifierMutex);
+        if (!g_timeScaleOwned) {
+            ClearActionError();
+            return true;
+        }
+        original = g_originalTimeScale;
+    }
+    if (!Detail::VI::Queue([original] {
+        if (!Detail::VI::InvokeChecked(kSetTimeScale, original)) {
+            SetActionError("恢复时间倍率失败：Native 调用未完成");
+            return;
+        }
+        {
+            std::lock_guard lock(g_modifierMutex);
+            g_timeScaleOwned = false;
+        }
+        {
+            std::lock_guard lock(g_snapshotMutex);
+            g_world.timeScale = original;
+        }
+        XBase::Log::Info("VI: 已恢复原始时间倍率");
+    })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
+bool WeatherAvailable() {
+    return Detail::VI::Find(kGetWeather) != nullptr &&
+        Detail::VI::Find(kSetWeather) != nullptr;
+}
+
+int GetWeatherTypes(std::uint32_t* hashes, int capacity) {
+    if (!hashes || capacity <= 0) return 0;
+    const std::vector<std::uint32_t> loaded = LoadedWeatherTypes();
+    const int count = static_cast<int>(
+        std::min<std::size_t>(loaded.size(), static_cast<std::size_t>(capacity)));
+    std::copy_n(loaded.begin(), count, hashes);
+    return count;
+}
+
+bool SetWeather(std::uint32_t weatherHash) {
+    if (Stopping()) return false;
+    if (!RequireHandlers({kGetWeather, kSetWeather})) return false;
+    const std::vector<std::uint32_t> loaded = LoadedWeatherTypes();
+    if (std::find(loaded.begin(), loaded.end(), weatherHash) == loaded.end()) {
+        SetActionError("该天气未在当前会话加载，已拒绝设置");
+        return false;
+    }
+    if (!Detail::VI::Queue([weatherHash] {
+        {
+            std::lock_guard lock(g_modifierMutex);
+            if (!g_weatherOwned) {
+                WeatherState original;
+                if (!Detail::VI::InvokeChecked(kGetWeather,
+                        &original.previous, &original.next, &original.blend) ||
+                    !std::isfinite(original.blend) ||
+                    !ReadWeatherState(original)) {
+                    SetActionError("无法读取当前天气，已拒绝修改");
+                    return;
+                }
+                g_originalWeather = original;
+                g_weatherOwned = true;
+            }
+        }
+        if (!Detail::VI::InvokeChecked(
+                kSetWeather, weatherHash, weatherHash, 0.0f, true)) {
+            SetActionError("设置天气失败：Native 调用未完成");
+            return;
+        }
+        {
+            std::lock_guard lock(g_snapshotMutex);
+            g_world.weather = weatherHash;
+            g_world.weatherNext = weatherHash;
+            g_world.weatherBlend = 0.0f;
+            g_world.weatherFrozen = true;
+            g_world.weatherValid = true;
+        }
+        XBase::Log::Info("VI: 天气已切换");
+    })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
+bool RestoreWeather() {
+    if (Stopping()) return false;
+    if (!RequireHandlers({kSetWeather})) return false;
+    WeatherState original;
+    {
+        std::lock_guard lock(g_modifierMutex);
+        if (!g_weatherOwned) {
+            ClearActionError();
+            return true;
+        }
+        original = g_originalWeather;
+    }
+    if (!Detail::VI::Queue([original] {
+        if (!Detail::VI::InvokeChecked(kSetWeather, original.previous,
+                original.next, original.blend, original.frozen)) {
+            SetActionError("恢复天气失败：Native 调用未完成");
+            return;
+        }
+        {
+            std::lock_guard lock(g_modifierMutex);
+            g_weatherOwned = false;
+        }
+        XBase::Log::Info("VI: 已恢复原始天气");
+    })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
+ProgressState GetProgressState() {
+    ProgressState result;
+    result.attributesAvailable = Detail::VI::Ready() &&
+        Detail::VI::Find(kSetRank) && Detail::VI::Find(kSetStat);
+    result.relationshipAvailable = Detail::VI::Ready() &&
+        Detail::VI::Find(kSetRelationship) &&
+        Detail::VI::Find(kSetRelationshipGrade) &&
+        Detail::VI::Find(kGetRelationship);
+    result.criminalAvailable = Detail::VI::Ready() &&
+        Detail::VI::Find(kSetCriminalScore) &&
+        Detail::VI::Find(kGetCriminalLevel) &&
+        Detail::VI::Find(kGetCriminalState) &&
+        Detail::VI::Find(kResetCriminalRecord) &&
+        Detail::VI::Find(kTransitionCriminalRecord);
+    result.cashTransactionAvailable = CashTransactionAvailable();
+    std::lock_guard lock(g_progressMutex);
+    result.cashTransactionActive = g_cashTransaction.active;
+    result.relationshipPending = g_pendingRelation >= 0;
+    result.criminalPending[0] = g_criminal[0].active;
+    result.criminalPending[1] = g_criminal[1].active;
+    const ProgressPhase phase = g_cashTransaction.active
+        ? ProgressPhase::CashPending : g_progressPhase;
+    result.state = ProgressPhaseName(phase);
+    return result;
+}
+
+bool SetCharacterAttributes(
+    int character, int health, int stamina, int melee, int focus) {
+    if (Stopping()) return false;
+    if (character < 0 || character > 1) {
+        SetActionError("角色索引无效");
+        return false;
+    }
+    const std::array<int, 4> values{
+        std::clamp(health, 0, kMaxAttributeRank),
+        std::clamp(stamina, 0, kMaxAttributeRank),
+        std::clamp(melee, 0, kMaxAttributeRank),
+        std::clamp(focus, 0, kMaxAttributeRank),
+    };
+    if (!RequireHandlers({kSetRank, kSetStat})) return false;
+    {
+        std::lock_guard lock(g_progressMutex);
+        g_progressPhase = ProgressPhase::Pending;
+    }
+    if (!Detail::VI::Queue([character, values] {
+        for (int attribute = 0; attribute < 4; ++attribute) {
+            Detail::VI::Invoke<void>(kSetRank,
+                kCharacterHashes[character], attribute, values[attribute]);
+            Detail::VI::Invoke<void>(kSetRank,
+                kCharacterHashes[character],
+                attribute + kAttributeRankOffset,
+                values[attribute]);
+            struct StatId {
+                std::uint32_t kind;
+                std::uint32_t item;
+                std::uint32_t scope;
+                std::int32_t index;
+            };
+            for (const std::uint32_t kind :
+                    {kStatKindPrimary, kStatKindSecondary}) {
+                StatId id{kind, kAttributeItems[attribute],
+                    kCharacterScopes[character], -1};
+                if (!Detail::VI::Invoke<bool>(
+                        kSetStat, &id, values[attribute])) {
+                    SetActionError("写入角色属性失败");
+                    std::lock_guard lock(g_progressMutex);
+                    g_progressPhase = ProgressPhase::Failed;
+                    return;
+                }
+            }
+        }
+        std::lock_guard lock(g_progressMutex);
+        g_progressPhase = ProgressPhase::Applied;
+        XBase::Log::Info("VI: 角色属性已提交");
+    })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
+bool SetRelationshipPoints(int points) {
+    if (Stopping()) return false;
+    points = std::clamp(points, 0, kMaxRelationshipPoints);
+    if (!RequireHandlers({kSetRelationship, kSetRelationshipGrade,
+            kGetRelationship})) {
+        return false;
+    }
+    if (!Detail::VI::Queue([points] {
+        const std::uintptr_t object = RelationshipObject();
+        if (!object || !SubmitRelationship(points, object)) {
+            SetActionError("提交伴侣关系点数失败");
+            std::lock_guard lock(g_progressMutex);
+            g_progressPhase = ProgressPhase::Failed;
+            return;
+        }
+        std::lock_guard lock(g_progressMutex);
+        g_pendingRelation = points;
+        g_relationDueAtMs = XBase::Platform::MonotonicMilliseconds() +
+            kRelationshipGradeDelayMs;
+        g_relationOwner = object;
+        g_progressPhase = ProgressPhase::Pending;
+        XBase::Log::Info("VI: 已提交伴侣关系点数，等待等级同步");
+    })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
+bool SetCriminalRecord(int character, int level) {
+    if (Stopping()) return false;
+    if (character < 0 || character > 1 ||
+        level < 0 || level > kMaxCriminalLevel) {
+        SetActionError("犯罪档案参数无效");
+        return false;
+    }
+    if (!RequireHandlers({kSetCriminalScore, kGetCriminalLevel,
+            kGetCriminalState, kResetCriminalRecord,
+            kTransitionCriminalRecord})) {
+        return false;
+    }
+    if (!Detail::VI::Queue([character, level] {
+        std::lock_guard lock(g_progressMutex);
+        if (g_criminal[character].active) return;
+        const std::uint64_t now = XBase::Platform::MonotonicMilliseconds();
+        g_criminal[character] = {true, level, 0, false, now, now};
+        g_progressPhase = ProgressPhase::Pending;
+        XBase::Log::Info("VI: 已提交犯罪档案变更，等待分步转换");
+    })) {
+        SetActionError("动作无法排入游戏线程");
+        return false;
+    }
+    ClearActionError();
+    return true;
+}
+
+bool CashTransactionAvailable() {
+    if (!Detail::VI::Ready() || !VerifiedScarlettProfile() ||
+        !HavePlayer()) {
+        return false;
+    }
+    if (!ExecutableRva(kGetLocalPlayerInventory) ||
+        !ExecutableRva(kCashBalanceRva) ||
+        !ExecutableRva(kCashGrantRva)) {
+        return false;
+    }
+    return Detail::VI::Find(kGetPlayerPed) != nullptr;
+}
+
+bool AddCashByTransaction(std::int64_t amount) {
+    if (Stopping()) return false;
+    if (amount <= 0 || amount > kMaxTransactionCash) {
+        SetActionError("交易式加现金范围是 1 到 10000000");
+        return false;
+    }
+    if (!CashTransactionAvailable()) {
+        SetActionError("当前版本不支持交易式加现金");
+        return false;
+    }
+    {
+        std::lock_guard lock(g_progressMutex);
+        if (g_cashTransaction.active) {
+            SetActionError("已有现金交易正在进行");
+            return false;
+        }
+        g_progressPhase = ProgressPhase::CashPending;
+    }
+    if (!Detail::VI::Queue([amount] {
+        {
+            std::lock_guard lock(g_progressMutex);
+            if (g_cashTransaction.active) return;
+        }
+        const Entity ped = GetPlayerPed();
+        if (!ped.IsValid()) {
+            SetActionError("本地 Ped 尚未就绪");
+            std::lock_guard lock(g_progressMutex);
+            g_progressPhase = ProgressPhase::CashFailed;
+            return;
+        }
+        InventoryApi api;
+        const char* error = nullptr;
+        if (!BuildInventoryApi(api, &error)) {
+            SetActionError(error ? error : "现金库存不可用");
+            std::lock_guard lock(g_progressMutex);
+            g_progressPhase = ProgressPhase::CashFailed;
+            return;
+        }
+        void* owner = api.getLocalPlayerInventory();
+        if (!owner) {
+            SetActionError("本地玩家库存尚未就绪");
+            std::lock_guard lock(g_progressMutex);
+            g_progressPhase = ProgressPhase::CashFailed;
+            return;
+        }
+        CashTransactionWork work;
+        work.active = true;
+        work.ped = ped;
+        work.owner = owner;
+        work.remaining = amount;
+        work.submittedAtMs = XBase::Platform::MonotonicMilliseconds();
+        if (!SubmitCashBatch(work)) {
+            SetActionError("提交现金奖励交易失败");
+            std::lock_guard lock(g_progressMutex);
+            g_progressPhase = ProgressPhase::CashFailed;
+            return;
+        }
+        {
+            std::lock_guard lock(g_progressMutex);
+            g_cashTransaction = work;
+            g_progressPhase = ProgressPhase::CashPending;
+        }
+        char message[128]{};
+        std::snprintf(message, sizeof(message),
+            "VI: 现金奖励交易 %u 已提交，等待余额确认",
+            work.transaction);
+        XBase::Log::Info(message);
+    })) {
+        std::lock_guard lock(g_progressMutex);
+        g_progressPhase = ProgressPhase::CashFailed;
         SetActionError("动作无法排入游戏线程");
         return false;
     }

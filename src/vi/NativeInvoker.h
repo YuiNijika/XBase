@@ -79,6 +79,9 @@ bool CallHandler(std::uint64_t hash, Handler handler, CallContext* context) noex
 bool Initialize(bool allowUnknownProfile);
 bool Shutdown();
 [[nodiscard]] bool Ready();
+// 游戏主映像（例如 victory-image-*.dll）可能晚于注入加载；启动期先等它就绪
+// 再探测，避免在 exe 主模块上误判版本后必须手动重新初始化。
+[[nodiscard]] bool GameImageReady();
 [[nodiscard]] bool HookInstalled();
 [[nodiscard]] std::uintptr_t ImageBase();
 [[nodiscard]] std::size_t HandlerCount();

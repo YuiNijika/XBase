@@ -799,6 +799,11 @@ bool Ready() {
     return g_ready.load(std::memory_order_acquire);
 }
 
+bool GameImageReady() {
+    const GameProfile* matched = nullptr;
+    return FindProfileModule(matched) != nullptr;
+}
+
 bool HookInstalled() {
     return g_runtime.hookInstalled;
 }

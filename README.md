@@ -71,6 +71,33 @@ build/bin/Release/XBase/Library/*.dll    共享运行时
 
 同步只在全部 Release 目标通过产物核验后执行，不会用旧库顶替缺失库。
 
+## GTA VI 后端
+
+`XBase::VI` 是 GTA VI 的 x64 能力层，源码位于 `src/vi`，构建入口为：
+
+```bat
+BuildVI.bat Release --no-pause
+```
+
+产物 `build/bin/vi/XBaseVI.lib` 会同步到 `../XMenu/lib`，公共头同步到 `../XMenu/include/XBase`。VI 不使用 plugin-sdk、ImGui 或 ASI 入口，只依赖 Win32、PE 特征扫描与游戏脚本线程 Hook。
+
+| 能力 | 入口 |
+| --- | --- |
+| Native 调用与脚本线程队列 | `src/vi/NativeInvoker.h` |
+| 玩家生命、无敌、通缉、体力倍率 | `include/XBase/VI.h` |
+| 防护开关、护甲、最高通缉上限 | `include/XBase/VI.h` |
+| 现金与武器库存 | `include/XBase/VI.h` |
+| 载具状态、外观与车型生成 | `include/XBase/VI.h` |
+| 载具燃油、氮气部件 | `include/XBase/VI.h` |
+| 分阶段传送与收藏地点 | `include/XBase/VI.h` |
+| 角色属性、伴侣关系、犯罪档案、交易式现金 | `include/XBase/VI.h` |
+| 世界时钟、时间倍率、天气 | `include/XBase/VI.h` |
+| 网页桥接 | `src/vi/VIWebBridge.cpp` |
+
+载具目录由 `src/vi/vehicle_catalog.inc` 提供，模型键为 64 位，跨 WebView 传输时使用十六进制字符串。持久开关由 XBase 在 `Refresh()` 中重发，换 Ped、换载具或卸载时恢复原状态。
+
+防护、氮气和传送使用独立的高速 tick：`Refresh()` 在需要时每 16 毫秒排队一次瞬时动作，快照仍按 400 毫秒节流。穿墙在菜单可见、游戏失去焦点或传送进行中时暂停输入，但保留冻结与碰撞状态。分阶段传送会请求碰撞、查询地面高度、连续确认就绪后移动，并在移动后回读坐标；超时、换实体或取消都会清理加载焦点。收藏地点写入 `%LOCALAPPDATA%\XBase\XMenuVI\locations.txt`。角色进度与交易式现金在游戏线程分步提交并回读确认，卸载时中止未完成批次。
+
 ## 发布形态
 
 XBase 一次安装，此后**每个模组只发一个 `<mod>.asi`**，同一个文件在三个游戏版本上通用，版本差异由 Bootstrap 加载的 `XBase{ver}.dll` 承担。
