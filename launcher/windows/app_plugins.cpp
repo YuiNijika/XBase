@@ -223,15 +223,22 @@ std::filesystem::path ResolveWorkingDirectory(
 
 std::filesystem::path ResolveDataDirectory(
     const Json& args,
-    const std::filesystem::path& working
+    const std::filesystem::path& game
 ) {
+    const auto default_directory = [&]() {
+        if (!game.empty()) {
+            return game.parent_path() / L"data";
+        }
+        return std::filesystem::path(L"data");
+    };
+
     const std::string value = OptionalStringField(args, "dataDirectory");
     if (value.empty()) {
-        return working / L"data";
+        return default_directory();
     }
     auto directory = PathFromString(value);
     if (directory.empty()) {
-        return working / L"data";
+        return default_directory();
     }
 
     const std::wstring name = LowerWide(directory.filename().wstring());
@@ -252,14 +259,13 @@ std::filesystem::path ResolveDataDirectory(
 
 std::filesystem::path ResolveCacheDirectory(
     const Json& args,
-    const VictorySelection& selection,
-    const std::filesystem::path& working
+    const std::filesystem::path& game
 ) {
     const auto default_directory = [&]() {
-        if (!selection.builtin && !selection.path.empty()) {
-            return selection.path.parent_path() / L"cache";
+        if (!game.empty()) {
+            return game.parent_path() / L"cache";
         }
-        return working / L"cache";
+        return std::filesystem::path(L"cache");
     };
 
     const std::string value = OptionalStringField(args, "cacheDirectory");
@@ -835,8 +841,8 @@ Json InspectGta6(const Json& args) {
     const auto selection = ResolveVictory(args);
     const auto victory = selection.path;
     const auto working = ResolveWorkingDirectory(args, selection, game);
-    const auto data = ResolveDataDirectory(args, working);
-    const auto cache = ResolveCacheDirectory(args, selection, working);
+    const auto data = ResolveDataDirectory(args, game);
+    const auto cache = ResolveCacheDirectory(args, game);
 
     const bool victory_exists = IsExistingFile(victory);
     const bool game_exists = IsExistingFile(game);
@@ -965,8 +971,8 @@ Json LaunchGta6(const Json& args) {
     const auto selection = ResolveVictory(args);
     const auto victory = selection.path;
     const auto working = ResolveWorkingDirectory(args, selection, game);
-    const auto data = ResolveDataDirectory(args, working);
-    const auto cache = ResolveCacheDirectory(args, selection, working);
+    const auto data = ResolveDataDirectory(args, game);
+    const auto cache = ResolveCacheDirectory(args, game);
 
     if (!IsExistingFile(victory) || !IsVictoryExecutable(victory)) {
         throw KSMHostException(

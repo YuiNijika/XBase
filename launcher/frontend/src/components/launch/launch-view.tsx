@@ -485,6 +485,10 @@ function Gta6GameView({
     inspectionFresh && inspection.data
       ? inspection.data.cacheDirectory
       : ""
+  const resolvedData =
+    inspectionFresh && inspection.data
+      ? inspection.data.dataDirectory
+      : ""
 
   async function browseVictory() {
     if (!runtime.available) {
@@ -844,19 +848,23 @@ function Gta6GameView({
               id="data-directory"
               label="数据目录"
               value={value.dataDirectory}
-              placeholder={
-                customVictory
-                  ? "可选 · 留空使用运行时目录 data"
-                  : "可选 · 留空使用启动器 data"
-              }
+              placeholder="可选 · 留空使用游戏目录 data"
               onBrowse={() => void browseDataDirectory()}
               onChange={(dataDirectory) => onPatchGta6({ dataDirectory })}
             />
+            {resolvedData ? (
+              <p className="lx-path-note" title={resolvedData}>
+                实际数据：{resolvedData}
+                {inspection.data?.dataDirectoryExists
+                  ? ""
+                  : "（启动时创建）"}
+              </p>
+            ) : null}
             <PathRow
               id="cache-directory"
               label="缓存目录"
               value={value.cacheDirectory}
-              placeholder="可选 · 留空按运行时自动选择"
+              placeholder="可选 · 留空使用游戏目录 cache"
               onBrowse={() => void browseCacheDirectory()}
               onChange={(cacheDirectory) => onPatchGta6({ cacheDirectory })}
               onReset={
@@ -875,10 +883,11 @@ function Gta6GameView({
             ) : null}
           </div>
           <p className="lx-column-note">
-            默认使用启动器内置的 VIctory；数据目录留空时使用运行时目录的
-            data，选择 victory-fg 会自动匹配其中的 data 子目录。缓存目录留空时，
-            内置 VIctory 使用启动器目录的 cache，自定义 victory.exe 使用其所在目录的
-            cache。旧存档与设置不会自动复制，F1 菜单设置只影响本次运行。
+            默认使用启动器内置的 VIctory；数据目录留空时使用游戏目录下的
+            data，也可以选择旧的 victory-fg\data 或其它目录，选择 victory-fg
+            会自动匹配其中的 data 子目录。缓存目录留空时使用游戏目录下的
+            cache，也可以选择其它目录，选择 victory-fg 会自动匹配其中的
+            cache 子目录。旧存档与设置不会自动复制，F1 菜单设置只影响本次运行。
           </p>
         </div>
 
