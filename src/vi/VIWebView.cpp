@@ -64,6 +64,7 @@ struct State {
     bool visible = false;
     bool environmentRequested = false;
     bool environmentInFlight = false;
+    bool controllerInFlight = false;
     bool shutdownPending = false;
     bool failed = false;
     bool runtimeChecked = false;
@@ -81,6 +82,8 @@ struct State {
 Runtime g_runtime;
 State g_state;
 thread_local bool t_comInitialized = false;
+
+void ReleaseController();
 
 std::wstring Wide(const std::string& value) {
     return XBase::Platform::Utf8ToWide(value);
@@ -119,12 +122,29 @@ bool LoadRuntime() {
     const std::string base = XBase::Platform::XBaseDirectory();
     const std::string module = XBase::Platform::CurrentModuleDirectory();
     const std::string game = XBase::Platform::GameDirectory();
+    std::string victoryGame;
+    {
+        wchar_t buffer[32768]{};
+        const DWORD length = GetEnvironmentVariableW(
+            L"VICTORY_GAME_DIR", buffer,
+            static_cast<DWORD>(std::size(buffer)));
+        if (length > 0 && length < std::size(buffer)) {
+            victoryGame = XBase::Platform::WideToUtf8(
+                std::wstring(buffer, length));
+            if (!victoryGame.empty() &&
+                victoryGame.back() != '\\' && victoryGame.back() != '/') {
+                victoryGame += '\\';
+            }
+        }
+    }
     const std::string candidates[] = {
         base + "Library\\WebView2Loader64.dll",
         module + "WebView2Loader64.dll",
         module + "WebView2Loader.dll",
         game + "WebView2Loader64.dll",
         game + "WebView2Loader.dll",
+        victoryGame + "XBase\\Library\\WebView2Loader64.dll",
+        victoryGame + "WebView2Loader64.dll",
     };
 
     HMODULE loader = nullptr;
@@ -337,9 +357,11 @@ public:
         HRESULT errorCode,
         ICoreWebView2Controller* controller) override {
         g_state.environmentInFlight = false;
+        g_state.controllerInFlight = false;
         if (g_state.shutdownPending) {
-            g_state.shutdownPending = false;
             if (controller) controller->Close();
+            g_state.shutdownPending = false;
+            ReleaseController();
             return S_OK;
         }
         if (FAILED(errorCode) || !controller) {
@@ -355,6 +377,9 @@ public:
 
         ICoreWebView2* webview = nullptr;
         if (FAILED(g_state.controller->get_CoreWebView2(&webview)) || !webview) {
+            g_state.controller->Close();
+            g_state.controller->Release();
+            g_state.controller = nullptr;
             SetError("无法获取 WebView2 实例");
             return S_OK;
         }
@@ -423,11 +448,13 @@ public:
         if (g_state.shutdownPending) {
             g_state.shutdownPending = false;
             g_state.environmentInFlight = false;
+            g_state.controllerInFlight = false;
             g_state.environmentRequested = false;
             return S_OK;
         }
         if (FAILED(errorCode) || !environment) {
             g_state.environmentInFlight = false;
+            g_state.controllerInFlight = false;
             g_state.environmentRequested = false;
             SetError("WebView2 环境创建失败，请确认已安装 WebView2 Runtime");
             return S_OK;
@@ -436,16 +463,27 @@ public:
         g_state.environment->AddRef();
         if (!g_state.hostWindow || !IsWindow(g_state.hostWindow)) {
             g_state.environmentInFlight = false;
+            g_state.controllerInFlight = false;
             SetError("WebView2 宿主窗口已失效");
+            if (g_state.shutdownPending) {
+                g_state.shutdownPending = false;
+                ReleaseController();
+            }
             return S_OK;
         }
         auto* handler = new ControllerCompletedHandler();
+        g_state.controllerInFlight = true;
         const HRESULT result =
             g_state.environment->CreateCoreWebView2Controller(g_state.hostWindow, handler);
         handler->Release();
         if (FAILED(result)) {
             g_state.environmentInFlight = false;
+            g_state.controllerInFlight = false;
             SetError("WebView2 控制器创建请求失败");
+            if (g_state.shutdownPending) {
+                g_state.shutdownPending = false;
+                ReleaseController();
+            }
         }
         return S_OK;
     }
@@ -521,6 +559,20 @@ bool Initialize(
         return false;
     }
     if (g_state.controller) return true;
+    if (g_state.environmentInFlight || g_state.controllerInFlight) {
+        // 关闭后立刻重开时，旧回调仍在路上。这里取消待关闭标记并更新
+        // 页面参数，让回调继续在当前宿主上完成初始化，避免新请求与旧
+        // 回调互相释放环境。
+        g_state.shutdownPending = false;
+        g_state.hostWindow = hostWindow;
+        g_state.pageDirectory = pageDirectory;
+        g_state.pageFile = pageFile.empty() ? "ui.html" : pageFile;
+        g_state.pageUrl = "https://xmenu.local/" + g_state.pageFile;
+        g_state.error.clear();
+        g_state.failed = false;
+        MapFolder("xmenu.local", pageDirectory);
+        return true;
+    }
     if (!IsRuntimeAvailable()) {
         SetError("WebView2 Runtime 不可用");
         return false;
@@ -569,8 +621,26 @@ bool Initialize(
 void Shutdown() {
     g_state.visible = false;
     g_state.shutdownPending = true;
-    if (g_state.environmentInFlight) {
-        // 环境回调到达后自行释放，避免在 COM 回调中销毁正在创建的控制器。
+    if (g_state.environmentInFlight || g_state.controllerInFlight) {
+        // 回调可能落在同一个消息队列里。卸载时短暂泵消息，等回调自行
+        // 释放控制器；否则 DLL 先被卸载，回调再进来就会崩溃。
+        const ULONGLONG deadline = GetTickCount64() + 3000;
+        MSG message{};
+        while ((g_state.environmentInFlight || g_state.controllerInFlight) &&
+            GetTickCount64() < deadline) {
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+            Sleep(1);
+        }
+        if (g_state.environmentInFlight || g_state.controllerInFlight) {
+            XBase::Log::Warn(
+                "VIWebView: 等待 WebView2 回调超时，DLL 卸载可能不安全");
+            return;
+        }
+        g_state.shutdownPending = false;
+        ReleaseController();
         return;
     }
     g_state.shutdownPending = false;

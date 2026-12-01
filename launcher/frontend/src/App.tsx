@@ -61,7 +61,10 @@ function gameConfigKey(game: GameProfile | null): string {
 
 function hasLaunchPaths(game: GameProfile): boolean {
   return Boolean(
-    game.gamePath.trim() && game.gta6?.victoryPath.trim(),
+    game.gamePath.trim() &&
+      game.gta6 &&
+      (game.gta6.victorySource !== "custom" ||
+        game.gta6.victoryPath.trim()),
   )
 }
 
@@ -250,7 +253,7 @@ export default function App() {
     }
     const data = await inspectTarget(activeGame)
     if (data?.ready) {
-      pushNotice("success", "路径检测通过", "主程序与工作目录均已找到。")
+      pushNotice("success", "路径检测通过", "游戏主程序与工作目录均已找到。")
     } else if (data) {
       pushNotice("error", "路径尚未就绪", "请按检查结果补全配置。")
     }
@@ -283,7 +286,7 @@ export default function App() {
     }
     const confirmed = await confirmAction(
       "恢复默认配置",
-      "将把 GTA6 的主程序、VIctory 运行时与渲染档位恢复为默认值。",
+      "将把 GTA6 主程序与渲染档位恢复为默认值，并切换回启动器内置的 VIctory。",
     )
     if (!confirmed) {
       return

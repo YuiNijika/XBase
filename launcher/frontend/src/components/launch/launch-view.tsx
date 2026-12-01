@@ -1,9 +1,8 @@
 import {
   AlertTriangle,
+  ArrowUpRight,
   CheckCircle2,
   ChevronDown,
-  ChevronRight,
-  Circle,
   FolderOpen,
   LoaderCircle,
   Play,
@@ -12,12 +11,14 @@ import {
   Save,
   Wrench,
 } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useState } from "react"
 
 import { defaultWorkingDirectory } from "@/lib/games"
+import { parentDirectory } from "@/lib/path-utils"
 import {
   detectPaths,
   formatError,
+  pickDirectory,
   pickExecutable,
   pickGameDirectory,
 } from "@/lib/runtime"
@@ -72,26 +73,33 @@ const DLSS_MODES: Array<{
 const PROFILES: Array<{
   value: LaunchProfile
   label: string
+  short: string
   description: string
 }> = [
   {
     value: "fsr",
     label: "FSR3 帧生成",
+    short: "固定 2× · 不依赖 HAGS",
     description: "AMD FidelityFX 插帧，固定 2×，不依赖 HAGS",
   },
   {
     value: "dlss",
     label: "DLSS 帧生成",
+    short: "2×–6× · 需要 HAGS",
     description: "RTX 显卡，支持 2×–6×，需要 HAGS",
   },
 ]
 
 const MISSING_LABELS: Record<string, string> = {
-  "victory.exe": "VIctory 启动器",
+  "victory.exe": "内置 VIctory 运行时",
+  "builtin victory.exe": "启动器内置 victory.exe",
   "game_scarlett_master.exe": "GTA6 主程序",
   "game executable": "游戏主程序",
-  "working directory": "工作目录",
-  "victory.exe filename": "VIctory 文件名应为 victory.exe",
+  "working directory": "游戏目录",
+  "data directory": "数据目录",
+  "cache directory": "缓存目录",
+  "victory.exe filename": "内置运行时文件名应为 victory.exe",
+  "builtin victory.exe filename": "内置运行时文件名应为 victory.exe",
   "game_scarlett_master.exe filename":
     "游戏文件名应为 game_scarlett_master.exe",
   "executable filename": "主程序文件名无效",
@@ -112,16 +120,101 @@ function formatCheckedAt(timestamp: number | null): string {
   }).format(timestamp)
 }
 
+function fileName(value: string): string {
+  const trimmed = value.trim()
+  if (!trimmed) {
+    return ""
+  }
+  const parts = trimmed.split(/[\\/]/)
+  return parts[parts.length - 1] || trimmed
+}
+
+function nestedDirectorySelection(value: string, child: string): string {
+  const trimmed = value.trim().replace(/[\\/]+$/, "")
+  if (!trimmed) {
+    return ""
+  }
+  const parts = trimmed.split(/[\\/]/)
+  const last = parts[parts.length - 1]?.toLowerCase()
+  return last === child ? trimmed : `${trimmed}\\${child}`
+}
+
+function dataDirectorySelection(value: string): string {
+  return nestedDirectorySelection(value, "data")
+}
+
+function cacheDirectorySelection(value: string): string {
+  return nestedDirectorySelection(value, "cache")
+}
 
 function isRuntimePending(runtime: RuntimeInfo): boolean {
   return runtime.platform === "检测中"
 }
 
+function PathRow({
+  id,
+  label,
+  value,
+  placeholder,
+  onBrowse,
+  onChange,
+  onReset,
+}: {
+  id: string
+  label: string
+  value: string
+  placeholder: string
+  onBrowse: () => void
+  onChange: (value: string) => void
+  onReset?: () => void
+}) {
+  return (
+    <div className="lx-path-row" data-reset={onReset ? "true" : undefined}>
+      <label className="lx-path-label" htmlFor={id}>
+        {label}
+      </label>
+      <input
+        id={id}
+        className="lx-path-input"
+        type="text"
+        value={value}
+        placeholder={placeholder}
+        title={value}
+        onChange={(event) => onChange(event.currentTarget.value)}
+        autoComplete="off"
+        autoCorrect="off"
+        spellCheck={false}
+      />
+      {onReset ? (
+        <button
+          type="button"
+          className="lx-path-browse"
+          onClick={onReset}
+          title={`恢复默认${label}`}
+          aria-label={`恢复默认${label}`}
+        >
+          <RotateCcw size={13} strokeWidth={1.8} aria-hidden="true" />
+        </button>
+      ) : null}
+      <button
+        type="button"
+        className="lx-path-browse"
+        onClick={onBrowse}
+        title={`浏览${label}`}
+        aria-label={`浏览${label}`}
+      >
+        <FolderOpen size={14} strokeWidth={1.8} aria-hidden="true" />
+      </button>
+    </div>
+  )
+}
+
 function hasLaunchPaths(game: GameProfile): boolean {
   return Boolean(
     game.gamePath.trim() &&
-      game.workingDirectory.trim() &&
-      game.gta6?.victoryPath.trim(),
+      game.gta6 &&
+      (game.gta6.victorySource !== "custom" ||
+        game.gta6.victoryPath.trim()),
   )
 }
 
@@ -140,15 +233,15 @@ function launchStatus(
     return "正在连接"
   }
   if (!runtime.available) {
-    return "浏览器预览"
+    return "尚未连接宿主"
   }
   if (checking) {
     return "正在校验"
   }
   if (!configured) {
-    return "选择游戏目录"
+    return "尚未选择游戏目录"
   }
-  return ready ? "可以启动" : "需要配置"
+  return ready ? "可以启动" : "仍有项目未就绪"
 }
 
 function launchButtonLabel(
@@ -185,246 +278,127 @@ function launchButtonLabel(
 
 type CheckTone = "ok" | "warn" | "pending"
 
-function CheckRow({
-  icon: Icon,
-  label,
-  detail,
-  tone,
-}: {
-  icon: typeof Play
+type LaunchCheck = {
+  index: string
   label: string
   detail: string
   tone: CheckTone
-}) {
-  const Mark =
-    tone === "ok"
-      ? CheckCircle2
-      : tone === "warn"
-        ? AlertTriangle
-        : Circle
-
-  return (
-    <li className="launch-check" data-tone={tone}>
-      <span className="launch-check-icon" aria-hidden="true">
-        <Icon size={15} strokeWidth={1.8} />
-      </span>
-      <span className="launch-check-copy">
-        <strong>{label}</strong>
-        <span>{detail}</span>
-      </span>
-      <Mark className="launch-check-mark" size={15} strokeWidth={2} aria-hidden="true" />
-    </li>
-  )
+  state?: string
 }
 
-function CheckPanel({
-  game,
-  inspection,
-  inspectionFresh,
-  runtime,
-  onInspect,
-}: {
-  game: GameProfile
-  inspection: InspectionState
-  inspectionFresh: boolean
-  runtime: RuntimeInfo
-  onInspect: () => void
-}) {
-  const checking = inspection.status === "checking"
+const TONE_TEXT: Record<CheckTone, string> = {
+  ok: "就绪",
+  warn: "缺失",
+  pending: "等待",
+}
+
+function buildLaunchChecks(
+  game: GameProfile,
+  runtime: RuntimeInfo,
+  inspection: InspectionState,
+  inspectionFresh: boolean,
+): LaunchCheck[] {
   const runtimePending = isRuntimePending(runtime)
-  const hasData = inspectionFresh && inspection.data !== null
-  const data = hasData ? inspection.data : null
-  const isGta6 = Boolean(game.gta6)
-  const configured = hasLaunchPaths(game)
-
-  const checks = isGta6
-    ? [
-        runtime.available,
-        Boolean(data?.victoryExists && data?.executableNameValid),
-        Boolean(data?.gameExists && data?.gameNameValid),
-        Boolean(data?.workingDirectoryExists),
-      ]
-    : [
-        runtime.available,
-        Boolean(data?.gameExists),
-        Boolean(data?.workingDirectoryExists),
-      ]
-  const passedChecks = hasData ? checks.filter(Boolean).length : 0
-  const totalChecks = checks.length
-  const missing = hasData ? inspection.data?.missing ?? [] : []
-
-  return (
-    <aside className="panel launch-check-panel" aria-labelledby="check-title">
-      <div className="launch-check-head">
-        <h2 id="check-title">启动检查</h2>
-        <span className="launch-check-count">
-          {hasData ? `${passedChecks} / ${totalChecks}` : `0 / ${totalChecks}`}
-        </span>
-      </div>
-
-      <ul className="launch-check-list">
-        <CheckRow
-          icon={RefreshCw}
-          label="Kasumi 宿主"
-          detail={
-            runtimePending
-              ? "正在连接 Kasumi 宿主"
-              : runtime.available
-                ? `${runtime.platform} · v${runtime.appVersion}`
-                : "浏览器预览模式"
-          }
-          tone={
-            runtime.available ? "ok" : runtimePending ? "pending" : "warn"
-          }
-        />
-        {isGta6 ? (
-          <CheckRow
-            icon={Play}
-            label="VIctory 运行时"
-            detail={
-              data
-                ? data.victoryExists
-                  ? game.gta6?.victoryPath ?? ""
-                  : "未找到 victory.exe"
-                : "等待路径检测"
-            }
-            tone={
-              data ? (data.victoryExists ? "ok" : "warn") : "pending"
-            }
-          />
-        ) : null}
-        <CheckRow
-          icon={Play}
-          label={isGta6 ? "GTA6 主程序" : "游戏主程序"}
-          detail={
-            data
-              ? data.gameExists
-                ? game.gamePath
-                : isGta6
-                  ? "未找到 game_scarlett_master.exe"
-                  : "未找到主程序"
-              : "等待路径检测"
-          }
-          tone={data ? (data.gameExists ? "ok" : "warn") : "pending"}
-        />
-        <CheckRow
-          icon={FolderOpen}
-          label="运行时工作目录"
-          detail={
-            data
-              ? data.workingDirectoryExists
-                ? game.workingDirectory
-                : "工作目录不存在"
-              : "等待路径检测"
-          }
-          tone={
-            data
-              ? data.workingDirectoryExists
-                ? "ok"
-                : "warn"
-              : "pending"
-          }
-        />
-      </ul>
-
-      {inspection.error ? (
-        <div className="launch-alert" role="alert">
-          <AlertTriangle size={16} aria-hidden="true" />
-          <span>{inspection.error}</span>
-        </div>
-      ) : null}
-
-      {missing.length > 0 ? (
-        <div className="launch-alert" role="alert">
-          <AlertTriangle size={16} aria-hidden="true" />
-          <span>缺少 {missing.map(missingLabel).join("、")}</span>
-        </div>
-      ) : null}
-
-      {!configured ? (
-        <p className="launch-hint">
-          先选择游戏根目录，启动器会自动查找运行库与游戏主程序。
-        </p>
-      ) : null}
-
-      <div className="launch-check-foot">
-        <button
-          type="button"
-          className="button"
-          onClick={onInspect}
-          disabled={!runtime.available || checking}
-        >
-          <RefreshCw
-            className={checking ? "spin" : ""}
-            size={16}
-            aria-hidden="true"
-          />
-          {checking ? "检测中" : "重新检测"}
-        </button>
-      </div>
-    </aside>
+  const data = inspectionFresh ? inspection.data : null
+  const customVictory = game.gta6?.victorySource === "custom"
+  const victoryReady = Boolean(
+    data?.victoryExists && data?.executableNameValid,
   )
-}
+  const gameReady = Boolean(data?.gameExists && data?.gameNameValid)
+  const dataDirectoryReady = Boolean(data?.dataDirectory)
+  const cacheDirectoryReady = Boolean(data?.cacheDirectory)
 
-function PathField({
-  id,
-  label,
-  description,
-  value,
-  placeholder,
-  onBrowse,
-  onChange,
-}: {
-  id: string
-  label: string
-  description?: string
-  value: string
-  placeholder?: string
-  onBrowse: () => void
-  onChange: (value: string) => void
-}) {
-  return (
-    <label className="field" htmlFor={id}>
-      <span className="field-label">{label}</span>
-      <span className="field-control">
-        <FolderOpen size={16} strokeWidth={1.8} aria-hidden="true" />
-        <input
-          id={id}
-          className="text-input"
-          type="text"
-          value={value}
-          placeholder={placeholder}
-          onChange={(event) => onChange(event.currentTarget.value)}
-          autoComplete="off"
-          autoCorrect="off"
-          spellCheck={false}
-        />
-        <button type="button" className="field-action" onClick={onBrowse}>
-          浏览
-        </button>
-      </span>
-      {description ? <span className="field-hint">{description}</span> : null}
-    </label>
-  )
+  return [
+    {
+      index: "01",
+      label: "Kasumi 宿主",
+      detail: runtimePending
+        ? "正在连接…"
+        : runtime.available
+          ? `${runtime.platform} · v${runtime.appVersion}`
+          : "浏览器预览模式",
+      tone: runtime.available ? "ok" : "pending",
+      state: runtime.available
+        ? "就绪"
+        : runtimePending
+          ? "连接中"
+          : "预览",
+    },
+    {
+      index: "02",
+      label: customVictory ? "自定义 VIctory" : "内置 VIctory",
+      detail: data
+        ? victoryReady
+          ? data.victoryPath ||
+            (customVictory ? "已选择 victory.exe" : "启动器内置 victory.exe")
+          : customVictory
+            ? "自定义 victory.exe 不存在"
+            : "启动器目录缺少 victory.exe"
+        : customVictory
+          ? "等待路径检测"
+          : "随启动器一起提供",
+      tone: data ? (victoryReady ? "ok" : "warn") : "pending",
+    },
+    {
+      index: "03",
+      label: "GTA6 主程序",
+      detail: data
+        ? gameReady
+          ? "game_scarlett_master.exe"
+          : "未找到主程序"
+        : "等待路径检测",
+      tone: data ? (gameReady ? "ok" : "warn") : "pending",
+    },
+    {
+      index: "04",
+      label: "数据目录",
+      detail: data
+        ? dataDirectoryReady
+          ? data.dataDirectoryExists
+            ? data.dataDirectory
+            : `${data.dataDirectory}（启动时创建）`
+          : "没有可用的数据目录"
+        : "等待路径检测",
+      tone: data
+        ? dataDirectoryReady
+          ? "ok"
+          : "warn"
+        : "pending",
+    },
+    {
+      index: "05",
+      label: "缓存目录",
+      detail: data
+        ? cacheDirectoryReady
+          ? data.cacheDirectoryExists
+            ? data.cacheDirectory
+            : `${data.cacheDirectory}（启动时创建）`
+          : "没有可用的缓存目录"
+        : "等待路径检测",
+      tone: data
+        ? cacheDirectoryReady
+          ? "ok"
+          : "warn"
+        : "pending",
+    },
+  ]
 }
 
 function SaveBar({
   dirty,
   saving,
   hint,
-  stuck,
   onSave,
   onReset,
 }: {
   dirty: boolean
   saving: boolean
   hint: string
-  stuck: boolean
   onSave: () => void
   onReset: () => void
 }) {
   return (
-    <footer className="save-bar" data-stuck={stuck ? "true" : "false"}>
+    <footer className="save-bar">
       <div className="save-bar-copy">
         <strong>{dirty ? "参数已修改" : "参数已保存"}</strong>
         <span>{dirty ? "保存后会重新检测路径。" : hint}</span>
@@ -453,158 +427,6 @@ function SaveBar({
   )
 }
 
-
-function LaunchStage({
-  game,
-  runtime,
-  inspection,
-  inspectionFresh,
-  dirty,
-  launching,
-  menuLoading,
-  menuLoadedPid,
-  onLaunch,
-  onLoadMenu,
-}: {
-  game: GameProfile
-  runtime: RuntimeInfo
-  inspection: InspectionState
-  inspectionFresh: boolean
-  dirty: boolean
-  launching: boolean
-  menuLoading: boolean
-  menuLoadedPid: number | null
-  onLaunch: () => void
-  onLoadMenu: () => void
-}) {
-  const value = game.gta6
-  const frameGen =
-    value?.profile === "fsr" ? "FSR3 · 2×" : `DLSS · ${value?.frameGen ?? 2}×`
-  const upscale =
-    value?.dlssMode === "off"
-      ? "关闭"
-      : (value?.dlssMode ?? "balanced").toUpperCase()
-  const ready =
-    inspectionFresh &&
-    inspection.status === "ready" &&
-    inspection.data?.ready === true
-  const checking = inspection.status === "checking"
-  const configured = hasLaunchPaths(game)
-  const status = launchStatus(
-    runtime,
-    inspection,
-    inspectionFresh,
-    configured,
-  )
-
-  return (
-    <section className="panel launch-summary" aria-labelledby="stage-title">
-      <div className="launch-summary-head">
-        <div>
-          <h2 id="stage-title">启动游戏</h2>
-          <p>Vice City · Leonida</p>
-        </div>
-        <span className="launch-state" data-ready={ready ? "true" : "false"}>
-          <span aria-hidden="true" />
-          {status}
-        </span>
-      </div>
-
-      <dl className="launch-facts">
-        <div>
-          <dt>游戏主程序</dt>
-          <dd title={game.gamePath}>{game.gamePath || "尚未选择"}</dd>
-        </div>
-        <div>
-          <dt>VIctory 运行时</dt>
-          <dd title={value?.victoryPath}>{value?.victoryPath || "尚未选择"}</dd>
-        </div>
-        <div>
-          <dt>工作目录</dt>
-          <dd title={game.workingDirectory}>{game.workingDirectory || "按运行时自动推导"}</dd>
-        </div>
-        <div>
-          <dt>渲染档位</dt>
-          <dd>
-            {frameGen} · {upscale} 升频
-          </dd>
-        </div>
-      </dl>
-
-      <p className="launch-hint">
-        启动时会先保存当前参数，再由 VIctory 拉起游戏。进入游戏后按 M
-        打开菜单；也可以在游戏运行后点“加载修改器”单独注入。
-      </p>
-
-      <div className="launch-actions">
-        <button
-          type="button"
-          className="launch-primary"
-          disabled={
-            isRuntimePending(runtime) ||
-            !runtime.available ||
-            !configured ||
-            launching ||
-            checking
-          }
-          onClick={onLaunch}
-        >
-          {launching ? (
-            <LoaderCircle className="spin" size={16} strokeWidth={2.2} />
-          ) : (
-            <Play size={15} fill="currentColor" strokeWidth={1.6} />
-          )}
-          <span>
-            {launchButtonLabel(
-              game,
-              runtime,
-              inspection,
-              inspectionFresh,
-              configured,
-              launching,
-            )}
-          </span>
-          <ChevronRight size={15} strokeWidth={2} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="launch-secondary"
-          disabled={
-            isRuntimePending(runtime) ||
-            !runtime.available ||
-            !configured ||
-            launching ||
-            menuLoading
-          }
-          onClick={onLoadMenu}
-        >
-          {menuLoading ? (
-            <LoaderCircle className="spin" size={15} strokeWidth={2.1} />
-          ) : menuLoadedPid ? (
-            <CheckCircle2 size={15} strokeWidth={2} />
-          ) : (
-            <Wrench size={15} strokeWidth={1.9} />
-          )}
-          <span>
-            {menuLoading
-              ? "正在加载…"
-              : menuLoadedPid
-                ? "修改器已加载"
-                : "加载修改器"}
-          </span>
-        </button>
-      </div>
-
-      <p className="launch-meta">
-        检测于 {formatCheckedAt(inspection.checkedAt)}
-        {ready ? " · 启动链路已就绪" : ""}
-        {menuLoadedPid ? " · XMenu 已加载，游戏内按 M" : ""}
-        {dirty ? " · 参数有改动，启动前会自动保存" : ""}
-      </p>
-    </section>
-  )
-}
-
 function Gta6GameView({
   game,
   inspection,
@@ -625,38 +447,46 @@ function Gta6GameView({
   onNotify,
 }: LaunchViewProps & { game: GameProfile }) {
   const [detecting, setDetecting] = useState(false)
-  const [settingsReached, setSettingsReached] = useState(false)
-  const settingsRef = useRef<HTMLDivElement | null>(null)
   const value = game.gta6
-  const hasValue = Boolean(value)
-
-  useEffect(() => {
-    const node = settingsRef.current
-    if (!node) {
-      return
-    }
-    const scrollRoot = node.closest<HTMLElement>(".app-main")
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        setSettingsReached(entry.isIntersecting)
-      },
-      {
-        root: scrollRoot,
-        threshold: 0,
-        rootMargin: "-38% 0px -38% 0px",
-      },
-    )
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [hasValue])
 
   if (!value) {
     return null
   }
 
   const runtimePending = isRuntimePending(runtime)
+  const ready =
+    inspectionFresh &&
+    inspection.status === "ready" &&
+    inspection.data?.ready === true
+  const configured = hasLaunchPaths(game)
+  const checks = buildLaunchChecks(
+    game,
+    runtime,
+    inspection,
+    inspectionFresh,
+  )
+  const passedChecks = checks.filter((item) => item.tone === "ok").length
+  const missing =
+    inspectionFresh && inspection.data
+      ? inspection.data.missing ?? []
+      : []
+  const status = launchStatus(
+    runtime,
+    inspection,
+    inspectionFresh,
+    configured,
+  )
+  const frameGen =
+    value.profile === "fsr" ? "FSR3 · 2×" : `DLSS · ${value.frameGen}×`
+  const upscale =
+    value.dlssMode === "off" ? "关闭升频" : `${value.dlssMode.toUpperCase()} 升频`
+  const customVictory = value.victorySource === "custom"
+  const resolvedCache =
+    inspectionFresh && inspection.data
+      ? inspection.data.cacheDirectory
+      : ""
 
-  async function browseFile(apply: (path: string) => void) {
+  async function browseVictory() {
     if (!runtime.available) {
       onNotify("info", "浏览器预览", "选择文件需要 Kasumi 原生宿主。")
       return
@@ -664,10 +494,43 @@ function Gta6GameView({
     try {
       const selected = await pickExecutable()
       if (selected) {
-        apply(selected)
+        onPatchGta6({
+          victorySource: "custom",
+          victoryPath: selected,
+        })
       }
     } catch (error) {
-      onNotify("error", "无法选择文件", formatError(error))
+      onNotify("error", "无法选择运行时", formatError(error))
+    }
+  }
+
+  async function browseDataDirectory() {
+    if (!runtime.available) {
+      onNotify("info", "浏览器预览", "选择目录需要 Kasumi 原生宿主。")
+      return
+    }
+    try {
+      const selected = await pickDirectory()
+      if (selected) {
+        onPatchGta6({ dataDirectory: dataDirectorySelection(selected) })
+      }
+    } catch (error) {
+      onNotify("error", "无法选择数据目录", formatError(error))
+    }
+  }
+
+  async function browseCacheDirectory() {
+    if (!runtime.available) {
+      onNotify("info", "浏览器预览", "选择目录需要 Kasumi 原生宿主。")
+      return
+    }
+    try {
+      const selected = await pickDirectory()
+      if (selected) {
+        onPatchGta6({ cacheDirectory: cacheDirectorySelection(selected) })
+      }
+    } catch (error) {
+      onNotify("error", "无法选择缓存目录", formatError(error))
     }
   }
 
@@ -686,9 +549,6 @@ function Gta6GameView({
       }
       setDetecting(true)
       const result = await detectPaths(selected)
-      if (result.victoryPath) {
-        onPatchGta6({ victoryPath: result.victoryPath })
-      }
       if (result.gamePath) {
         onPatchGame({
           gamePath: result.gamePath,
@@ -701,7 +561,7 @@ function Gta6GameView({
         onNotify(
           "success",
           "已识别 GTA6 目录",
-          "已回填 VIctory 运行时与游戏主程序路径。",
+          "已回填游戏主程序与工作目录。",
         )
       } else {
         onNotify(
@@ -718,180 +578,362 @@ function Gta6GameView({
   }
 
   return (
-    <div className="view view-launch">
-      <header className="launch-head">
-        <div>
-          <span className="launch-tag">GTA6 · VIctory</span>
-          <h1>{game.name.trim() || "GTA6"}</h1>
-          <p>Grand Theft Auto VI · Vice City</p>
+    <div className="view view-launch lx-page">
+      <header className="lx-head">
+        <div className="lx-head-copy">
+          <span className="lx-kicker">GTA VI · 罪恶都市 · 雷奥尼达</span>
+          <h1>Grand Theft Auto VI</h1>
+          <p>
+            {customVictory ? "自定义 VIctory" : "内置 VIctory"} · {frameGen} ·{" "}
+            {upscale}
+          </p>
         </div>
-        <span className="launch-runtime">
-          {runtime.available
-            ? `${runtime.platform} · v${runtime.appVersion}`
-            : "未连接原生宿主"}
-        </span>
+        <div className="lx-host">
+          <div className="lx-host-row">
+            <span>宿主</span>
+            <strong>
+              {runtime.available
+                ? `${runtime.platform} · v${runtime.appVersion}`
+                : runtimePending
+                  ? "正在连接"
+                  : "浏览器预览"}
+            </strong>
+          </div>
+          <div className="lx-host-row">
+            <span>检测</span>
+            <strong>{formatCheckedAt(inspection.checkedAt)}</strong>
+          </div>
+        </div>
       </header>
 
-      <div className="launch-top">
-        <LaunchStage
-          game={game}
-          runtime={runtime}
-          inspection={inspection}
-          inspectionFresh={inspectionFresh}
-          dirty={dirty}
-          launching={launching}
-          menuLoading={menuLoading}
-          menuLoadedPid={menuLoadedPid}
-          onLaunch={onLaunch}
-          onLoadMenu={onLoadMenu}
-        />
-        <CheckPanel
-          game={game}
-          inspection={inspection}
-          inspectionFresh={inspectionFresh}
-          runtime={runtime}
-          onInspect={onInspect}
-        />
-      </div>
-
-      <div className="launch-config" ref={settingsRef}>
-        <section className="panel launch-block" aria-labelledby="paths-title">
-          <div className="launch-block-head">
-            <h2 id="paths-title">游戏路径</h2>
-            <span>选择目录后自动回填</span>
+      <div className="lx-deck">
+        <section
+          className="lx-action"
+          data-ready={ready ? "true" : "false"}
+          aria-label="启动操作"
+        >
+          <div className="lx-action-copy">
+            <span className="lx-action-label">启动状态 · {status}</span>
+            <h2>启动 {game.name.trim() || "GTA6"}</h2>
+            <code title={game.gamePath}>
+              {game.gamePath || "尚未选择 game_scarlett_master.exe"}
+            </code>
+            <p>
+              进入游戏后按 <kbd>M</kbd> 打开 XMenu
+              {menuLoadedPid ? " · 修改器已注入" : ""}
+              {dirty ? " · 参数将在启动前保存" : ""}
+            </p>
           </div>
-
-          <div className="path-scan">
-            <div className="path-scan-copy">
-              <strong>从游戏目录自动识别</strong>
+          <div className="lx-action-buttons">
+            <button
+              type="button"
+              className="lx-launch"
+              disabled={
+                isRuntimePending(runtime) ||
+                !runtime.available ||
+                !configured ||
+                launching ||
+                inspection.status === "checking"
+              }
+              onClick={onLaunch}
+            >
+              {launching ? (
+                <LoaderCircle className="spin" size={16} strokeWidth={2.2} />
+              ) : (
+                <Play size={14} fill="currentColor" strokeWidth={1.6} />
+              )}
               <span>
-                选择一个包含 victory.exe 与 game_scarlett_master.exe
-                的文件夹，路径会自动回填。
+                {launchButtonLabel(
+                  game,
+                  runtime,
+                  inspection,
+                  inspectionFresh,
+                  configured,
+                  launching,
+                )}
+              </span>
+              <ArrowUpRight size={15} strokeWidth={2} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="lx-inject"
+              disabled={
+                isRuntimePending(runtime) ||
+                !runtime.available ||
+                !configured ||
+                launching ||
+                menuLoading
+              }
+              onClick={onLoadMenu}
+            >
+              {menuLoading ? (
+                <LoaderCircle className="spin" size={15} strokeWidth={2.1} />
+              ) : menuLoadedPid ? (
+                <CheckCircle2 size={15} strokeWidth={2} />
+              ) : (
+                <Wrench size={15} strokeWidth={1.9} />
+              )}
+              <span>
+                {menuLoading
+                  ? "正在加载修改器…"
+                  : menuLoadedPid
+                    ? "修改器已加载"
+                    : "仅加载修改器"}
+              </span>
+            </button>
+          </div>
+        </section>
+
+        <section className="lx-chain" aria-labelledby="chain-title">
+          <header className="lx-section-head">
+            <div>
+              <h2 id="chain-title">启动链路</h2>
+              <span>
+                {passedChecks} / {checks.length} 就绪
               </span>
             </div>
             <button
               type="button"
-              className="button button-secondary"
+              className="lx-text-button"
+              onClick={onInspect}
+              disabled={!runtime.available || inspection.status === "checking"}
+            >
+              <RefreshCw
+                className={inspection.status === "checking" ? "spin" : ""}
+                size={14}
+                aria-hidden="true"
+              />
+              {inspection.status === "checking" ? "检测中" : "重新检测"}
+            </button>
+          </header>
+
+          <ol className="lx-chain-list">
+            {checks.map((item) => (
+              <li
+                key={item.index}
+                className="lx-chain-item"
+                data-tone={item.tone}
+              >
+                <span className="lx-chain-index">{item.index}</span>
+                <div className="lx-chain-copy">
+                  <strong>{item.label}</strong>
+                  <span title={item.detail}>{item.detail}</span>
+                </div>
+                <span className="lx-chain-state">
+                  <i aria-hidden="true" />
+                  {item.state ?? TONE_TEXT[item.tone]}
+                </span>
+              </li>
+            ))}
+          </ol>
+
+          {inspection.error ? (
+            <div className="lx-alert" role="alert">
+              <AlertTriangle size={15} aria-hidden="true" />
+              <span>{inspection.error}</span>
+            </div>
+          ) : null}
+          {missing.length > 0 ? (
+            <div className="lx-alert" role="alert">
+              <AlertTriangle size={15} aria-hidden="true" />
+              <span>缺少 {missing.map(missingLabel).join("、")}</span>
+            </div>
+          ) : null}
+        </section>
+      </div>
+
+      <section className="lx-config" aria-label="启动配置">
+        <div className="lx-config-grid">
+        <div className="lx-column">
+          <header className="lx-col-head">
+            <div>
+              <h2 id="paths-title">路径</h2>
+              <span>只需选择游戏目录，主程序会自动识别。</span>
+            </div>
+            <button
+              type="button"
+              className="lx-text-button"
               onClick={() => void detectFromDirectory()}
               disabled={!runtime.available || detecting}
             >
               {detecting ? (
-                <LoaderCircle
-                  className="spin"
-                  size={16}
-                  aria-hidden="true"
-                />
+                <LoaderCircle className="spin" size={14} aria-hidden="true" />
               ) : (
-                <FolderOpen size={16} aria-hidden="true" />
+                <FolderOpen size={14} aria-hidden="true" />
               )}
-              {detecting ? "扫描中…" : "选择目录"}
+              {detecting ? "扫描中" : "选择目录"}
             </button>
-          </div>
+          </header>
 
-          <div className="field-stack">
-            <PathField
-              id="game-path"
-              label="GTA6 主程序"
-              description="game_scarlett_master.exe 的完整路径。"
-              value={game.gamePath}
-              placeholder="选择或自动识别 game_scarlett_master.exe"
-              onBrowse={() =>
-                void browseFile((gamePath) => {
-                  onPatchGame({
-                    gamePath,
-                    workingDirectory:
-                      defaultWorkingDirectory(value.victoryPath.trim()) ||
-                      defaultWorkingDirectory(gamePath),
-                  })
-                })
-              }
-              onChange={(gamePath) =>
-                onPatchGame({
-                  gamePath,
-                  workingDirectory:
-                    defaultWorkingDirectory(value.victoryPath.trim()) ||
-                    defaultWorkingDirectory(gamePath),
-                })
-              }
-            />
-            <PathField
-              id="victory-path"
-              label="VIctory 运行时"
-              description="包含帧生成能力的 victory.exe。"
-              value={value.victoryPath}
-              placeholder="选择或自动识别 victory.exe"
-              onBrowse={() =>
-                void browseFile((victoryPath) => {
-                  onPatchGta6({ victoryPath })
-                  onPatchGame({
-                    workingDirectory: defaultWorkingDirectory(victoryPath),
-                  })
-                })
-              }
-              onChange={(victoryPath) => {
-                onPatchGta6({ victoryPath })
-                onPatchGame({
-                  workingDirectory: defaultWorkingDirectory(victoryPath),
-                })
-              }}
-            />
-          </div>
-
-          <div className="field-note">
-            <AlertTriangle size={15} aria-hidden="true" />
-            <span>
-              工作目录按 VIctory 所在目录自动推导；配置只保存到应用私有存储。
-            </span>
-          </div>
-        </section>
-
-        <section className="panel launch-block" aria-labelledby="render-title">
-          <div className="launch-block-head">
-            <h2 id="render-title">渲染档位</h2>
-            <span>帧生成与升频</span>
-          </div>
-
-          <fieldset className="field">
-            <legend className="field-label">帧生成器</legend>
-            <div className="choice-grid">
-              {PROFILES.map((option) => (
-                <label key={option.value} className="choice">
-                  <input
-                    className="choice-input"
-                    type="radio"
-                    name="gta6-launch-profile"
-                    value={option.value}
-                    checked={value.profile === option.value}
-                    onChange={() => {
-                      const nextMode =
-                        option.value === "fsr" &&
-                        (value.dlssMode === "off" ||
-                          value.dlssMode === "dlaa")
-                          ? "balanced"
-                          : value.dlssMode
-                      onPatchGta6({
-                        profile: option.value,
-                        dlssMode: nextMode,
-                        frameGen: option.value === "fsr" ? 2 : value.frameGen,
-                      })
-                    }}
-                  />
-                  <span className="choice-card">
-                    <strong>{option.label}</strong>
-                    <span>{option.description}</span>
-                  </span>
-                </label>
-              ))}
+          <div className="lx-path-list">
+            <div className="lx-path-row">
+              <span className="lx-path-label">游戏目录</span>
+              <span
+                className="lx-path-readonly"
+                title={game.workingDirectory || game.gamePath}
+              >
+                {game.workingDirectory ||
+                  parentDirectory(game.gamePath) ||
+                  "未选择 · 点击“选择目录”"}
+              </span>
+              <span className="lx-path-tag">
+                {game.gamePath ? "已识别" : "待选择"}
+              </span>
             </div>
-          </fieldset>
+            <div className="lx-path-row">
+              <span className="lx-path-label">主程序</span>
+              <span className="lx-path-readonly" title={game.gamePath}>
+                {fileName(game.gamePath) || "game_scarlett_master.exe"}
+              </span>
+              <span className="lx-path-tag">自动</span>
+            </div>
+            <div className="lx-path-row">
+              <span className="lx-path-label">运行时来源</span>
+              <div
+                className="lx-source-toggle"
+                role="group"
+                aria-label="VIctory 运行时来源"
+              >
+                <button
+                  type="button"
+                  data-active={customVictory ? "false" : "true"}
+                  onClick={() => onPatchGta6({ victorySource: "builtin" })}
+                >
+                  内置
+                </button>
+                <button
+                  type="button"
+                  data-active={customVictory ? "true" : "false"}
+                  onClick={() => onPatchGta6({ victorySource: "custom" })}
+                >
+                  自定义
+                </button>
+              </div>
+              <span className="lx-path-tag">
+                {customVictory ? "自定义" : "内置"}
+              </span>
+            </div>
+            {customVictory ? (
+              <PathRow
+                id="victory-path"
+                label="VIctory"
+                value={value.victoryPath}
+                placeholder="未选择 · victory.exe"
+                onBrowse={() => void browseVictory()}
+                onChange={(victoryPath) => onPatchGta6({ victoryPath })}
+              />
+            ) : (
+              <div className="lx-path-row">
+                <span className="lx-path-label">VIctory</span>
+                <span
+                  className="lx-path-readonly"
+                  title={
+                    inspectionFresh && inspection.data
+                      ? inspection.data.victoryPath
+                      : ""
+                  }
+                >
+                  {inspectionFresh && inspection.data?.victoryPath
+                    ? inspection.data.victoryPath
+                    : "随启动器一起提供"}
+                </span>
+                <span className="lx-path-tag">内置</span>
+              </div>
+            )}
+            <PathRow
+              id="data-directory"
+              label="数据目录"
+              value={value.dataDirectory}
+              placeholder={
+                customVictory
+                  ? "可选 · 留空使用运行时目录 data"
+                  : "可选 · 留空使用启动器 data"
+              }
+              onBrowse={() => void browseDataDirectory()}
+              onChange={(dataDirectory) => onPatchGta6({ dataDirectory })}
+            />
+            <PathRow
+              id="cache-directory"
+              label="缓存目录"
+              value={value.cacheDirectory}
+              placeholder="可选 · 留空按运行时自动选择"
+              onBrowse={() => void browseCacheDirectory()}
+              onChange={(cacheDirectory) => onPatchGta6({ cacheDirectory })}
+              onReset={
+                value.cacheDirectory
+                  ? () => onPatchGta6({ cacheDirectory: "" })
+                  : undefined
+              }
+            />
+            {resolvedCache ? (
+              <p className="lx-path-note" title={resolvedCache}>
+                实际缓存：{resolvedCache}
+                {inspection.data?.cacheDirectoryExists
+                  ? ""
+                  : "（启动时创建）"}
+              </p>
+            ) : null}
+          </div>
+          <p className="lx-column-note">
+            默认使用启动器内置的 VIctory；数据目录留空时使用运行时目录的
+            data，选择 victory-fg 会自动匹配其中的 data 子目录。缓存目录留空时，
+            内置 VIctory 使用启动器目录的 cache，自定义 victory.exe 使用其所在目录的
+            cache。旧存档与设置不会自动复制，F1 菜单设置只影响本次运行。
+          </p>
+        </div>
 
-          <div className="field-grid">
-            <label className="field" htmlFor="upscale-mode">
-              <span className="field-label">升频模式</span>
-              <span className="select-shell">
+        <div className="lx-column">
+          <header className="lx-col-head">
+            <div>
+              <h2 id="render-title">渲染</h2>
+              <span>帧生成与升频决定启动参数。</span>
+            </div>
+          </header>
+
+          <div className="lx-segments" role="group" aria-label="帧生成器">
+            {PROFILES.map((option) => (
+              <label
+                key={option.value}
+                className="lx-segment"
+                data-active={
+                  value.profile === option.value ? "true" : "false"
+                }
+                title={option.description}
+              >
+                <input
+                  type="radio"
+                  name="gta6-launch-profile"
+                  value={option.value}
+                  checked={value.profile === option.value}
+                  onChange={() => {
+                    const nextMode =
+                      option.value === "fsr" &&
+                      (value.dlssMode === "off" ||
+                        value.dlssMode === "dlaa")
+                        ? "balanced"
+                        : value.dlssMode
+                    onPatchGta6({
+                      profile: option.value,
+                      dlssMode: nextMode,
+                      frameGen: option.value === "fsr" ? 2 : value.frameGen,
+                    })
+                  }}
+                />
+                <span className="lx-segment-body">
+                  <strong>{option.label}</strong>
+                  <small>{option.short}</small>
+                </span>
+              </label>
+            ))}
+          </div>
+
+          <div className="lx-render-fields">
+            <label className="lx-field" htmlFor="upscale-mode">
+              <span className="lx-field-label">升频模式</span>
+              <span className="lx-select-shell">
                 <select
                   id="upscale-mode"
-                  className="select-input"
+                  className="lx-select"
                   value={value.dlssMode}
                   onChange={(event) =>
                     onPatchGta6({
@@ -912,17 +954,17 @@ function Gta6GameView({
                     </option>
                   ))}
                 </select>
-                <ChevronDown size={15} aria-hidden="true" />
+                <ChevronDown size={14} aria-hidden="true" />
               </span>
             </label>
 
-            <label className="field" htmlFor="frame-generation">
-              <span className="field-label">插帧倍率</span>
+            <label className="lx-field" htmlFor="frame-generation">
+              <span className="lx-field-label">插帧倍率</span>
               {value.profile === "dlss" ? (
-                <span className="select-shell">
+                <span className="lx-select-shell">
                   <select
                     id="frame-generation"
-                    className="select-input"
+                    className="lx-select"
                     value={value.frameGen}
                     onChange={(event) =>
                       onPatchGta6({
@@ -936,18 +978,18 @@ function Gta6GameView({
                       </option>
                     ))}
                   </select>
-                  <ChevronDown size={15} aria-hidden="true" />
+                  <ChevronDown size={14} aria-hidden="true" />
                 </span>
               ) : (
-                <span className="readonly-value">2× · FSR3 固定倍率</span>
+                <span className="lx-readonly">2× · FSR3 固定倍率</span>
               )}
             </label>
           </div>
 
-          <div className="toggle-row">
+          <div className="lx-toggle-row">
             <div>
               <strong>Series S 目标规格</strong>
-              <span>以 720p 渲染再升频，更省显存与带宽。</span>
+              <span>以 720p 渲染再升频，降低显存与带宽占用。</span>
             </div>
             <button
               type="button"
@@ -961,49 +1003,46 @@ function Gta6GameView({
             </button>
           </div>
 
-          <div className="inline-note">
+          <p className="lx-column-note">
             {value.profile === "fsr"
               ? "FSR3 帧生成要求同时开启 DLSS 升频；建议保持均衡或质量模式。"
               : "DLSS 帧生成只支持 RTX 显卡，且需要 Windows 的硬件加速 GPU 计划。"}
-          </div>
-        </section>
-      </div>
+          </p>
+        </div>
+        </div>
 
-      <SaveBar
-        dirty={dirty}
-        saving={saving}
-        stuck={settingsReached}
-        hint={
-          runtimePending
-            ? "等待宿主连接后即可保存并启动。"
-            : "下次启动 GTA6 时会使用当前配置。"
-        }
-        onSave={onSave}
-        onReset={onReset}
-      />
+        <SaveBar
+          dirty={dirty}
+          saving={saving}
+          hint={
+            runtimePending
+              ? "等待宿主连接后即可保存并启动。"
+              : "下次启动 GTA6 时会使用当前配置。"
+          }
+          onSave={onSave}
+          onReset={onReset}
+        />
+      </section>
     </div>
   )
 }
-
 
 export function LaunchView(props: LaunchViewProps) {
   const { game } = props
   if (!game || !game.gta6) {
     return (
-      <div className="view view-launch">
-        <header className="launch-head">
-          <div>
-            <span className="launch-tag">GTA6 · VIctory</span>
-            <h1>GTA6</h1>
-            <p>Grand Theft Auto VI · Vice City</p>
+      <div className="view view-launch lx-page">
+        <header className="lx-head">
+          <div className="lx-head-copy">
+            <span className="lx-kicker">GTA VI · 罪恶都市 · 雷奥尼达</span>
+            <h1>Grand Theft Auto VI</h1>
+            <p>VIctory 运行时</p>
           </div>
         </header>
-        <section className="panel">
-          <div className="empty-state">
-            <strong>GTA6 配置未就绪</strong>
-            <p>启动配置尚未加载，请稍候或重新打开应用。</p>
-          </div>
-        </section>
+        <div className="lx-empty">
+          <strong>GTA6 配置未就绪</strong>
+          <p>启动配置尚未加载，请稍候或重新打开应用。</p>
+        </div>
       </div>
     )
   }

@@ -34,6 +34,9 @@ constexpr char kLoadMenuCommand[] = "app.xbase.loadMenu";
 constexpr char kToggleMaximizeCommand[] = "app.xbase.toggleMaximize";
 constexpr char kPermission[] = "app.xbase";
 
+std::filesystem::path LauncherDirectory();
+std::filesystem::path BuiltinVictoryPath();
+
 std::string LowerAscii(std::string value) {
     std::transform(
         value.begin(),
@@ -156,6 +159,24 @@ bool IsGta6Executable(const std::filesystem::path& path) {
     return LowerWide(path.filename().wstring()) == L"game_scarlett_master.exe";
 }
 
+struct VictorySelection {
+    std::filesystem::path path;
+    bool builtin = true;
+};
+
+VictorySelection ResolveVictory(const Json& args) {
+    const std::string source = LowerAscii(
+        OptionalStringField(args, "victorySource")
+    );
+    const std::string custom = OptionalStringField(args, "victoryPath");
+    const bool use_custom =
+        source == "custom" || (source.empty() && !custom.empty());
+    if (use_custom) {
+        return VictorySelection{PathFromString(custom), false};
+    }
+    return VictorySelection{BuiltinVictoryPath(), true};
+}
+
 bool IsExistingDirectory(const std::filesystem::path& path) {
     std::error_code error;
     return std::filesystem::is_directory(path, error);
@@ -180,6 +201,93 @@ void EnsureDirectory(const std::filesystem::path& path) {
     }
 }
 
+std::filesystem::path ResolveWorkingDirectory(
+    const Json& args,
+    const VictorySelection& selection,
+    const std::filesystem::path& game
+) {
+    if (selection.builtin) {
+        return selection.path.parent_path();
+    }
+    const auto custom = PathFromString(
+        OptionalStringField(args, "workingDirectory")
+    );
+    if (!custom.empty()) {
+        return custom;
+    }
+    if (!selection.path.empty()) {
+        return selection.path.parent_path();
+    }
+    return game.parent_path();
+}
+
+std::filesystem::path ResolveDataDirectory(
+    const Json& args,
+    const std::filesystem::path& working
+) {
+    const std::string value = OptionalStringField(args, "dataDirectory");
+    if (value.empty()) {
+        return working / L"data";
+    }
+    auto directory = PathFromString(value);
+    if (directory.empty()) {
+        return working / L"data";
+    }
+
+    const std::wstring name = LowerWide(directory.filename().wstring());
+    if (name != L"data") {
+        const auto nested = directory / L"data";
+        if (IsExistingDirectory(nested)) {
+            directory = nested;
+        }
+    }
+
+    std::error_code error;
+    const auto absolute = std::filesystem::absolute(directory, error);
+    if (!error) {
+        return absolute;
+    }
+    return directory;
+}
+
+std::filesystem::path ResolveCacheDirectory(
+    const Json& args,
+    const VictorySelection& selection,
+    const std::filesystem::path& working
+) {
+    const auto default_directory = [&]() {
+        if (!selection.builtin && !selection.path.empty()) {
+            return selection.path.parent_path() / L"cache";
+        }
+        return working / L"cache";
+    };
+
+    const std::string value = OptionalStringField(args, "cacheDirectory");
+    if (value.empty()) {
+        return default_directory();
+    }
+
+    auto directory = PathFromString(value);
+    if (directory.empty()) {
+        return default_directory();
+    }
+
+    const std::wstring name = LowerWide(directory.filename().wstring());
+    if (name != L"cache") {
+        const auto nested = directory / L"cache";
+        if (IsExistingDirectory(nested)) {
+            directory = nested;
+        }
+    }
+
+    std::error_code error;
+    const auto absolute = std::filesystem::absolute(directory, error);
+    if (!error) {
+        return absolute;
+    }
+    return directory;
+}
+
 std::filesystem::path LocalAppDataDirectory() {
     wchar_t buffer[MAX_PATH]{};
     const DWORD length = GetEnvironmentVariableW(
@@ -191,6 +299,30 @@ std::filesystem::path LocalAppDataDirectory() {
         return {};
     }
     return std::filesystem::path(buffer);
+}
+
+void PrepareVictoryMenuSettings() {
+    const auto local = LocalAppDataDirectory();
+    if (local.empty()) {
+        return;
+    }
+
+    const auto settings = local / L"victory" / L"victory-settings.txt";
+    if (!IsExistingFile(settings)) {
+        return;
+    }
+
+    const auto backup = local / L"victory" /
+        L"victory-settings.txt.last-f1";
+    std::error_code copy_error;
+    std::filesystem::copy_file(
+        settings,
+        backup,
+        std::filesystem::copy_options::overwrite_existing,
+        copy_error
+    );
+    std::error_code remove_error;
+    std::filesystem::remove(settings, remove_error);
 }
 
 std::filesystem::path DefaultStreamlineDirectory() {
@@ -699,21 +831,26 @@ Json ReadImageData(const Json& args) {
 }
 
 Json InspectGta6(const Json& args) {
-    const auto victory = PathFromString(StringField(args, "victoryPath"));
-    const auto working = PathFromString(
-        StringField(args, "workingDirectory")
-    );
     const auto game = PathFromString(StringField(args, "gamePath"));
+    const auto selection = ResolveVictory(args);
+    const auto victory = selection.path;
+    const auto working = ResolveWorkingDirectory(args, selection, game);
+    const auto data = ResolveDataDirectory(args, working);
+    const auto cache = ResolveCacheDirectory(args, selection, working);
 
     const bool victory_exists = IsExistingFile(victory);
     const bool game_exists = IsExistingFile(game);
     const bool working_exists = IsExistingDirectory(working);
+    const bool data_is_file = IsExistingFile(data);
+    const bool cache_is_file = IsExistingFile(cache);
     const bool victory_name_valid = IsVictoryExecutable(victory);
     const bool game_name_valid = IsGta6Executable(game);
 
     Json missing = Json::array();
     if (!victory_exists) {
-        missing.push_back("victory.exe");
+        missing.push_back(
+            selection.builtin ? "builtin victory.exe" : "victory.exe"
+        );
     }
     if (!game_exists) {
         missing.push_back("game_scarlett_master.exe");
@@ -721,8 +858,18 @@ Json InspectGta6(const Json& args) {
     if (!working_exists) {
         missing.push_back("working directory");
     }
+    if (data_is_file) {
+        missing.push_back("data directory");
+    }
+    if (cache_is_file) {
+        missing.push_back("cache directory");
+    }
     if (!victory_name_valid) {
-        missing.push_back("victory.exe filename");
+        missing.push_back(
+            selection.builtin
+                ? "builtin victory.exe filename"
+                : "victory.exe filename"
+        );
     }
     if (!game_name_valid) {
         missing.push_back("game_scarlett_master.exe filename");
@@ -735,6 +882,16 @@ Json InspectGta6(const Json& args) {
         {"workingDirectoryExists", working_exists},
         {"executableNameValid", victory_name_valid},
         {"gameNameValid", game_name_valid},
+        {"victoryPath", victory.empty() ? "" : ToUtf8(victory.wstring())},
+        {"workingDirectory",
+         working.empty() ? "" : ToUtf8(working.wstring())},
+        {"dataDirectory",
+         data.empty() ? "" : ToUtf8(data.wstring())},
+        {"dataDirectoryExists", IsExistingDirectory(data)},
+        {"cacheDirectory",
+         cache.empty() ? "" : ToUtf8(cache.wstring())},
+        {"cacheDirectoryExists", IsExistingDirectory(cache)},
+        {"builtinVictory", selection.builtin},
         {"missing", std::move(missing)}
     };
 }
@@ -748,7 +905,6 @@ Json DetectPaths(const Json& args) {
         );
     }
 
-    std::filesystem::path victory;
     std::filesystem::path game;
     std::size_t visited = 0;
     std::error_code error;
@@ -773,16 +929,8 @@ Json DetectPaths(const Json& args) {
         std::error_code status_error;
         if (std::filesystem::is_regular_file(path, status_error)) {
             const std::wstring name = LowerWide(path.filename().wstring());
-            if (victory.empty() && name == L"victory.exe") {
-                victory = path;
-            }
-            if (
-                game.empty() &&
-                name == L"game_scarlett_master.exe"
-            ) {
+            if (name == L"game_scarlett_master.exe") {
                 game = path;
-            }
-            if (!victory.empty() && !game.empty()) {
                 break;
             }
         }
@@ -793,14 +941,11 @@ Json DetectPaths(const Json& args) {
         iterator.increment(error);
     }
 
-    const auto working = victory.empty()
+    const auto working = game.empty()
         ? std::filesystem::path()
-        : victory.parent_path();
+        : game.parent_path();
 
     Json missing = Json::array();
-    if (victory.empty()) {
-        missing.push_back("victory.exe");
-    }
     if (game.empty()) {
         missing.push_back("game_scarlett_master.exe");
     }
@@ -808,7 +953,6 @@ Json DetectPaths(const Json& args) {
     return Json{
         {"found", missing.empty()},
         {"root", ToUtf8(root.wstring())},
-        {"victoryPath", victory.empty() ? "" : ToUtf8(victory.wstring())},
         {"gamePath", game.empty() ? "" : ToUtf8(game.wstring())},
         {"workingDirectory",
          working.empty() ? "" : ToUtf8(working.wstring())},
@@ -817,28 +961,31 @@ Json DetectPaths(const Json& args) {
 }
 
 Json LaunchGta6(const Json& args) {
-    const auto victory = PathFromString(StringField(args, "victoryPath"));
-    const auto working = PathFromString(
-        StringField(args, "workingDirectory")
-    );
     const auto game = PathFromString(StringField(args, "gamePath"));
+    const auto selection = ResolveVictory(args);
+    const auto victory = selection.path;
+    const auto working = ResolveWorkingDirectory(args, selection, game);
+    const auto data = ResolveDataDirectory(args, working);
+    const auto cache = ResolveCacheDirectory(args, selection, working);
 
     if (!IsExistingFile(victory) || !IsVictoryExecutable(victory)) {
         throw KSMHostException(
             "NOT_FOUND",
-            "victory.exe was not found at the configured path."
+            selection.builtin
+                ? "启动器目录中缺少内置的 victory.exe。"
+                : "自定义的 victory.exe 不存在。"
         );
     }
     if (!IsExistingFile(game) || !IsGta6Executable(game)) {
         throw KSMHostException(
             "NOT_FOUND",
-            "game_scarlett_master.exe was not found at the configured path."
+            "所选目录中没有找到 game_scarlett_master.exe。"
         );
     }
     if (!IsExistingDirectory(working)) {
         throw KSMHostException(
             "NOT_FOUND",
-            "The configured working directory does not exist."
+            "游戏工作目录不存在。"
         );
     }
 
@@ -884,8 +1031,6 @@ Json LaunchGta6(const Json& args) {
         );
     }
 
-    auto cache = working / L"cache";
-    auto data = working / L"data";
     EnsureDirectory(cache);
     EnsureDirectory(data);
 
@@ -913,6 +1058,8 @@ Json LaunchGta6(const Json& args) {
     if (OptionalBoolField(args, "seriesS", true)) {
         arguments.push_back(L"--series-s");
     }
+
+    PrepareVictoryMenuSettings();
 
     std::wstring command_line = BuildCommandLine(victory, arguments);
     auto environment_block = EnvironmentBlock(environment);
@@ -1034,6 +1181,14 @@ std::filesystem::path LauncherDirectory() {
         return {};
     }
     return std::filesystem::path(std::wstring(buffer, length)).parent_path();
+}
+
+std::filesystem::path BuiltinVictoryPath() {
+    const auto directory = LauncherDirectory();
+    if (directory.empty()) {
+        return {};
+    }
+    return directory / L"victory.exe";
 }
 
 std::vector<std::filesystem::path> MenuSearchDirectories(const Json& args) {
@@ -1242,13 +1397,8 @@ DWORD ResolveGamePid(
             preferred.value_or(0),
             directories
         );
-        if (candidate && preferred && preferred_alive) {
-            if (candidate->pid == *preferred) {
-                discovered = false;
-                return *preferred;
-            }
-        } else if (candidate) {
-            discovered = true;
+        if (candidate) {
+            discovered = !preferred || candidate->pid != *preferred;
             return candidate->pid;
         }
 
@@ -1608,7 +1758,7 @@ Json LoadMenu(const Json& args) {
         args,
         "dllPath",
         L"XMenuVI.dll",
-        L"未找到 XMenuVI.dll。请确认它与 victory.exe 位于同一目录。",
+        L"未找到 XMenuVI.dll。请确认它与启动器或游戏主程序位于同一目录。",
         directories
     );
 
@@ -1766,9 +1916,44 @@ public:
             return true;
         }
         if (command == kInspectCommand || command == kLaunchCommand) {
-            return args.contains("victoryPath") &&
+            if (
+                !args.contains("gamePath") ||
+                !args.at("gamePath").is_string() ||
+                args.at("gamePath").get<std::string>().empty()
+            ) {
+                return false;
+            }
+            if (
                 args.contains("workingDirectory") &&
-                args.contains("gamePath");
+                !args.at("workingDirectory").is_string()
+            ) {
+                return false;
+            }
+            if (
+                args.contains("victoryPath") &&
+                !args.at("victoryPath").is_string()
+            ) {
+                return false;
+            }
+            if (
+                args.contains("victorySource") &&
+                !args.at("victorySource").is_string()
+            ) {
+                return false;
+            }
+            if (
+                args.contains("dataDirectory") &&
+                !args.at("dataDirectory").is_string()
+            ) {
+                return false;
+            }
+            if (
+                args.contains("cacheDirectory") &&
+                !args.at("cacheDirectory").is_string()
+            ) {
+                return false;
+            }
+            return true;
         }
         return false;
     }

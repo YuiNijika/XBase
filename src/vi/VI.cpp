@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -23,6 +24,8 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace XBase::VI {
@@ -51,6 +54,13 @@ constexpr std::uint64_t kSetPlayerInfiniteAmmo = 0x494358BE0455E1F9;
 constexpr std::uint64_t kRefillAmmoInCurrentPedWeapon = 0x543FAA0BF5D54848;
 constexpr std::uint64_t kGiveItem = 0x338DA2FB7665FB50;
 constexpr std::uint64_t kSetInventoryItemCount = 0xEE189281A02E1E0F;
+// 游戏脚本自己给 Ped 发武器的原生。反汇编 handler 得到的真实参数顺序是
+// (Entity ped, BOOL equip, Hash weapon)，与数据库猜测的“武器在前”相反。
+// 它直接写入 Ped 武器管理器，不经过物品目录/库存服务，因此不会被静默丢弃。
+constexpr std::uint64_t kGiveWeaponToPed = 0x0C193C41D7E53FD3;
+// Ped 对象 +0x1CC0 是武器管理器：+0x18 桶数组、+0x20 桶数量，
+// 每个 16 字节节点为 {u32 Ped 索引, u32 武器句柄, void* next}。
+constexpr std::uintptr_t kPedWeaponOwnerOffset = 0x1CC0;
 
 constexpr std::uint64_t kGetStamina = 0x76C5574A88A5E358;
 constexpr std::uint64_t kGetMaxStamina = 0x49EC11AA34BD501D;
@@ -68,6 +78,28 @@ constexpr std::uintptr_t kInventoryForEachItemCollection = 0x02EB7360;
 constexpr std::uintptr_t kInventoryFindFirstItemCallback = 0x02EB7310;
 constexpr std::uintptr_t kInventoryGetItemCount = 0x000D15860;
 constexpr std::uintptr_t kInventorySetItemCount = 0x001DE4920;
+// GIVE_ITEM 使用的物品定义索引：count(u16) 与 24 字节记录数组指针。
+// 记录 +0x00 是物品 hash，+0x08 是条目数组，+0x10 是 u16 条目数，按 hash
+// 升序排列。发放前必须在这张表里命中，否则库存服务会静默丢弃。
+constexpr std::uintptr_t kItemDefinitionCount = 0x0AA552B0;
+constexpr std::uintptr_t kItemDefinitionArray = 0x0AA552A8;
+// 库存物品定义表（0x20 字节记录）：记录的 +0x08 是定义对象，定义对象里
+// +0x08 是子物品 hash 数组、+0x10 是 u16 子项数。getItemDefinition 就是从
+// 这里二分查找，因此枚举这张表拿到的 key 才是库存事务认识的物品 hash。
+constexpr std::uintptr_t kInventoryDefinitionTable = 0x0ABB75A0;
+// 同一张表对象里还有一份 0x68 字节的完整物品目录（+0x58 数组、+0x60 u16
+// 数量）。加物品事务会先在这份目录里按 hash 二分查找，查不到就静默返回；
+// 武器目录键是 WEAPONSPEC_*，记录里的 0xE4DF46D5 属性再指向武器容器定义。
+constexpr std::uintptr_t kItemCatalogueCount = 0x60;
+constexpr std::uintptr_t kItemCatalogueArray = 0x58;
+constexpr std::size_t kItemCatalogueStride = 0x68;
+constexpr std::uint32_t kWeaponPropertyHash = 0xE4DF46D5;
+// 0x3339ED0 是引擎自己的“目录键 → 物品定义”解析入口：先查 0x68 目录，
+// 再取记录的 0xE4DF46D5 武器属性找到容器定义。加物品事务内部也走它，
+// 因此返回值非空才算这个键真的能被发放。
+constexpr std::uintptr_t kResolveCatalogueItem = 0x03339ED0;
+constexpr std::uintptr_t kInventoryItemFromCollection = 0x02EB6CA0;
+constexpr std::uint32_t kInventoryAnyFilter = 0xA1212100;
 constexpr std::uint32_t kCashItemHash = 0x96F2DE61;
 constexpr std::uint32_t kCurrencyCashHash = 0x7C407083;
 constexpr std::int64_t kMaxCash = 1'000'000'000'000;
@@ -795,15 +827,29 @@ static_assert(offsetof(FindItemCallback, keyFilter) == 0x08);
 static_assert(offsetof(FindItemCallback, nameHash) == 0x0C);
 static_assert(offsetof(FindItemCallback, invoke) == 0x50);
 
+// item meta 索引记录：hash、保留字段、定义指针/标记，以及 +0x10 的 u16 集合数。
+struct alignas(8) ItemDefinitionRecord {
+    std::uint32_t hash;
+    std::uint32_t reserved;
+    std::uint64_t definition;
+    std::uint16_t collectionCount;
+    std::uint16_t padding;
+    std::uint32_t tail;
+};
+static_assert(sizeof(ItemDefinitionRecord) == 0x18);
+static_assert(offsetof(ItemDefinitionRecord, collectionCount) == 0x10);
+
 struct InventoryApi {
     std::uintptr_t imageBase = 0;
     void* (*getLocalPlayerInventory)() = nullptr;
     const void* (*getItemDefinition)(std::uint32_t) = nullptr;
     void (*for_eachCollection)(
         void*, const void*, FindItemCallback*) = nullptr;
-    std::int32_t (*getItemCount)(void*, std::uint32_t) = nullptr;
+    std::int64_t (*getItemCount)(void*, std::uint32_t) = nullptr;
     void (*setItemCount)(
         void*, void*, std::uint32_t, std::int64_t, std::uint32_t) = nullptr;
+    InventoryItem* (*itemFromCollection)(
+        void*, std::uint16_t, std::uint32_t, std::uint32_t) = nullptr;
 };
 
 bool IsExecutableAddress(std::uintptr_t address, std::uintptr_t moduleBase) {
@@ -1145,7 +1191,8 @@ bool BuildInventoryApi(InventoryApi& api, const char** error) {
             kGetLocalPlayerInventory, kGetInventoryItemDef,
             kInventoryForEachItemCollection,
             kInventoryFindFirstItemCallback,
-            kInventoryGetItemCount, kInventorySetItemCount}) {
+            kInventoryGetItemCount, kInventorySetItemCount,
+            kInventoryItemFromCollection}) {
         if (!IsExecutableAddress(api.imageBase + rva, api.imageBase)) {
             if (error) *error = "当前游戏映像缺少库存函数，已拒绝直接读写";
             return false;
@@ -1166,6 +1213,9 @@ bool BuildInventoryApi(InventoryApi& api, const char** error) {
     api.setItemCount =
         reinterpret_cast<decltype(api.setItemCount)>(
             api.imageBase + kInventorySetItemCount);
+    api.itemFromCollection =
+        reinterpret_cast<decltype(api.itemFromCollection)>(
+            api.imageBase + kInventoryItemFromCollection);
     return true;
 }
 
@@ -1268,44 +1318,913 @@ bool WriteCashNow(std::int64_t desired, std::int64_t& previous,
     return true;
 }
 
-bool ReadWeaponCountNow(std::uint32_t weaponHash, int& count,
-    const char** error) {
-    InventoryApi api;
-    if (!BuildInventoryApi(api, error)) return false;
+// 武器不是固定槽位里的 int，而是库存集合中的物品实例：
+//   inventory(组件) -> 若干 collection -> item 实例（数量在 +0x18）
+// 旧实现把武器 hash 当成 inventory+0x190 的哈希表键，键不存在时
+// GET_ITEM_COUNT 返回 0，随后 SET_INVENTORY_ITEM_COUNT 又被服务层静默拒绝。
+// 这里改为用游戏自己的定义表枚举集合，找到真实实例后直接写 +0x18。
+struct WeaponItemScan {
+    FindItemCallback callback;
+    std::uint32_t target;
+    InventoryItem* item;
+    std::uint32_t matchedName;
+    bool anyName;
+};
+
+InventoryApi* g_scanApi = nullptr;
+
+bool ScanWeaponItemCallback(
+    FindItemCallback* base, void* collection, std::uint32_t nameHash) {
+    auto* scan = reinterpret_cast<WeaponItemScan*>(base);
+    if (!scan || !g_scanApi || !collection) return false;
+    if (!scan->anyName && nameHash != scan->target) return true;
     __try {
-        void* inventory = api.getLocalPlayerInventory();
-        if (!inventory) {
-            if (error) *error = "本地玩家库存尚未就绪";
+        auto* bytes = static_cast<std::uint8_t*>(collection);
+        void* owner = *reinterpret_cast<void**>(bytes + 0x08);
+        const auto index = *reinterpret_cast<std::uint16_t*>(bytes + 0x10);
+        scan->item = g_scanApi->itemFromCollection(
+            owner, index, nameHash, kInventoryAnyFilter);
+        if (scan->item) {
+            scan->matchedName = nameHash;
             return false;
         }
-        count = api.getItemCount(
-            reinterpret_cast<std::uint8_t*>(inventory) + 0x190, weaponHash);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        if (error) *error = "读取武器数量时发生异常";
         return false;
     }
     return true;
 }
 
-bool WriteWeaponCountNow(const Entity& ped, std::uint32_t weaponHash,
-    int count, int& actual, const char** error) {
+bool ScanDefinitionForWeapon(InventoryApi& api, void* inventory,
+    const void* definition, std::uint32_t weaponHash,
+    InventoryItem** item, std::uint32_t* matchedName = nullptr,
+    bool anyName = false) {
+    if (!definition || !inventory) return false;
+    WeaponItemScan scan{};
+    scan.callback.result = &scan.item;
+    scan.callback.nameHash = weaponHash;
+    scan.callback.invoke = &ScanWeaponItemCallback;
+    scan.target = weaponHash;
+    scan.anyName = anyName;
+    g_scanApi = &api;
+    __try {
+        api.for_eachCollection(inventory, definition, &scan.callback);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_scanApi = nullptr;
+        return false;
+    }
+    g_scanApi = nullptr;
+    if (scan.item) {
+        if (item) *item = scan.item;
+        if (matchedName) *matchedName = scan.matchedName;
+    }
+    return scan.item != nullptr;
+}
+
+struct WeaponDefinitionCache {
+    std::mutex mutex;
+    // 缓存只在同一个武器规格下复用；不同武器共用全局缓存会把弹药写到
+    // 上一把枪的实例上。
+    std::uint32_t weaponKey = 0;
+    const void* definition = nullptr;
+    std::uint32_t definitionHash = 0;
+    std::uint32_t nameHash = 0;
+};
+
+WeaponDefinitionCache g_weaponDefinition;
+
+// 武器规格 hash（WEAPONSPEC_*）不是库存物品 hash。GIVE_ITEM 会拿参数去
+// 物品定义表里二分查找，查不到就直接丢弃；真正能进背包的是配方
+// （WEAPONRECIPE_*）或预设（WEAPONPRESET_*）。这里内置 20 把目录武器的
+// 映射，未收录的规格会退回原 hash 并如实报告失败。
+struct WeaponItemMapping {
+    std::uint32_t spec;
+    std::uint32_t item;
+};
+
+constexpr WeaponItemMapping kWeaponItems[] = {
+    // 优先使用玩家向的 WEAPONPRESET_*_STANDARD：NPC 的 AMBIENT_* 配方
+    // 只由 loadout 直接挂在 NPC 身上，不进玩家库存目录。
+    {0x63701876, 0x6AD6A697}, // Duke 1922 / PISTOL_SERVICE_STANDARD
+    {0x5875B5DC, 0x25DF60B3}, // Klose K17 / PISTOL_POLYMER_STANDARD
+    {0x29EB8AE0, 0xA80C74D1}, // Kalinga .50 / PISTOL_FIFTYCAL_LPN
+    {0x241C85A2, 0x09C23E69}, // Wortham W-10 / SMG_MICRO_STANDARD
+    {0x42A2194A, 0x6238F88D}, // Schlamm DW-9 / SMG_COMBATPDW_KOLT
+    {0x78F78BAD, 0x24DE69E6}, // AdB PD-90 / SMG_ASSAULT_STANDARD
+    {0xF238661C, 0x097F53AD}, // Moreland 850 / SHOTGUN_PUMPACTION_STANDARD
+    {0xA4C51AAE, 0xC7B68B95}, // Girardi Super400 / SHOTGUN_COMBAT_FCHAPTER
+    {0x5DD5E66D, 0xBA1880BA}, // Kozlov KZ-59 / AUTORIFLE_ASSAULT_STANDARD
+    {0x298D4E30, 0xAE11DBA5}, // Duke 556 / AUTORIFLE_CARBINE_STANDARD
+    {0xD20C3144, 0xA010C03D}, // AdB FRA / AUTORIFLE_BATTLE_ERJON
+    {0x2F824957, 0xFA6BE834}, // FF-SR / SNIPER_SERVICE_LPN
+    {0xF6F083A9, 0x37C99354}, // FF-50 / SNIPER_HEAVY_PENT
+    {0xD1882243, 0x636719B7}, // AdB M350 / HEAVY_COMBATMG_STANDARD
+    {0x1FEF3CBD, 0x48F1A820}, // Hauners H-AT / LAUNCHED_RPG_STANDARD
+    {0x9A605B86, 0xE079F2A8}, // Hillinger Boomer / COMPACTGL_STANDARD
+    {0x7115D13A, 0x087C514F}, // Deever Tech GLR40 / GRENADE_STANDARD
+    {0x29E48687, 0xFE3A3574}, // Baseball Bat / MELEE_BAT_WOOD
+    {0xED6E6008, 0x75828886}, // Machete / MELEE_MACHETE_STANDARD
+    {0x6B992EEE, 0xD3B62165}, // Hunting Knife / MELEE_KNIFE_HUNTER
+};
+
+std::uint32_t WeaponItemHashForSpec(std::uint32_t weaponSpecHash) {
+    if (!weaponSpecHash) return 0;
+    for (const WeaponItemMapping& entry : kWeaponItems) {
+        if (entry.spec == weaponSpecHash) return entry.item;
+    }
+    return 0;
+}
+
+// GIVE_ITEM 的 worker 会先在 0x0AA552A8/_0x0AA552B0 这张 24 字节记录表里
+// 二分查找物品 hash，找不到就静默返回。这里做同样的只读查询，用来在发放
+// 前确认 hash 是否真的能进库存，而不是靠“试一次看看”。
+bool ItemGiveTableContains(std::uint32_t hash, bool& known) {
+    known = false;
+    if (!hash) return false;
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    if (!base) return false;
+    __try {
+        const auto count = *reinterpret_cast<const std::uint16_t*>(
+            base + kItemDefinitionCount);
+        const auto* array = *reinterpret_cast<std::uint8_t* const*>(
+            base + kItemDefinitionArray);
+        if (!array || count == 0 || count > 8192) return false;
+        known = true;
+        std::uint16_t low = 0;
+        std::uint16_t high = count;
+        while (low < high) {
+            const std::uint16_t mid = static_cast<std::uint16_t>(
+                (low + high) / 2);
+            const std::uint32_t value =
+                *reinterpret_cast<const std::uint32_t*>(
+                    array + static_cast<std::size_t>(mid) * 0x18);
+            if (value == hash) return true;
+            if (value < hash) {
+                low = static_cast<std::uint16_t>(mid + 1);
+            } else {
+                high = mid;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        known = false;
+    }
+    return false;
+}
+
+// 32 字节物品定义记录：+0x00 hash、+0x08 子项 hash 数组、+0x10 u16 子项数。
+// GIVE_ITEM 走的是在线库存服务，本作单人档的物品索引表里没有武器条目；
+// 引擎自己的加物品事务（SET_INVENTORY_ITEM_COUNT 内部使用的同一函数）才
+// 是离线可用路径。它按“定义记录 key”操作，因此要先在这里定位武器所属定义。
+struct ItemDefinitionEntry {
+    std::uint32_t hash = 0;
+    const std::uint8_t* definition = nullptr;
+};
+
+bool ReadItemDefinitionEntry(const std::uint8_t* array, std::uint16_t index,
+    ItemDefinitionEntry& entry) {
+    __try {
+        const auto* record = array + static_cast<std::size_t>(index) * 0x20;
+        entry.hash = *reinterpret_cast<const std::uint32_t*>(record);
+        entry.definition = record + 0x08;
+        return entry.hash != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+std::size_t EnumerateItemDefinitions(std::uintptr_t base,
+    std::vector<ItemDefinitionEntry>& entries) {
+    entries.clear();
+    if (!base) return 0;
+    const std::uint8_t* array = nullptr;
+    std::uint16_t count = 0;
+    __try {
+        auto* table = *reinterpret_cast<std::uint8_t**>(
+            base + kInventoryDefinitionTable);
+        if (table) {
+            count = *reinterpret_cast<const std::uint16_t*>(table + 0xB8);
+            array = *reinterpret_cast<std::uint8_t* const*>(table + 0xB0);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+    if (!array || count == 0 || count > 8192) return 0;
+    entries.reserve(count);
+    for (std::uint16_t index = 0; index < count; ++index) {
+        ItemDefinitionEntry entry;
+        if (ReadItemDefinitionEntry(array, index, entry)) {
+            entries.push_back(entry);
+        }
+    }
+    return entries.size();
+}
+
+// 定义记录 +0x08 存的是“属性对象指针”，属性对象 +0x08 才是
+// {u32 key, u32 value} 数组、+0x10 是 u16 数量。早期实现把
+// 记录 +0x08 当成属性对象本体，少了一层解引用，于是所有容器与子项
+// 查询都读到无关内存，表现为“父物品永远是 0”。
+const std::uint8_t* DefinitionProperties(const std::uint8_t* recordEntry) {
+    if (!recordEntry) return nullptr;
+    const std::uint8_t* properties = nullptr;
+    __try {
+        properties =
+            *reinterpret_cast<const std::uint8_t* const*>(recordEntry);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        properties = nullptr;
+    }
+    return properties;
+}
+
+bool DefinitionContainsHash(const ItemDefinitionEntry& entry,
+    std::uint32_t target) {
+    if (!target) return false;
+    const std::uint8_t* properties = DefinitionProperties(entry.definition);
+    if (!properties) return false;
+    __try {
+        const auto count = *reinterpret_cast<const std::uint16_t*>(
+            properties + 0x10);
+        if (count == 0 || count > 512) return false;
+        const auto* array = *reinterpret_cast<const std::uint32_t* const*>(
+            properties + 0x08);
+        if (!array) return false;
+        for (std::uint16_t index = 0; index < count; ++index) {
+            if (array[index * 2] == target ||
+                array[index * 2 + 1] == target) {
+                return true;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    return false;
+}
+
+// 找到包含目标配方/规格 hash 的定义记录，返回记录的 key（即库存事务使用的
+// 物品 hash）与可用定义指针。
+std::uint32_t FindDefinitionContaining(
+    const std::vector<ItemDefinitionEntry>& entries, std::uint32_t target,
+    const std::uint8_t** definitionOut) {
+    if (!target) return 0;
+    for (const ItemDefinitionEntry& entry : entries) {
+        if (DefinitionContainsHash(entry, target)) {
+            if (definitionOut) *definitionOut = entry.definition;
+            return entry.hash;
+        }
+    }
+    return 0;
+}
+
+// 完整物品目录（0x68 字节记录）是否收录该 hash。事务内部用同一份目录做
+// 二分查找，这里先查一遍，避免把不存在的 hash 交给事务白等。
+bool ItemCatalogueContains(std::uintptr_t base, std::uint32_t hash) {
+    if (!base || !hash) return false;
+    bool found = false;
+    __try {
+        auto* table = *reinterpret_cast<std::uint8_t**>(
+            base + kInventoryDefinitionTable);
+        if (!table) return false;
+        const auto count = *reinterpret_cast<const std::uint16_t*>(
+            table + kItemCatalogueCount);
+        auto* array = *reinterpret_cast<std::uint8_t* const*>(
+            table + kItemCatalogueArray);
+        if (!array || count == 0) return false;
+        std::uint16_t low = 0;
+        std::uint16_t high = count;
+        while (low < high) {
+            const std::uint16_t mid = static_cast<std::uint16_t>(
+                (low + high) / 2);
+            const auto* record =
+                array + static_cast<std::size_t>(mid) * kItemCatalogueStride;
+            const std::uint32_t key =
+                *reinterpret_cast<const std::uint32_t*>(record);
+            if (key == hash) {
+                found = true;
+                break;
+            }
+            if (key < hash) {
+                low = static_cast<std::uint16_t>(mid + 1);
+            } else {
+                high = mid;
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        found = false;
+    }
+    return found;
+}
+
+// 目录键是否真能被引擎的加物品事务解析出容器定义。事务内部第一步就是
+// 0x3339ED0，解析失败会直接静默返回，所以这个检查等价于“键可用”。
+bool CatalogueKeyResolvable(std::uint32_t key) {
+    if (!key) return false;
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    if (!base) return false;
+    void* definition = nullptr;
+    __try {
+        using ResolveFn = void* (*)(std::uint32_t, void*);
+        auto resolve =
+            reinterpret_cast<ResolveFn>(base + kResolveCatalogueItem);
+        definition = resolve(key, nullptr);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        definition = nullptr;
+    }
+    return definition != nullptr;
+}
+
+const std::uint8_t* ResolveContainerDefinition(std::uint32_t container) {
+    if (!container) return nullptr;
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    if (!base) return nullptr;
+    const std::uint8_t* definition = nullptr;
+    __try {
+        using ResolveFn = void* (*)(std::uint32_t);
+        auto resolve =
+            reinterpret_cast<ResolveFn>(base + kGetInventoryItemDef);
+        definition = static_cast<const std::uint8_t*>(resolve(container));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        definition = nullptr;
+    }
+    return definition;
+}
+
+struct WeaponItemCandidate {
+    std::uint32_t key = 0;
+    std::uint32_t container = 0;
+    bool resolvable = false;
+    bool containerMatches = false;
+};
+
+// 收集所有可能发放这把枪的目录键：内置映射的预设、武器规格本身，以及
+// 目录里带 0xE4DF46D5 武器属性、容器定义包含预设/规格的记录键。
+void CollectWeaponItemCandidates(std::uint32_t preset, std::uint32_t spec,
+    std::vector<WeaponItemCandidate>& out) {
+    out.clear();
+    const auto pushUnique = [&out](std::uint32_t key, std::uint32_t container,
+                                bool containerMatches) {
+        if (!key) return;
+        for (const WeaponItemCandidate& item : out) {
+            if (item.key == key) return;
+        }
+        WeaponItemCandidate item;
+        item.key = key;
+        item.container = container;
+        item.containerMatches = containerMatches;
+        item.resolvable = CatalogueKeyResolvable(key);
+        out.push_back(item);
+    };
+    if (preset) pushUnique(preset, 0, false);
+    if (spec && spec != preset) pushUnique(spec, 0, false);
+
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    if (!base) return;
+    __try {
+        auto* table = *reinterpret_cast<std::uint8_t**>(
+            base + kInventoryDefinitionTable);
+        if (!table) return;
+        const auto count = *reinterpret_cast<const std::uint16_t*>(
+            table + kItemCatalogueCount);
+        auto* array = *reinterpret_cast<std::uint8_t* const*>(
+            table + kItemCatalogueArray);
+        if (!array || count == 0 || count > 8192) return;
+        for (std::uint16_t index = 0; index < count; ++index) {
+            const auto* record = array +
+                static_cast<std::size_t>(index) * kItemCatalogueStride;
+            const std::uint32_t key =
+                *reinterpret_cast<const std::uint32_t*>(record);
+            const std::uint8_t* properties =
+                DefinitionProperties(record + 0x08);
+            if (!key || !properties) continue;
+            const auto propertyCount = *reinterpret_cast<
+                const std::uint16_t*>(properties + 0x10);
+            if (propertyCount == 0 || propertyCount > 512) continue;
+            const auto* propertyArray = *reinterpret_cast<
+                const std::uint32_t* const*>(properties + 0x08);
+            if (!propertyArray) continue;
+            std::uint32_t container = 0;
+            for (std::uint16_t slot = 0; slot < propertyCount; ++slot) {
+                if (propertyArray[slot * 2] == kWeaponPropertyHash) {
+                    container = propertyArray[slot * 2 + 1];
+                    break;
+                }
+            }
+            if (!container) continue;
+            const std::uint8_t* containerDefinition =
+                ResolveContainerDefinition(container);
+            if (!containerDefinition) continue;
+            const ItemDefinitionEntry entry{container, containerDefinition};
+            const bool matches = DefinitionContainsHash(entry, preset) ||
+                DefinitionContainsHash(entry, spec);
+            if (matches) pushUnique(key, container, true);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
+}
+
+// 先按“引擎可解析 + 容器命中”排序，再按可解析排序；全部不可解析时
+// 返回空，调用方应立即报错而不是白等 4 秒。
+std::vector<std::uint32_t> RankWeaponItemCandidates(
+    std::vector<WeaponItemCandidate> candidates) {
+    std::stable_sort(candidates.begin(), candidates.end(),
+        [](const WeaponItemCandidate& left, const WeaponItemCandidate& right) {
+            const int leftScore =
+                (left.resolvable ? 2 : 0) + (left.containerMatches ? 1 : 0);
+            const int rightScore =
+                (right.resolvable ? 2 : 0) + (right.containerMatches ? 1 : 0);
+            return leftScore > rightScore;
+        });
+    std::vector<std::uint32_t> keys;
+    for (const WeaponItemCandidate& item : candidates) {
+        if (item.resolvable) keys.push_back(item.key);
+    }
+    return keys;
+}
+
+// 发放彻底失败时打印目录里“带武器属性”的前几条记录：键、容器、容器前
+// 几个子项，以及是否包含目标预设/规格。下一次定位就能直接读出正确键。
+void LogWeaponCatalogueSample(std::uint32_t preset, std::uint32_t spec,
+    std::size_t limit) {
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    if (!base) return;
+    __try {
+        auto* table = *reinterpret_cast<std::uint8_t**>(
+            base + kInventoryDefinitionTable);
+        if (!table) return;
+        const auto count = *reinterpret_cast<const std::uint16_t*>(
+            table + kItemCatalogueCount);
+        auto* array = *reinterpret_cast<std::uint8_t* const*>(
+            table + kItemCatalogueArray);
+        if (!array || count == 0 || count > 8192) return;
+        std::size_t shown = 0;
+        std::uint32_t withWeapon = 0;
+        for (std::uint16_t index = 0; index < count && shown < limit;
+             ++index) {
+            const auto* record = array +
+                static_cast<std::size_t>(index) * kItemCatalogueStride;
+            const std::uint32_t key =
+                *reinterpret_cast<const std::uint32_t*>(record);
+            const std::uint8_t* properties =
+                DefinitionProperties(record + 0x08);
+            if (!key || !properties) continue;
+            const auto propertyCount = *reinterpret_cast<
+                const std::uint16_t*>(properties + 0x10);
+            if (propertyCount == 0 || propertyCount > 512) continue;
+            const auto* propertyArray = *reinterpret_cast<
+                const std::uint32_t* const*>(properties + 0x08);
+            if (!propertyArray) continue;
+            std::uint32_t container = 0;
+            for (std::uint16_t slot = 0; slot < propertyCount; ++slot) {
+                if (propertyArray[slot * 2] == kWeaponPropertyHash) {
+                    container = propertyArray[slot * 2 + 1];
+                    break;
+                }
+            }
+            if (!container) continue;
+            ++withWeapon;
+            const std::uint8_t* containerDefinition =
+                ResolveContainerDefinition(container);
+            if (!containerDefinition) continue;
+            const std::uint8_t* containerProperties =
+                DefinitionProperties(containerDefinition);
+            if (!containerProperties) continue;
+            const auto childCount = *reinterpret_cast<const std::uint16_t*>(
+                containerProperties + 0x10);
+            const auto* childArray = *reinterpret_cast<
+                const std::uint32_t* const*>(containerProperties + 0x08);
+            if (!childArray || childCount > 512) continue;
+            const ItemDefinitionEntry entry{container, containerDefinition};
+            const bool matches = DefinitionContainsHash(entry, preset) ||
+                DefinitionContainsHash(entry, spec);
+            char line[384]{};
+            int used = std::snprintf(line, sizeof(line),
+                "VI:   目录 0x%08X 容器 0x%08X 子项 %u%s",
+                key, container, static_cast<unsigned>(childCount),
+                matches ? "（命中）" : "");
+            for (std::uint16_t slot = 0;
+                 slot < childCount && slot < 4; ++slot) {
+                if (used < 0 ||
+                    static_cast<std::size_t>(used) >= sizeof(line)) {
+                    break;
+                }
+                const int written = std::snprintf(line + used,
+                    sizeof(line) - static_cast<std::size_t>(used),
+                    " 0x%08X=0x%08X", childArray[slot * 2],
+                    childArray[slot * 2 + 1]);
+                if (written < 0) break;
+                used += written;
+            }
+            if (used > 0) XBase::Log::Info(line);
+            ++shown;
+        }
+        char summary[160]{};
+        std::snprintf(summary, sizeof(summary),
+            "VI: 目录共 %u 条，带武器属性 %u 条，已展示 %zu 条",
+            static_cast<unsigned>(count), withWeapon, shown);
+        XBase::Log::Info(summary);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        XBase::Log::Warn("VI: 目录采样读取异常");
+    }
+}
+
+// 引擎加物品事务：rcx = inventory+0x190、rdx = &Entity、r8d = 物品 hash、
+// r9 = 数量、栈参 = 标志。它按“需要多少就补多少”处理，不检查可堆叠位。
+bool AddInventoryItemNow(InventoryApi& api, void* inventory, const Entity& ped,
+    std::uint32_t itemHash, int count, const char** error) {
+    if (!api.setItemCount || !inventory || !itemHash || count <= 0) {
+        if (error) *error = "库存加物品接口不可用";
+        return false;
+    }
+    __try {
+        Entity local = ped;
+        auto* map = static_cast<std::uint8_t*>(inventory) + 0x190;
+        api.setItemCount(map, &local, itemHash, count, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (error) *error = "库存加物品时发生异常";
+        return false;
+    }
+}
+
+// 直接读库存哈希表里的物品数量。库存事务和 getItemDefinition 用的是同一套
+// 物品 hash，因此这里既能用来确认事务是否真的落地，也能在实例扫描失败时
+// 兜底判断“物品已存在但定义表没暴露实例”。
+bool InventoryItemCountNow(InventoryApi& api, void* inventory,
+    std::uint32_t itemHash, std::int64_t& count) {
+    count = 0;
+    if (!api.getItemCount || !inventory || !itemHash) return false;
+    __try {
+        auto* map = static_cast<std::uint8_t*>(inventory) + 0x190;
+        count = api.getItemCount(map, itemHash);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// 单独封装，避免在带 C++ 对象展开的函数里直接写 __try（MSVC C2712）。
+void* LocalPlayerInventoryNow(InventoryApi& api) {
+    void* inventory = nullptr;
+    __try {
+        inventory = api.getLocalPlayerInventory();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        inventory = nullptr;
+    }
+    return inventory;
+}
+
+// Ped 武器管理器当前登记了多少把武器。GIVE_WEAPON_TO_PED 是延迟生效的，
+// 发放前后各取一次快照，只有“本 Ped 的武器句柄数增加”才算真正成功，
+// 避免把原生调用当成发放成功。
+struct PedWeaponOwnerSnapshot {
+    bool valid = false;
+    int pedIndex = 0;
+    int buckets = 0;
+    int weapons = 0;
+    std::uint32_t lastHandle = 0;
+    std::uintptr_t owner = 0;
+};
+
+PedWeaponOwnerSnapshot SnapshotPedWeapons(const Entity& ped) {
+    PedWeaponOwnerSnapshot snapshot;
+    const std::uintptr_t base = Detail::VI::ImageBase();
+    if (!base || !ped.IsValid()) return snapshot;
+    __try {
+        const auto resolvePed = reinterpret_cast<void* (*)(void*)>(
+            base + kResolvePedRva);
+        Entity handle = ped;
+        auto* object = static_cast<std::uint8_t*>(resolvePed(&handle));
+        if (!object) return snapshot;
+        snapshot.pedIndex = static_cast<int>(
+            *reinterpret_cast<const std::uint32_t*>(object + 0x9C));
+        auto* owner = object + kPedWeaponOwnerOffset;
+        snapshot.owner = reinterpret_cast<std::uintptr_t>(owner);
+        const std::int32_t buckets =
+            *reinterpret_cast<const std::int32_t*>(owner + 0x20);
+        auto* array = *reinterpret_cast<std::uint8_t* const*>(owner + 0x18);
+        if (buckets <= 0 || buckets > 8192 || !array) return snapshot;
+        snapshot.buckets = buckets;
+        snapshot.valid = true;
+        for (std::int32_t index = 0; index < buckets; ++index) {
+            auto* node =
+                *reinterpret_cast<std::uint8_t* const*>(array + index * 8);
+            int guard = 0;
+            while (node && guard++ < 4096) {
+                const auto key =
+                    *reinterpret_cast<const std::uint32_t*>(node);
+                const auto value =
+                    *reinterpret_cast<const std::uint32_t*>(node + 4);
+                if (key == static_cast<std::uint32_t>(snapshot.pedIndex)) {
+                    ++snapshot.weapons;
+                    snapshot.lastHandle = value;
+                }
+                node = *reinterpret_cast<std::uint8_t* const*>(node + 8);
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        snapshot.valid = false;
+    }
+    return snapshot;
+}
+
+// 发放失败时打印武器管理器头部，便于确认版本偏移是否变化。
+void LogWeaponOwnerBlock(std::uintptr_t owner) {
+    if (!owner) return;
+    char line[384]{};
+    int used = std::snprintf(line, sizeof(line), "VI: 武器管理器 %p",
+        reinterpret_cast<void*>(owner));
+    __try {
+        for (int index = 0; index < 8; ++index) {
+            if (used < 0 ||
+                static_cast<std::size_t>(used) >= sizeof(line)) {
+                break;
+            }
+            const auto value =
+                *reinterpret_cast<const std::uint64_t*>(owner + index * 8);
+            const int written = std::snprintf(line + used,
+                sizeof(line) - static_cast<std::size_t>(used), " %016llX",
+                static_cast<unsigned long long>(value));
+            if (written < 0) break;
+            used += written;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        XBase::Log::Warn("VI: 武器管理器读取异常");
+        return;
+    }
+    XBase::Log::Warn(line);
+}
+
+// 按库存哈希表写数量：引擎会把绝对值换算成增量，0 表示删除。
+bool WriteWeaponCountViaMap(InventoryApi& api, void* inventory,
+    const Entity& ped, std::uint32_t itemHash, int count, int& actual,
+    const char** error) {
+    actual = 0;
+    if (!api.setItemCount || !inventory || !itemHash) {
+        if (error) *error = "库存哈希表接口不可用";
+        return false;
+    }
+    __try {
+        auto* map = static_cast<std::uint8_t*>(inventory) + 0x190;
+        Entity local = ped;
+        api.setItemCount(map, &local, itemHash, count, 0);
+        const std::int64_t after = api.getItemCount(map, itemHash);
+        actual = static_cast<int>(std::min<std::int64_t>(
+            after, std::numeric_limits<int>::max()));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (error) *error = "写入库存哈希表时发生异常";
+        return false;
+    }
+    if (actual != count) {
+        if (error) *error = "库存哈希表写入后回读不一致";
+        return false;
+    }
+    return true;
+}
+
+// 失败诊断：把库存里真实存在的物品 hash 和它们的子项 hash 打到日志里。
+// 有了这份清单，下一次就不必再靠猜“配方还是预设才是物品键”。
+void LogDefinitionChildren(const ItemDefinitionEntry& entry,
+    std::uint32_t limit) {
+    const std::uint8_t* properties = DefinitionProperties(entry.definition);
+    if (!properties) return;
+    __try {
+        const auto count = *reinterpret_cast<const std::uint16_t*>(
+            properties + 0x10);
+        const auto* array = *reinterpret_cast<const std::uint32_t* const*>(
+            properties + 0x08);
+        if (!array || count == 0 || count > 512) return;
+        const std::uint32_t shown =
+            count < limit ? count : limit;
+        char line[192]{};
+        int used = std::snprintf(line, sizeof(line),
+            "VI:   子项[%u/%u]", static_cast<unsigned>(shown),
+            static_cast<unsigned>(count));
+        for (std::uint32_t index = 0; index < shown; ++index) {
+            if (used < 0 || static_cast<std::size_t>(used) >= sizeof(line)) break;
+            const int written = std::snprintf(line + used,
+                sizeof(line) - static_cast<std::size_t>(used),
+                " 0x%08X=0x%08X", array[index * 2], array[index * 2 + 1]);
+            if (written < 0) break;
+            used += written;
+        }
+        XBase::Log::Info(line);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        XBase::Log::Warn("VI:   子项读取异常");
+    }
+}
+
+void LogInventoryDiagnostics() {
+    InventoryApi api;
+    if (!BuildInventoryApi(api, nullptr)) return;
+    void* inventory = LocalPlayerInventoryNow(api);
+    if (!inventory) return;
+    std::vector<ItemDefinitionEntry> entries;
+    if (EnumerateItemDefinitions(Detail::VI::ImageBase(), entries) == 0) return;
+    XBase::Log::Info("VI: 库存诊断开始，列出非空物品条目");
+    int shown = 0;
+    for (const ItemDefinitionEntry& entry : entries) {
+        std::int64_t count = 0;
+        if (!InventoryItemCountNow(api, inventory, entry.hash, count) ||
+            count <= 0) {
+            continue;
+        }
+        char line[128]{};
+        std::snprintf(line, sizeof(line),
+            "VI:   库存条目 0x%08X = %lld", entry.hash,
+            static_cast<long long>(count));
+        XBase::Log::Info(line);
+        LogDefinitionChildren(entry, 6);
+        if (++shown >= 24) {
+            XBase::Log::Info("VI: 库存诊断已截断（最多 24 条）");
+            break;
+        }
+    }
+    XBase::Log::Info("VI: 库存诊断结束");
+}
+
+InventoryItem* FindWeaponItem(InventoryApi& api, void* inventory,
+    std::uint32_t weaponHash, std::uint32_t* definitionHash,
+    const char** error, std::uint32_t* nameHashOut = nullptr,
+    std::uint32_t extraCandidate = 0) {
+    if (!inventory) {
+        if (error) *error = "本地玩家库存尚未就绪";
+        return nullptr;
+    }
+    std::scoped_lock lock(g_weaponDefinition.mutex);
+    InventoryItem* item = nullptr;
+    std::uint32_t matchedName = 0;
+
+    // 已确认过的真实定义：后续弹药读写直接复用，避免每次重复查找。
+    // 必须同时校验武器规格，否则读写 A 枪弹药会命中 B 枪的缓存实例。
+    if (g_weaponDefinition.definition &&
+        g_weaponDefinition.weaponKey == weaponHash) {
+        if (ScanDefinitionForWeapon(api, inventory,
+                g_weaponDefinition.definition, 0, &item, &matchedName, true)) {
+            if (definitionHash) {
+                *definitionHash = g_weaponDefinition.definitionHash;
+            }
+            if (nameHashOut) *nameHashOut = matchedName;
+            return item;
+        }
+    }
+
+    // 依次尝试“配方/预设 hash”和“规格 hash”。配方命中时，实例名是第三级
+    // 物品名，不能再用规格 hash 精确匹配，因此统一走 anyName 扫描。
+    const std::uint32_t itemHash = WeaponItemHashForSpec(weaponHash);
+    const std::uint32_t candidates[3] = {itemHash, extraCandidate, weaponHash};
+    for (std::size_t index = 0; index < 3; ++index) {
+        const std::uint32_t candidate = candidates[index];
+        if (!candidate) continue;
+        bool duplicate = false;
+        for (std::size_t previous = 0; previous < index; ++previous) {
+            if (candidates[previous] == candidate) duplicate = true;
+        }
+        if (duplicate) continue;
+        const void* definition = api.getItemDefinition(candidate);
+        if (!definition) {
+            // 重试期间同一条缺失会连续出现，按武器节流，避免刷屏。
+            static std::mutex logMutex;
+            static std::unordered_map<std::uint32_t, ULONGLONG> lastLogged;
+            bool shouldLog = false;
+            {
+                std::lock_guard lock(logMutex);
+                const ULONGLONG now = GetTickCount64();
+                const auto it = lastLogged.find(weaponHash);
+                if (it == lastLogged.end() || now - it->second > 10000) {
+                    lastLogged[weaponHash] = now;
+                    shouldLog = true;
+                }
+            }
+            if (shouldLog) {
+                char message[128]{};
+                std::snprintf(message, sizeof(message),
+                    "VI: 物品定义表缺少 0x%08X（武器 0x%08X），无法扫描实例",
+                    candidate, weaponHash);
+                XBase::Log::Warn(message);
+            }
+            continue;
+        }
+        if (ScanDefinitionForWeapon(api, inventory, definition, candidate,
+                &item, &matchedName, true)) {
+            g_weaponDefinition.weaponKey = weaponHash;
+            g_weaponDefinition.definition = definition;
+            g_weaponDefinition.definitionHash = candidate;
+            g_weaponDefinition.nameHash = matchedName;
+            if (definitionHash) *definitionHash = candidate;
+            if (nameHashOut) *nameHashOut = matchedName;
+            return item;
+        }
+    }
+    if (error) *error = "背包中没有该武器实例";
+    return nullptr;
+}
+
+bool WriteWeaponCountToItem(InventoryItem* item, int count, int& actual,
+    const char** error) {
+    actual = 0;
+    if (!item) {
+        if (error) *error = "背包中没有该武器实例";
+        return false;
+    }
+    __try {
+        DWORD oldProtect = 0;
+        if (!VirtualProtect(
+                &item->quantity, sizeof(item->quantity),
+                PAGE_READWRITE, &oldProtect)) {
+            if (error) *error = "无法写入武器库存";
+            return false;
+        }
+        item->quantity = count;
+        DWORD ignored = 0;
+        VirtualProtect(&item->quantity, sizeof(item->quantity),
+            oldProtect, &ignored);
+        actual = static_cast<int>(item->quantity);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (error) *error = "写入武器数量时发生异常";
+        return false;
+    }
+    if (actual != count) {
+        if (error) *error = "武器数量写入后回读不一致";
+        return false;
+    }
+    return true;
+}
+
+bool WriteWeaponCountNowEx(std::uint32_t weaponHash, int count, int& actual,
+    std::uint32_t* definitionHash, std::uint32_t* nameHash,
+    const char** error, std::uint32_t extraCandidate = 0) {
     InventoryApi api;
     if (!BuildInventoryApi(api, error)) return false;
-    Entity handle = ped;
+    actual = 0;
     __try {
         void* inventory = api.getLocalPlayerInventory();
         if (!inventory) {
             if (error) *error = "本地玩家库存尚未就绪";
             return false;
         }
-        void* container = reinterpret_cast<std::uint8_t*>(inventory) + 0x190;
-        api.setItemCount(container, &handle, weaponHash, count, 0);
-        actual = api.getItemCount(container, weaponHash);
+        InventoryItem* item = FindWeaponItem(
+            api, inventory, weaponHash, definitionHash, error, nameHash,
+            extraCandidate);
+        if (!item) {
+            if (error) *error = "背包中没有该武器实例";
+            return false;
+        }
+        return WriteWeaponCountToItem(item, count, actual, error);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         if (error) *error = "写入武器数量时发生异常";
         return false;
     }
-    return true;
+}
+
+// 事务提交后物品可能挂在“父物品”定义下，而不是预设 hash 自己的定义。
+// 直接把整张定义表扫一遍，用规格/预设 hash 精确匹配实例名。找到后把定义
+// 写进缓存，后续弹药读写就走快路径。
+struct WeaponInstanceHit {
+    InventoryItem* item = nullptr;
+    const void* definition = nullptr;
+    std::uint32_t definitionHash = 0;
+    std::uint32_t nameHash = 0;
+};
+
+bool FindWeaponInstanceEverywhere(InventoryApi& api, void* inventory,
+    std::uint32_t weaponHash, std::uint32_t itemHash, WeaponInstanceHit& hit) {
+    if (!inventory) return false;
+    std::vector<ItemDefinitionEntry> entries;
+    if (EnumerateItemDefinitions(Detail::VI::ImageBase(), entries) == 0) {
+        return false;
+    }
+    const std::uint32_t targets[2] = {itemHash, weaponHash};
+    for (const ItemDefinitionEntry& entry : entries) {
+        for (const std::uint32_t target : targets) {
+            if (!target) continue;
+            InventoryItem* item = nullptr;
+            std::uint32_t name = 0;
+            if (!ScanDefinitionForWeapon(api, inventory, entry.definition,
+                    target, &item, &name, false)) {
+                continue;
+            }
+            hit.item = item;
+            hit.definition = entry.definition;
+            hit.definitionHash = entry.hash;
+            hit.nameHash = name;
+            return true;
+        }
+    }
+    return false;
+}
+
+void CacheWeaponDefinition(std::uint32_t weaponHash,
+    const WeaponInstanceHit& hit) {
+    std::scoped_lock lock(g_weaponDefinition.mutex);
+    g_weaponDefinition.weaponKey = weaponHash;
+    g_weaponDefinition.definition = hit.definition;
+    g_weaponDefinition.definitionHash = hit.definitionHash;
+    g_weaponDefinition.nameHash = hit.nameHash;
+}
+
+bool WriteWeaponCountNow(const Entity& ped, std::uint32_t weaponHash,
+    int count, int& actual, const char** error) {
+    (void)ped;
+    return WriteWeaponCountNowEx(
+        weaponHash, count, actual, nullptr, nullptr, error);
 }
 
 struct ActionOutcome {
@@ -1322,6 +2241,12 @@ bool WaitForOutcome(const std::shared_ptr<ActionOutcome>& outcome,
         SetActionError(timeoutMessage);
         return false;
     }
+    const auto deadline = std::chrono::steady_clock::now() +
+        std::chrono::seconds(4);
+    while (!outcome->done.load(std::memory_order_acquire) &&
+        std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(4));
+    }
     if (!outcome->done.load(std::memory_order_acquire)) {
         SetActionError(timeoutMessage);
         return false;
@@ -1333,6 +2258,68 @@ bool WaitForOutcome(const std::shared_ptr<ActionOutcome>& outcome,
     }
     ClearActionError();
     return true;
+}
+
+struct PendingWeaponGive {
+    std::mutex mutex;
+    bool active = false;
+    std::uint32_t weaponHash = 0;
+    std::uint32_t itemHash = 0;
+    std::uint32_t containerHash = 0;
+    // 同一把枪可能有多个目录键，逐个提交并验证，避免在错误的键上
+    // 空等到超时。
+    std::vector<std::uint32_t> candidates;
+    std::size_t candidateIndex = 0;
+    bool submitted = false;
+    ULONGLONG lastSubmitAt = 0;
+    // GIVE_WEAPON_TO_PED 是延迟生效的，必须记录发放前的武器句柄数才能判断
+    // 这次调用到底有没有把武器加进武器管理器。
+    int nativeAttempts = 0;
+    int nativeWeapons = -1;
+    ULONGLONG nativeLastAttempt = 0;
+    int quantity = 0;
+    ULONGLONG deadline = 0;
+    ULONGLONG nextAttempt = 0;
+    std::shared_ptr<ActionOutcome> outcome;
+    std::string lastError;
+};
+
+PendingWeaponGive g_pendingWeaponGive;
+
+bool PendingWeaponGiveActive() {
+    std::lock_guard lock(g_pendingWeaponGive.mutex);
+    return g_pendingWeaponGive.active;
+}
+
+void TickPendingWeaponGiveOnGameThread();
+
+void QueueWeaponGiveRetry(std::uint32_t weaponHash, int quantity,
+    std::uint32_t itemHash, std::uint32_t containerHash,
+    const std::vector<std::uint32_t>& candidates, bool submitted,
+    const std::shared_ptr<ActionOutcome>& outcome, const char* error) {
+    {
+        std::lock_guard lock(g_pendingWeaponGive.mutex);
+        g_pendingWeaponGive.active = true;
+        g_pendingWeaponGive.weaponHash = weaponHash;
+        g_pendingWeaponGive.itemHash = itemHash;
+        g_pendingWeaponGive.containerHash = containerHash;
+        g_pendingWeaponGive.candidates = candidates;
+        g_pendingWeaponGive.candidateIndex = 0;
+        g_pendingWeaponGive.submitted = submitted;
+        g_pendingWeaponGive.lastSubmitAt = 0;
+        g_pendingWeaponGive.nativeAttempts = 0;
+        g_pendingWeaponGive.nativeWeapons = -1;
+        g_pendingWeaponGive.nativeLastAttempt = 0;
+        g_pendingWeaponGive.quantity = quantity;
+        g_pendingWeaponGive.deadline = GetTickCount64() + 4000;
+        g_pendingWeaponGive.nextAttempt = GetTickCount64() + 80;
+        g_pendingWeaponGive.outcome = outcome;
+        g_pendingWeaponGive.lastError =
+            error ? error : "库存尚未生成该武器";
+    }
+    // 菜单线程会阻塞在等待结果上，不能依赖 Refresh() 驱动重试；
+    // 由游戏线程自己排下一次检查。
+    Detail::VI::Queue([] { TickPendingWeaponGiveOnGameThread(); });
 }
 
 bool ApplyInvincible(const Entity& entity, bool enabled) {
@@ -1937,7 +2924,10 @@ void TickNitroOnGameThread(const Entity& vehicle) {
     }
 }
 
+void TickPendingWeaponGiveOnGameThread();
+
 bool TransientNeeded() {
+    if (PendingWeaponGiveActive()) return true;
     if (g_teleportBusy.load(std::memory_order_acquire)) return true;
     {
         std::lock_guard lock(g_protectionMutex);
@@ -1972,6 +2962,7 @@ void TickTransientOnGameThread() {
     TickProtections(ped, vehicle);
     TickNitroOnGameThread(vehicle);
     TickProgressOnGameThread();
+    TickPendingWeaponGiveOnGameThread();
 }
 
 void RestorePersistentStateNow() {
@@ -2397,6 +3388,369 @@ void StoreWeaponSnapshot(std::uint32_t hash, int quantity, int actualQuantity,
     g_weapon.updatedAtMs = XBase::Platform::MonotonicMilliseconds();
 }
 
+void TickPendingWeaponGiveOnGameThread() {
+    const auto reschedule = [] {
+        if (!Detail::VI::Queue([] { TickPendingWeaponGiveOnGameThread(); })) {
+            XBase::Log::Warn("VI: 武器发放重试无法排入游戏线程");
+        }
+    };
+    const bool canGiveWeapon = Detail::VI::Find(kGiveWeaponToPed) != nullptr;
+    const auto equipIfPossible = [](std::uint32_t hash) {
+        if (!Detail::VI::Find(kGiveWeaponToPed)) return;
+        const Entity target = GetPlayerPed();
+        if (!target.IsValid()) return;
+        Detail::VI::Invoke<void>(kGiveWeaponToPed, target, true, hash);
+    };
+
+    std::uint32_t weaponHash = 0;
+    std::uint32_t itemHash = 0;
+    std::uint32_t containerHash = 0;
+    std::vector<std::uint32_t> candidates;
+    std::size_t candidateIndex = 0;
+    bool submitted = false;
+    ULONGLONG lastSubmitAt = 0;
+    int nativeAttempts = 0;
+    int nativeWeapons = -1;
+    ULONGLONG nativeLastAttempt = 0;
+    int quantity = 0;
+    ULONGLONG deadline = 0;
+    ULONGLONG nextAttempt = 0;
+    std::shared_ptr<ActionOutcome> outcome;
+    {
+        std::lock_guard lock(g_pendingWeaponGive.mutex);
+        if (!g_pendingWeaponGive.active) return;
+        weaponHash = g_pendingWeaponGive.weaponHash;
+        itemHash = g_pendingWeaponGive.itemHash;
+        containerHash = g_pendingWeaponGive.containerHash;
+        candidates = g_pendingWeaponGive.candidates;
+        candidateIndex = g_pendingWeaponGive.candidateIndex;
+        submitted = g_pendingWeaponGive.submitted;
+        lastSubmitAt = g_pendingWeaponGive.lastSubmitAt;
+        nativeAttempts = g_pendingWeaponGive.nativeAttempts;
+        nativeWeapons = g_pendingWeaponGive.nativeWeapons;
+        nativeLastAttempt = g_pendingWeaponGive.nativeLastAttempt;
+        quantity = g_pendingWeaponGive.quantity;
+        deadline = g_pendingWeaponGive.deadline;
+        nextAttempt = g_pendingWeaponGive.nextAttempt;
+        outcome = g_pendingWeaponGive.outcome;
+    }
+
+    const ULONGLONG now = GetTickCount64();
+    // 库存登记通常在下一帧完成；逐帧全表扫描会拖慢游戏线程，这里按
+    // 80ms 起步、失败后 150ms 一次的节奏重试。必须在这里自己续排，
+    // 否则菜单线程阻塞在等待结果上时，重试链会断掉并最终超时。
+    if (now < nextAttempt) {
+        reschedule();
+        return;
+    }
+
+    int actual = 0;
+    std::uint32_t itemDefinition = 0;
+    std::uint32_t itemName = 0;
+    const char* error = nullptr;
+    const bool written = WriteWeaponCountNowEx(
+        weaponHash, quantity, actual, &itemDefinition, &itemName, &error,
+        itemHash);
+    if (written) {
+        equipIfPossible(weaponHash);
+        {
+            std::lock_guard lock(g_pendingWeaponGive.mutex);
+            if (!g_pendingWeaponGive.active ||
+                g_pendingWeaponGive.outcome != outcome) {
+                return;
+            }
+            g_pendingWeaponGive.active = false;
+            g_pendingWeaponGive.outcome.reset();
+            g_pendingWeaponGive.lastError.clear();
+        }
+        StoreWeaponSnapshot(
+            weaponHash, quantity, actual, false, true, true);
+        outcome->actual = actual;
+        outcome->ok = true;
+        char message[160]{};
+        std::snprintf(message, sizeof(message),
+            "VI: 武器 0x%08X 延迟登记成功，定义=0x%08X，实例名=0x%08X，回读=%d",
+            weaponHash, itemDefinition, itemName, actual);
+        XBase::Log::Info(message);
+        outcome->done.store(true, std::memory_order_release);
+        return;
+    }
+
+    InventoryApi api;
+    const char* apiError = nullptr;
+    const bool canInventory = BuildInventoryApi(api, &apiError);
+    void* inventory = nullptr;
+    Entity ped = GetPlayerPed();
+    if (canInventory && ped.IsValid()) {
+        inventory = LocalPlayerInventoryNow(api);
+    }
+
+    // 当前候选键 1.2 秒内没有落地就换下一个。目录里同一把枪可能同时
+    // 存在规格、预设和武器容器三种键，只有引擎能解析的那个才会真正入包。
+    if (submitted && inventory && itemHash && lastSubmitAt &&
+        now - lastSubmitAt >= 1200 && candidateIndex + 1 < candidates.size()) {
+        const std::uint32_t previousKey = itemHash;
+        std::uint32_t nextKey = 0;
+        {
+            std::lock_guard lock(g_pendingWeaponGive.mutex);
+            if (!g_pendingWeaponGive.active ||
+                g_pendingWeaponGive.outcome != outcome) {
+                return;
+            }
+            if (g_pendingWeaponGive.candidateIndex + 1 <
+                g_pendingWeaponGive.candidates.size()) {
+                ++g_pendingWeaponGive.candidateIndex;
+                nextKey = g_pendingWeaponGive.candidates[
+                    g_pendingWeaponGive.candidateIndex];
+                g_pendingWeaponGive.itemHash = nextKey;
+                g_pendingWeaponGive.submitted = false;
+                g_pendingWeaponGive.lastSubmitAt = 0;
+                g_pendingWeaponGive.nextAttempt = now + 60;
+            }
+        }
+        if (!nextKey) {
+            reschedule();
+            return;
+        }
+        itemHash = nextKey;
+        submitted = false;
+        char message[176]{};
+        std::snprintf(message, sizeof(message),
+            "VI: 目录键 0x%08X 未落地，改用 0x%08X 重试", previousKey,
+            nextKey);
+        XBase::Log::Info(message);
+        reschedule();
+        return;
+    }
+
+    // 快速路径失败时，全表扫描实例。引擎事务生成的实例可能挂在父物品
+    // 定义下，实例名仍然是预设或规格 hash。
+    static ULONGLONG lastFullScan = 0;
+    if ((submitted || nativeAttempts > 0) && inventory && ped.IsValid() &&
+        now - lastFullScan >= 500) {
+        lastFullScan = now;
+        WeaponInstanceHit hit;
+        if (FindWeaponInstanceEverywhere(
+                api, inventory, weaponHash, itemHash, hit)) {
+            int scannedActual = 0;
+            const char* scanError = nullptr;
+            if (WriteWeaponCountToItem(
+                    hit.item, quantity, scannedActual, &scanError)) {
+                CacheWeaponDefinition(weaponHash, hit);
+                equipIfPossible(weaponHash);
+                {
+                    std::lock_guard lock(g_pendingWeaponGive.mutex);
+                    if (!g_pendingWeaponGive.active ||
+                        g_pendingWeaponGive.outcome != outcome) {
+                        return;
+                    }
+                    g_pendingWeaponGive.active = false;
+                    g_pendingWeaponGive.outcome.reset();
+                    g_pendingWeaponGive.lastError.clear();
+                }
+                StoreWeaponSnapshot(
+                    weaponHash, quantity, scannedActual, false, true, true);
+                outcome->actual = scannedActual;
+                outcome->ok = true;
+                char message[192]{};
+                std::snprintf(message, sizeof(message),
+                    "VI: 武器 0x%08X 已生成实例，定义=0x%08X，实例名=0x%08X，"
+                    "回读=%d",
+                    weaponHash, hit.definitionHash, hit.nameHash,
+                    scannedActual);
+                XBase::Log::Info(message);
+                outcome->done.store(true, std::memory_order_release);
+                return;
+            }
+            if (scanError) error = scanError;
+        }
+    }
+
+    // 第一次失败：用引擎自己的加物品事务登记。它内部走
+    // inventory+0x190 的物品哈希表，不经过 GIVE_ITEM 的在线库存服务。
+    std::int64_t existingMapped = 0;
+    const bool alreadyInMap = inventory && itemHash &&
+        InventoryItemCountNow(api, inventory, itemHash, existingMapped) &&
+        existingMapped > 0;
+    bool justSubmitted = false;
+    if (!submitted && !alreadyInMap && inventory && itemHash) {
+        const char* addError = nullptr;
+        const bool queued = AddInventoryItemNow(
+            api, inventory, ped, itemHash, quantity, &addError);
+        char message[176]{};
+        std::snprintf(message, sizeof(message),
+            "VI: 引擎事务登记 武器 0x%08X → 物品 0x%08X，数量=%d（%s）",
+            weaponHash, itemHash, quantity,
+            queued ? "已提交" : (addError ? addError : "提交失败"));
+        XBase::Log::Info(message);
+        std::lock_guard lock(g_pendingWeaponGive.mutex);
+        if (!g_pendingWeaponGive.active ||
+            g_pendingWeaponGive.outcome != outcome) {
+            return;
+        }
+        g_pendingWeaponGive.submitted = true;
+        submitted = true;
+        justSubmitted = true;
+        g_pendingWeaponGive.lastSubmitAt = now;
+        if (!queued && addError) g_pendingWeaponGive.lastError = addError;
+        g_pendingWeaponGive.nextAttempt = now + 150;
+    }
+    if (justSubmitted) {
+        reschedule();
+        return;
+    }
+
+    // 库存事务负责真正登记物品；1.8 秒后仍没看到实例时补一次原生，
+    // 让游戏刷新武器轮盘/装备状态（原生本身不负责新增库存物品）。
+    if (canGiveWeapon && submitted && nativeAttempts == 0 && ped.IsValid() &&
+        now + 2500 >= deadline) {
+        Detail::VI::Invoke<void>(kGiveWeaponToPed, ped, true, weaponHash);
+        {
+            std::lock_guard lock(g_pendingWeaponGive.mutex);
+            if (!g_pendingWeaponGive.active ||
+                g_pendingWeaponGive.outcome != outcome) {
+                return;
+            }
+            ++g_pendingWeaponGive.nativeAttempts;
+        }
+        char message[160]{};
+        std::snprintf(message, sizeof(message),
+            "VI: 已调用 GIVE_WEAPON_TO_PED 辅助装备武器 0x%08X", weaponHash);
+        XBase::Log::Info(message);
+    }
+
+    // 事务可能写入的是定义表 key（父物品）而不是预设 hash，两把钥匙都试。
+    if (inventory && itemHash) {
+        std::int64_t mapped = 0;
+        if (InventoryItemCountNow(api, inventory, itemHash, mapped) &&
+            mapped > 0) {
+            const char* mapError = nullptr;
+            int mapActual = 0;
+            if (WriteWeaponCountViaMap(api, inventory, ped, itemHash, quantity,
+                    mapActual, &mapError)) {
+                equipIfPossible(weaponHash);
+                {
+                    std::lock_guard lock(g_pendingWeaponGive.mutex);
+                    if (!g_pendingWeaponGive.active ||
+                        g_pendingWeaponGive.outcome != outcome) {
+                        return;
+                    }
+                    g_pendingWeaponGive.active = false;
+                    g_pendingWeaponGive.outcome.reset();
+                    g_pendingWeaponGive.lastError.clear();
+                }
+                StoreWeaponSnapshot(
+                    weaponHash, quantity, mapActual, false, true, true);
+                outcome->actual = mapActual;
+                outcome->ok = true;
+                char message[176]{};
+                std::snprintf(message, sizeof(message),
+                    "VI: 武器 0x%08X 已登记到库存哈希 0x%08X，回读=%d",
+                    weaponHash, itemHash, mapActual);
+                XBase::Log::Info(message);
+                outcome->done.store(true, std::memory_order_release);
+                return;
+            }
+            if (mapError) error = mapError;
+        }
+    }
+
+    bool waitMore = false;
+    {
+        std::lock_guard lock(g_pendingWeaponGive.mutex);
+        if (!g_pendingWeaponGive.active ||
+            g_pendingWeaponGive.outcome != outcome) {
+            return;
+        }
+        if (error) g_pendingWeaponGive.lastError = error;
+        if (now < deadline) {
+            g_pendingWeaponGive.nextAttempt = now + 150;
+            waitMore = true;
+        } else {
+            // 超时前把每个候选键的真实计数写进日志，下次定位映射不用再猜。
+            char candidateLine[384]{};
+            int candidateUsed = std::snprintf(
+                candidateLine, sizeof(candidateLine), "VI: 候选键");
+            for (std::size_t index = 0;
+                 index < candidates.size() && index < 6; ++index) {
+                std::int64_t value = 0;
+                if (inventory) {
+                    InventoryItemCountNow(api, inventory,
+                        candidates[index], value);
+                }
+                if (candidateUsed < 0 ||
+                    static_cast<std::size_t>(candidateUsed) >=
+                        sizeof(candidateLine)) {
+                    break;
+                }
+                const int written = std::snprintf(candidateLine + candidateUsed,
+                    sizeof(candidateLine) -
+                        static_cast<std::size_t>(candidateUsed),
+                    " 0x%08X=%lld", candidates[index],
+                    static_cast<long long>(value));
+                if (written < 0) break;
+                candidateUsed += written;
+            }
+            if (candidateUsed > 0) XBase::Log::Warn(candidateLine);
+
+            std::int64_t itemCount = 0;
+            std::int64_t containerCount = 0;
+            std::int64_t specCount = 0;
+            if (inventory) {
+                InventoryItemCountNow(api, inventory, itemHash, itemCount);
+                InventoryItemCountNow(api, inventory, containerHash, containerCount);
+                InventoryItemCountNow(api, inventory, weaponHash, specCount);
+            }
+            char counts[256]{};
+            std::snprintf(counts, sizeof(counts),
+                "库存计数 键 0x%08X=%lld，规格 0x%08X=%lld，父物品 "
+                "0x%08X=%lld",
+                itemHash, static_cast<long long>(itemCount),
+                weaponHash, static_cast<long long>(specCount),
+                containerHash, static_cast<long long>(containerCount));
+            XBase::Log::Warn(counts);
+            if (!canGiveWeapon) LogInventoryDiagnostics();
+            const PedWeaponOwnerSnapshot owner = SnapshotPedWeapons(ped);
+            char ownerInfo[160]{};
+            std::snprintf(ownerInfo, sizeof(ownerInfo),
+                "原生辅助 %d 次，武器句柄 %d→%d",
+                g_pendingWeaponGive.nativeAttempts,
+                g_pendingWeaponGive.nativeWeapons,
+                owner.valid ? owner.weapons : -1);
+            XBase::Log::Warn(ownerInfo);
+            LogWeaponOwnerBlock(owner.owner);
+            if (candidates.size() <= 2) {
+                LogWeaponCatalogueSample(
+                    WeaponItemHash(weaponHash), weaponHash, 8);
+            }
+            g_pendingWeaponGive.active = false;
+            g_pendingWeaponGive.outcome.reset();
+            const bool inCatalogue = ItemCatalogueContains(
+                Detail::VI::ImageBase(), itemHash);
+            const std::string reason =
+                g_pendingWeaponGive.lastError.empty()
+                ? "库存事务未生成该武器（目录键无效或游戏拒绝登记）"
+                : g_pendingWeaponGive.lastError;
+            char suffix[448]{};
+            std::snprintf(suffix, sizeof(suffix),
+                "（武器 0x%08X，物品 0x%08X（目录%s）%s；已试 %zu 个键；"
+                "%s；%s）", weaponHash,
+                itemHash, inCatalogue ? "命中" : "未收录",
+                canInventory ? "" : "，库存接口不可用", candidates.size(),
+                ownerInfo, counts);
+            outcome->error = reason + suffix;
+            g_pendingWeaponGive.lastError.clear();
+        }
+    }
+    if (waitMore) {
+        reschedule();
+        return;
+    }
+    StoreWeaponSnapshot(
+        weaponHash, quantity, 0, false, false, false);
+    outcome->done.store(true, std::memory_order_release);
+}
+
 void ApplyPendingWantedState(const Entity& ped) {
     if (!g_wantedFrozen.load(std::memory_order_acquire) || !ped.IsValid()) return;
     if (!Detail::VI::Find(kSetPlayerWantedLevel)) return;
@@ -2519,9 +3873,23 @@ bool Shutdown() {
             g_criminal[1].active;
     }
     const bool hadVehicleSpawn = GetVehicleSpawnStatus().busy;
+    bool hadPendingWeaponGive = false;
+    {
+        std::lock_guard lock(g_pendingWeaponGive.mutex);
+        hadPendingWeaponGive = g_pendingWeaponGive.active;
+        if (g_pendingWeaponGive.active && g_pendingWeaponGive.outcome) {
+            g_pendingWeaponGive.outcome->error = "VI 运行时正在关闭";
+            g_pendingWeaponGive.outcome->done.store(
+                true, std::memory_order_release);
+        }
+        g_pendingWeaponGive.active = false;
+        g_pendingWeaponGive.outcome.reset();
+        g_pendingWeaponGive.lastError.clear();
+    }
     bool hasTrackedState =
         hadPlayerGod || hadVehicleGod || hadInfiniteAmmo || hadClockPause ||
-        hadModifierState || hadVehicleSpawn || hadTransientState;
+        hadModifierState || hadVehicleSpawn || hadTransientState ||
+        hadPendingWeaponGive;
     {
         std::lock_guard lock(g_godMutex);
         hasTrackedState = hasTrackedState ||
@@ -3611,6 +4979,7 @@ WeaponSnapshot GetWeaponSnapshot() {
 WeaponDiagnostics GetWeaponDiagnostics() {
     WeaponDiagnostics result;
     result.giveItem = Detail::VI::Find(kGiveItem) != nullptr;
+    result.giveWeapon = Detail::VI::Find(kGiveWeaponToPed) != nullptr;
     result.setCount = Detail::VI::Find(kSetInventoryItemCount) != nullptr;
     InventoryApi api;
     result.inventory = BuildInventoryApi(api, nullptr);
@@ -3620,90 +4989,126 @@ WeaponDiagnostics GetWeaponDiagnostics() {
     return result;
 }
 
+std::uint32_t WeaponItemHash(std::uint32_t weaponSpecHash) {
+    return WeaponItemHashForSpec(weaponSpecHash);
+}
+
 bool GiveWeapon(std::uint32_t weaponHash, int quantity) {
     if (Stopping()) return false;
+    if (PendingWeaponGiveActive()) {
+        SetActionError("上一条武器发放仍在等待库存登记");
+        return false;
+    }
     if (weaponHash == 0 || quantity <= 0) {
         SetActionError("武器或数量无效");
         return false;
     }
     quantity = std::clamp(quantity, 1, 1000);
     if (!RequireHandlers({kGetPlayerPed})) return false;
-    const bool canGive = Detail::VI::Find(kGiveItem) != nullptr;
     InventoryApi inventoryApi;
     const char* inventoryReason = nullptr;
     const bool canInventory = BuildInventoryApi(inventoryApi, &inventoryReason);
-    if (!canGive && !canInventory) {
+    if (!canInventory) {
         SetActionError(inventoryReason
-            ? inventoryReason : "当前版本缺少武器发放与库存写入能力");
+            ? inventoryReason : "当前版本缺少库存写入能力");
         return false;
     }
     StoreWeaponSnapshot(weaponHash, quantity, 0, false, false, false);
+    const std::uint32_t presetHash = WeaponItemHash(weaponHash);
+
+    // 32 字节库存定义表里，预设/配方通常是父物品的子项。父物品 key 只写进
+    // 日志用于诊断，不拿它扫描实例、也不写它的数量，避免把整类武器的
+    // 计数器当成弹药，或把弹药写到同系列的别的枪上。
+    std::uint32_t containerHash = 0;
+    std::size_t definitionCount = 0;
+    {
+        std::vector<ItemDefinitionEntry> entries;
+        definitionCount = EnumerateItemDefinitions(
+            Detail::VI::ImageBase(), entries);
+        if (definitionCount > 0) {
+            if (presetHash) {
+                containerHash =
+                    FindDefinitionContaining(entries, presetHash, nullptr);
+            }
+            if (!containerHash && weaponHash != presetHash) {
+                containerHash = FindDefinitionContaining(
+                    entries, weaponHash, nullptr);
+            }
+        }
+    }
+
+    // 只有能通过 0x3339ED0 解析出容器定义的目录键才会被加物品事务接受，
+    // 其余键会被静默丢弃，所以先排序过滤再提交。
+    std::vector<WeaponItemCandidate> candidates;
+    CollectWeaponItemCandidates(presetHash, weaponHash, candidates);
+    std::vector<std::uint32_t> itemKeys =
+        RankWeaponItemCandidates(candidates);
+    std::string catalogueError;
+    if (itemKeys.empty()) {
+        // 目录里没有可解析的键时不提前失败：武器可能已经拥有，先让游戏线程
+        // 走一遍实例扫描与装备，再按真实结果返回。
+        LogWeaponCatalogueSample(presetHash, weaponHash, 8);
+        char message[320]{};
+        std::snprintf(message, sizeof(message),
+            "当前版本没有可解析的武器目录键（武器 0x%08X，预设 0x%08X，"
+            "候选 %zu 个，父物品 0x%08X）", weaponHash, presetHash,
+            candidates.size(), containerHash);
+        catalogueError = message;
+        itemKeys.push_back(weaponHash);
+    }
+    const std::uint32_t itemHash = itemKeys.front();
+    {
+        bool catalogKnown = false;
+        const bool inCatalog = ItemGiveTableContains(itemHash, catalogKnown);
+        const std::uintptr_t base = Detail::VI::ImageBase();
+        const bool itemCatalogue = ItemCatalogueContains(base, itemHash);
+        const bool specCatalogue = ItemCatalogueContains(base, weaponHash);
+        char message[512]{};
+        std::snprintf(message, sizeof(message),
+            "VI: 武器 0x%08X 规格目录%s，预设 0x%08X，首选物品键 0x%08X"
+            "（目录%s，GIVE_ITEM 表%s），父物品 0x%08X（定义表 %zu 项，"
+            "候选 %zu 个）",
+            weaponHash, specCatalogue ? "命中" : "未收录",
+            presetHash, itemHash,
+            itemCatalogue ? "命中" : "未收录",
+            catalogKnown ? (inCatalog ? "命中" : "未收录") : "未知",
+            containerHash, definitionCount, itemKeys.size());
+        XBase::Log::Info(message);
+        char line[512]{};
+        int used = std::snprintf(line, sizeof(line), "VI: 候选键");
+        for (std::size_t index = 0;
+             index < candidates.size() && index < 6; ++index) {
+            if (used < 0 ||
+                static_cast<std::size_t>(used) >= sizeof(line)) {
+                break;
+            }
+            const WeaponItemCandidate& candidate = candidates[index];
+            const int written = std::snprintf(line + used,
+                sizeof(line) - static_cast<std::size_t>(used),
+                " 0x%08X%s%s", candidate.key,
+                candidate.resolvable ? "" : "(不可解析)",
+                candidate.containerMatches ? "(容器命中)" : "");
+            if (written < 0) break;
+            used += written;
+        }
+        if (used > 0) XBase::Log::Info(line);
+    }
     auto outcome = std::make_shared<ActionOutcome>();
-    if (!Detail::VI::Queue([weaponHash, quantity, canGive, canInventory, outcome] {
+    if (!Detail::VI::Queue([weaponHash, itemHash, containerHash, quantity,
+            itemKeys, outcome, catalogueError] {
         const Entity ped = GetPlayerPed();
         if (!ped.IsValid()) {
             outcome->error = "本地 Ped 尚未就绪";
             outcome->done.store(true, std::memory_order_release);
             return;
         }
-        // GIVE_ITEM 只负责把武器登记进背包；真正的数量与弹药由库存写入
-        // 函数设置。SET_INVENTORY_ITEM_COUNT 对武器会因物品类型检查静默
-        // 返回，所以这里直接走同一套库存读写函数，避免“假成功”。
-        // 已存在的武器不重复登记，避免产生第二个物品实例。
-        int existing = 0;
-        const bool hasExisting = canInventory &&
-            ReadWeaponCountNow(weaponHash, existing, nullptr) && existing > 0;
-        const bool giveOk = canGive && !hasExisting &&
-            Detail::VI::InvokeChecked(kGiveItem, ped, weaponHash, 1);
-        int actual = 0;
-        bool verified = false;
-        const char* writeError = nullptr;
-        bool writeOk = true;
-        if (canInventory) {
-            writeOk = WriteWeaponCountNow(
-                ped, weaponHash, quantity, actual, &writeError);
-            // 库存写入失败时再回读一次：GIVE_ITEM 可能已经成功登记物品，
-            // 此时仍然按真实数量返回成功，而不是误报失败。
-            if (!writeOk) {
-                int fallback = 0;
-                if (ReadWeaponCountNow(weaponHash, fallback, nullptr) &&
-                    fallback > 0) {
-                    actual = fallback;
-                    writeOk = true;
-                    writeError = nullptr;
-                }
-            }
-            if (!writeOk) {
-                outcome->error = writeError
-                    ? writeError : "武器库存写入失败";
-                StoreWeaponSnapshot(weaponHash, quantity, 0,
-                    false, false, false);
-                outcome->done.store(true, std::memory_order_release);
-                return;
-            }
-            verified = true;
-        } else {
-            actual = quantity;
-        }
-        const bool dispatched = verified ? actual > 0 : giveOk;
-        StoreWeaponSnapshot(
-            weaponHash, quantity, actual, false, dispatched, verified);
-        outcome->actual = actual;
-        outcome->ok = dispatched;
-        if (!dispatched) {
-            outcome->error = verified
-                ? "武器写入后背包数量仍为 0：物品定义不匹配或库存服务拒绝"
-                : "GIVE_ITEM 调用失败，且当前版本不支持库存直接写入";
-            outcome->done.store(true, std::memory_order_release);
-            return;
-        }
-        char message[128]{};
-        std::snprintf(message, sizeof(message),
-            "VI: 武器 0x%08X 数量=%d，回读=%d（GIVE_ITEM=%s）",
-            weaponHash, quantity, actual,
-            hasExisting ? "skip" : (giveOk ? "ok" : "fail"));
-        XBase::Log::Info(message);
-        outcome->done.store(true, std::memory_order_release);
+
+        // 统一交给跨帧重试：先扫描已有实例，没有就提交引擎加物品事务，
+        // 随后全表扫描确认实例是否真的生成。
+        QueueWeaponGiveRetry(weaponHash, quantity, itemHash, containerHash,
+            itemKeys, false, outcome,
+            catalogueError.empty() ? "背包中没有该武器实例"
+                                   : catalogueError.c_str());
     })) {
         SetActionError("动作无法排入游戏线程");
         return false;
@@ -3744,13 +5149,46 @@ bool SetWeaponAmmo(std::uint32_t weaponHash, int count) {
         if (canInventory) {
             ok = WriteWeaponCountNow(
                 ped, weaponHash, count, actual, &writeError);
+            // 实例扫描找不到时按库存哈希表兜底。武器弹药在库存表里通常
+            // 以“规格 hash”为键，预设 hash 只作为备选；写入后回读校验。
             if (!ok) {
-                int fallback = 0;
-                if (ReadWeaponCountNow(weaponHash, fallback, nullptr) &&
-                    fallback == count) {
-                    actual = fallback;
-                    ok = true;
-                    writeError = nullptr;
+                const std::uint32_t mappedHash = WeaponItemHash(weaponHash);
+                InventoryApi api;
+                if (BuildInventoryApi(api, nullptr)) {
+                    void* inventory = LocalPlayerInventoryNow(api);
+                    const std::uint32_t candidates[2] = {
+                        weaponHash, mappedHash};
+                    for (const std::uint32_t key : candidates) {
+                        if (ok || !key) continue;
+                        const char* mapError = nullptr;
+                        int mapActual = 0;
+                        if (WriteWeaponCountViaMap(api, inventory, ped, key,
+                                count, mapActual, &mapError)) {
+                            ok = true;
+                            actual = mapActual;
+                            writeError = nullptr;
+                        } else if (mapError) {
+                            writeError = mapError;
+                        }
+                    }
+                    // 定义表里没有预设 hash 时，按规格/预设全表扫描实例。
+                    if (!ok && inventory) {
+                        WeaponInstanceHit hit;
+                        if (FindWeaponInstanceEverywhere(api, inventory,
+                                weaponHash, mappedHash, hit)) {
+                            const char* scanError = nullptr;
+                            int scanActual = 0;
+                            if (WriteWeaponCountToItem(hit.item, count,
+                                    scanActual, &scanError)) {
+                                CacheWeaponDefinition(weaponHash, hit);
+                                ok = true;
+                                actual = scanActual;
+                                writeError = nullptr;
+                            } else if (scanError) {
+                                writeError = scanError;
+                            }
+                        }
+                    }
                 }
             }
             if (!ok) {

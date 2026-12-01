@@ -95,6 +95,21 @@ void TestWeaponGuards() {
     Check(!XBase::VI::SetWeaponAmmo(0, 100), "set ammo rejects zero hash");
     Check(!XBase::VI::SetPlayerInfiniteAmmo(true, 0),
         "infinite ammo rejected before runtime init");
+
+    // 规格 hash 必须在发放前转换成玩家向的 WEAPONPRESET 物品 hash；
+    // NPC 的 AMBIENT 配方只由 loadout 直接挂在 NPC 身上，不进玩家库存。
+    Check(XBase::VI::WeaponItemHash(0) == 0,
+        "weapon item hash rejects zero spec");
+    Check(XBase::VI::WeaponItemHash(0xF238661C) == 0x097F53AD,
+        "weapon item hash maps Moreland 850 to standard preset");
+    Check(XBase::VI::WeaponItemHash(0x63701876) == 0x6AD6A697,
+        "weapon item hash maps Duke 1922 to standard preset");
+    Check(XBase::VI::WeaponItemHash(0x5DD5E66D) == 0xBA1880BA,
+        "weapon item hash maps Kozlov KZ-59 to standard preset");
+    Check(XBase::VI::WeaponItemHash(0x29E48687) == 0xFE3A3574,
+        "weapon item hash maps bat to preset");
+    Check(XBase::VI::WeaponItemHash(0x12345678) == 0,
+        "weapon item hash unknown spec returns zero");
 }
 
 void TestPlayerSnapshotDefaults() {

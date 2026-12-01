@@ -4,6 +4,7 @@ import type {
   DlssMode,
   Gta6LaunchConfig,
   LaunchProfile,
+  VictorySource,
 } from "@/lib/types"
 import { parentDirectory } from "@/lib/path-utils"
 import { initializeKasumiBridge } from "@/lib/runtime"
@@ -23,7 +24,10 @@ const DLSS_OPTIONS: DlssMode[] = [
 ]
 
 export const DEFAULT_LAUNCH_CONFIG: Gta6LaunchConfig = {
+  victorySource: "builtin",
   victoryPath: "",
+  dataDirectory: "",
+  cacheDirectory: "",
   workingDirectory: "",
   gamePath: "",
   profile: "fsr",
@@ -46,6 +50,15 @@ function dlssMode(value: unknown): DlssMode {
   return DLSS_OPTIONS.includes(value as DlssMode)
     ? (value as DlssMode)
     : DEFAULT_LAUNCH_CONFIG.dlssMode
+}
+
+function victorySource(
+  value: unknown,
+): VictorySource {
+  if (value === "builtin" || value === "custom") {
+    return value
+  }
+  return DEFAULT_LAUNCH_CONFIG.victorySource
 }
 
 function normalizeDlssMode(
@@ -99,14 +112,22 @@ export function normalizeLaunchConfig(value: unknown): Gta6LaunchConfig {
   )
   const gamePath = text(source.gamePath, DEFAULT_LAUNCH_CONFIG.gamePath)
   return {
+    victorySource: victorySource(source.victorySource),
     victoryPath,
+    dataDirectory: text(
+      source.dataDirectory,
+      DEFAULT_LAUNCH_CONFIG.dataDirectory,
+    ),
+    cacheDirectory: text(
+      source.cacheDirectory,
+      text(source.cacheDir, DEFAULT_LAUNCH_CONFIG.cacheDirectory),
+    ),
     workingDirectory:
+      parentDirectory(gamePath) ||
       text(
         source.workingDirectory,
         DEFAULT_LAUNCH_CONFIG.workingDirectory,
-      ) ||
-      parentDirectory(victoryPath) ||
-      parentDirectory(gamePath),
+      ),
     gamePath,
     profile: selectedProfile,
     dlssMode: normalizeDlssMode(source.dlssMode, selectedProfile),

@@ -3,8 +3,8 @@
 > 面向 GTA6 的轻量启动客户端。深色底、落日橙与桃红、细线分隔和少量青绿，
 > 视觉语言取自 Vice City，而不是通用的卡片式启动器。
 
-XBase Launcher 从 G2M Next 中单独抽离，只保留启动所需的三项配置：游戏路径、
-VIctory 运行时和渲染档位。工作目录按 `victory.exe` 所在目录自动推导，不单独配置。
+XBase Launcher 从 G2M Next 中单独抽离，只保留启动所需的配置：游戏目录与渲染档位。
+VIctory 默认使用启动器目录内置的 `victory.exe`，也可以切换为自定义路径。
 本地 MOD 管理、诊断页、多游戏库、主题切换和系统级 GPU 调度都已移除；MOD 下载页
 改为读取 GTA ModX 社区资源。
 
@@ -19,21 +19,21 @@ React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能
 - 自绘标题栏：品牌、当前游戏、拖动区域、最小化 / 最大化 / 关闭。
 - 左侧窄导航：GTA6 启动、MOD 下载、运行时信息与宿主连接状态。
 - 启动舞台：Vice City 日落、透视网格、棕榈剪影与 `VI` 水印。
-- 启动前检查：Kasumi 宿主、`victory.exe`、GTA6 主程序、工作目录。
-- 双列配置：游戏路径与 VIctory 运行时；右侧为帧生成器、升频、倍率与 Series S。
+- 启动前检查：Kasumi 宿主、VIctory 运行时、GTA6 主程序、工作目录。
+- 双列配置：游戏路径与运行时来源（内置 / 自定义）；右侧为帧生成器、升频、倍率与 Series S。
 - 底部保存栏：滚动到配置区时吸附，提供保存配置与恢复默认。
 
 浏览器预览会保留完整界面，但文件选择、路径检测和启动只显示预览提示。
 
 ## 功能
 
-- 单一 GTA6 配置：只接受 `victory.exe` 与 `game_scarlett_master.exe`。
-- 启动链校验：检查启动器、游戏主程序、工作目录和文件名。
+- 单一 GTA6 配置：默认使用内置 `victory.exe`，也支持自定义 `victory.exe` 与 `game_scarlett_master.exe`。
+- 启动链校验：检查运行时、游戏主程序、工作目录和文件名。
 - 渲染分控：独立选择 FSR3 / DLSS、升频模式、DLSS 插帧倍率与 Series S 目标规格。
 - MOD 下载：通过 Kasumi `http.request` 读取 GTA ModX 列表，支持分类、作品筛选和分页。
 - 更新检测：读取 GTAMODX 的 `data.version`，24 小时缓存，接口未公开时静默降级。
 - 原生启动：通过 `CreateProcessW` 注入 `VICTORY_*` 环境变量并拉起 VIctory。
-- XMenu 加载：自动探测 `victory.exe` 的 PID，直接注入同目录的 `XMenuVI.dll`。
+- XMenu 加载：自动探测游戏进程的 PID，直接注入启动器目录的 `XMenuVI.dll`。
 - 配置持久化：通过 Kasumi `store` 保存，加载时兼容旧版 G2M 配置键。
 - 自绘窗口：无原生标题栏，支持拖动、双击最大化、还原与关闭。
 - 浏览器降级：普通浏览器中不调用原生命令，只保留界面与本地存储。
@@ -69,6 +69,20 @@ Windows 构建产物位于：
 .ksm/dist/windows/xbase-launcher.exe
 ```
 
+内置运行时的发布目录需要整体解压，不能只复制启动器：
+
+```text
+victory.exe
+xbase-launcher.exe
+XMenuVI.dll
+XBase\Library\WebView2Loader64.dll
+XBase\Mods\XMenu\ui.html
+XBase\Mods\XMenu\data\...
+```
+
+内置模式会从 `victory.exe` 旁边的 `XBase` 目录加载 React 页面与 WebView2
+Loader；如果该目录缺失，菜单会提示页面或运行时不可用。
+
 构建需要 CMake、Visual Studio C++ 工具链、vcpkg 与 Evergreen WebView2 Runtime。
 首次开发会在 `.ksm/vcpkg/` 初始化依赖，之后复用缓存。
 
@@ -77,16 +91,24 @@ Windows 构建产物位于：
 | 项 | 默认值 |
 | --- | --- |
 | 游戏本体 | 未设置，自动识别 `game_scarlett_master.exe` |
-| VIctory 运行时 | 未设置，自动识别 `victory.exe` |
+| VIctory 运行时 | 启动器目录内置 `victory.exe`，可切换自定义 |
+| 数据目录 | 启动器目录下的 `data`，可选择旧的 `victory-fg\data` |
+| 缓存目录 | 内置运行时使用启动器目录的 `cache`；自定义运行时使用 `victory.exe` 所在目录的 `cache` |
 | 渲染档位 | FSR3 · 均衡升频 |
 
-首次使用时点击「选择目录」，选择一个包含 `victory.exe` 与
-`game_scarlett_master.exe` 的根目录，宿主会递归扫描并回填两个启动路径。
-也可以直接点击输入框右侧的「浏览」选择文件。
+首次使用时点击「选择目录」，选择一个包含 `game_scarlett_master.exe` 的根目录，
+宿主会递归扫描并回填游戏主程序与工作目录。默认不需要单独选择 `victory.exe`；
+如需使用其他版本，在「运行时来源」切换到自定义，再浏览选择目标文件。
 
-三项目录工作区不保存为配置项：启动时使用 `victory.exe` 所在目录作为工作目录，
-并在其下自动创建 `cache` 与 `data`。保存后会重新检测路径；启动时会先保存当前
-配置，再校验并拉起 VIctory。
+工作目录不单独配置：内置模式使用启动器（内置 `victory.exe`）所在目录，自定义
+模式使用所选 `victory.exe` 所在目录。缓存目录默认跟随运行时：内置模式使用启动器
+目录的 `cache`，自定义模式使用 `victory.exe` 所在目录的 `cache`，因此选择
+`victory-fg\victory.exe` 时默认得到 `victory-fg\cache`。缓存目录也可以单独选择
+或填写；留空即恢复上述自动规则。存档与设置由「数据目录」单独控制：留空时使用
+启动器目录下的 `data`；选择 `victory-fg` 这类运行时目录时会自动匹配其中的 `data`
+子目录，也可以直接选择或填写 `data` 目录本身。启动器不会复制旧缓存、存档或设置，
+只有明确选择对应目录后才会复用原有内容。保存后会重新检测路径；启动时会先保存
+当前配置，再校验并拉起 VIctory。
 
 宿主构造的命令行等价于：
 
@@ -95,6 +117,10 @@ victory.exe play <game_scarlett_master.exe> ^
   --dlss <off|dlaa|quality|balanced|performance> ^
   --fg-type <fsr|dlss> --framegen 2 --series-s
 ```
+
+启动前会把 `%LOCALAPPDATA%\victory\victory-settings.txt` 备份为
+`victory-settings.txt.last-f1` 并移除，避免上一次 F1 菜单里的 DLSS / 帧生成设置
+覆盖启动器参数。F1 调整只影响当前一次运行，下一次启动仍以启动器配置为准。
 
 启动前会注入：
 
@@ -189,9 +215,9 @@ http.request, shell.open, app.xbase
 
 | 命令 | 说明 |
 | --- | --- |
-| `app.xbase.inspectGta6` | 校验 VIctory、GTA6 主程序与工作目录 |
-| `app.xbase.launchGta6` | 组装参数与环境变量并启动 VIctory |
-| `app.xbase.detectPaths` | 递归扫描所选目录并返回识别到的可执行文件路径 |
+| `app.xbase.inspectGta6` | 校验内置或自定义 VIctory、GTA6 主程序与工作目录 |
+| `app.xbase.launchGta6` | 使用内置或自定义 victory.exe 启动游戏 |
+| `app.xbase.detectPaths` | 递归扫描所选目录并返回 GTA6 主程序路径 |
 | `app.xbase.pickFile` | 选择 `victory.exe` 或游戏主程序 |
 | `app.xbase.pickFolder` | 选择游戏根目录用于自动识别 |
 | `app.xbase.loadMenu` | 自动探测 GTA6 进程并注入 XMenuVI |

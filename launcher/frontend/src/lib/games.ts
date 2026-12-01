@@ -14,6 +14,7 @@ import type {
   GameProfile,
   Gta6RuntimeConfig,
   LaunchProfile,
+  VictorySource,
 } from "@/lib/types"
 
 const STORE_KEY = "xbase-launcher-game-v2"
@@ -31,7 +32,10 @@ const DLSS_OPTIONS: DlssMode[] = [
 ]
 
 export const DEFAULT_GTA6_RUNTIME: Gta6RuntimeConfig = {
+  victorySource: DEFAULT_LAUNCH_CONFIG.victorySource,
   victoryPath: DEFAULT_LAUNCH_CONFIG.victoryPath,
+  dataDirectory: DEFAULT_LAUNCH_CONFIG.dataDirectory,
+  cacheDirectory: DEFAULT_LAUNCH_CONFIG.cacheDirectory,
   profile: DEFAULT_LAUNCH_CONFIG.profile,
   dlssMode: DEFAULT_LAUNCH_CONFIG.dlssMode,
   frameGen: DEFAULT_LAUNCH_CONFIG.frameGen,
@@ -92,8 +96,19 @@ function normalizeGta6Runtime(
   const selectedProfile = isLaunchProfile(value.profile)
     ? value.profile
     : DEFAULT_GTA6_RUNTIME.profile
+  const victoryPath = text(
+    value.victoryPath,
+    DEFAULT_GTA6_RUNTIME.victoryPath,
+  )
+  const victorySource: VictorySource =
+    value.victorySource === "builtin" || value.victorySource === "custom"
+      ? value.victorySource
+      : DEFAULT_GTA6_RUNTIME.victorySource
   return {
-    victoryPath: text(value.victoryPath, DEFAULT_GTA6_RUNTIME.victoryPath),
+    victorySource,
+    victoryPath,
+    dataDirectory: text(value.dataDirectory),
+    cacheDirectory: text(value.cacheDirectory, text(value.cacheDir)),
     profile: selectedProfile,
     dlssMode: normalizeDlssMode(value.dlssMode, selectedProfile),
     frameGen: normalizeFrameGen(value.frameGen, selectedProfile),
@@ -121,9 +136,7 @@ function normalizeGameProfile(value: unknown): GameProfile {
     version: text(source.version, "VIctory"),
     gamePath,
     workingDirectory:
-      text(source.workingDirectory) ||
-      parentDirectory(runtime.victoryPath) ||
-      defaultWorkingDirectory(gamePath),
+      defaultWorkingDirectory(gamePath) || text(source.workingDirectory),
     gta6: runtime,
   }
 }
@@ -168,7 +181,10 @@ function readLocal(): GameLibrary {
             gamePath: config.gamePath,
             workingDirectory: config.workingDirectory,
             gta6: {
+              victorySource: config.victorySource,
               victoryPath: config.victoryPath,
+              dataDirectory: config.dataDirectory,
+              cacheDirectory: config.cacheDirectory,
               profile: config.profile,
               dlssMode: config.dlssMode,
               frameGen: config.frameGen,

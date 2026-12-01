@@ -81,15 +81,32 @@ async function runSmokeTest(ready: boolean): Promise<void> {
     const inspection = await withTimeout(
       inspectGta6({
         ...DEFAULT_LAUNCH_CONFIG,
-        victoryPath: 'C:\\xbase-smoke\\victory.exe',
+        victorySource: 'builtin',
         workingDirectory: 'C:\\xbase-smoke',
         gamePath: 'C:\\xbase-smoke\\game_scarlett_master.exe',
       }),
       5000,
-      'inspectGta6',
+      'inspectGta6-builtin',
     )
+    if (inspection.builtinVictory !== true) {
+      throw new Error('内置 VIctory 分流失败')
+    }
+    const custom = await withTimeout(
+      inspectGta6({
+        ...DEFAULT_LAUNCH_CONFIG,
+        victorySource: 'custom',
+        victoryPath: 'C:\\xbase-smoke\\custom\\victory.exe',
+        workingDirectory: 'C:\\xbase-smoke\\custom',
+        gamePath: 'C:\\xbase-smoke\\game_scarlett_master.exe',
+      }),
+      5000,
+      'inspectGta6-custom',
+    )
+    if (custom.builtinVictory !== false) {
+      throw new Error('自定义 VIctory 分流失败')
+    }
     smokeLog(
-      `inspect ready=${String(inspection.ready)} missing=${JSON.stringify(inspection.missing)}`,
+      `inspect builtin=${String(inspection.builtinVictory)} custom=${String(custom.builtinVictory)} missing=${JSON.stringify(custom.missing)}`,
     )
     reason = 'ok'
   } catch (error) {

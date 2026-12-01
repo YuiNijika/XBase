@@ -11,11 +11,14 @@
       "args": {
         "type": "object",
         "properties": {
+          "victorySource": { "type": "string" },
           "victoryPath": { "type": "string" },
+          "dataDirectory": { "type": "string" },
+          "cacheDirectory": { "type": "string" },
           "workingDirectory": { "type": "string" },
           "gamePath": { "type": "string" }
         },
-        "required": ["victoryPath", "workingDirectory", "gamePath"],
+        "required": ["gamePath"],
         "additionalProperties": false
       },
       "result": {
@@ -30,7 +33,10 @@
       "args": {
         "type": "object",
         "properties": {
+          "victorySource": { "type": "string" },
           "victoryPath": { "type": "string" },
+          "dataDirectory": { "type": "string" },
+          "cacheDirectory": { "type": "string" },
           "workingDirectory": { "type": "string" },
           "gamePath": { "type": "string" },
           "profile": { "type": "string" },
@@ -38,7 +44,7 @@
           "frameGen": { "type": "integer" },
           "seriesS": { "type": "boolean" }
         },
-        "required": ["victoryPath", "workingDirectory", "gamePath"],
+        "required": ["gamePath"],
         "additionalProperties": false
       },
       "result": {

@@ -27,11 +27,14 @@ const XBASE_CONTRACT: KSMExtensionContract = {
       args: {
         type: "object",
         properties: {
+          victorySource: { type: "string" },
           victoryPath: { type: "string" },
+          dataDirectory: { type: "string" },
+          cacheDirectory: { type: "string" },
           workingDirectory: { type: "string" },
           gamePath: { type: "string" },
         },
-        required: ["victoryPath", "workingDirectory", "gamePath"],
+        required: ["gamePath"],
         additionalProperties: false,
       },
       result: {
@@ -46,7 +49,10 @@ const XBASE_CONTRACT: KSMExtensionContract = {
       args: {
         type: "object",
         properties: {
+          victorySource: { type: "string" },
           victoryPath: { type: "string" },
+          dataDirectory: { type: "string" },
+          cacheDirectory: { type: "string" },
           workingDirectory: { type: "string" },
           gamePath: { type: "string" },
           profile: { type: "string" },
@@ -54,7 +60,7 @@ const XBASE_CONTRACT: KSMExtensionContract = {
           frameGen: { type: "integer" },
           seriesS: { type: "boolean" },
         },
-        required: ["victoryPath", "workingDirectory", "gamePath"],
+        required: ["gamePath"],
         additionalProperties: false,
       },
       result: {
@@ -219,7 +225,10 @@ export async function inspectGta6(
   config: Gta6LaunchConfig,
 ): Promise<XBaseInspection> {
   return invokeXBase<XBaseInspection>("app.xbase.inspectGta6", {
+    victorySource: config.victorySource,
     victoryPath: config.victoryPath,
+    dataDirectory: config.dataDirectory,
+    cacheDirectory: config.cacheDirectory,
     workingDirectory: config.workingDirectory,
     gamePath: config.gamePath,
   })
@@ -229,7 +238,10 @@ export async function launchGta6(
   config: Gta6LaunchConfig,
 ): Promise<XBaseLaunchResult> {
   return invokeXBase<XBaseLaunchResult>("app.xbase.launchGta6", {
+    victorySource: config.victorySource,
     victoryPath: config.victoryPath,
+    dataDirectory: config.dataDirectory,
+    cacheDirectory: config.cacheDirectory,
     workingDirectory: config.workingDirectory,
     gamePath: config.gamePath,
     profile: config.profile,
@@ -252,13 +264,16 @@ function gta6ConfigForGame(game: GameProfile): Gta6LaunchConfig {
     throw new Error("GTA6 启动配置未加载。")
   }
   const victoryPath = game.gta6.victoryPath.trim()
+  const builtin = game.gta6.victorySource !== "custom"
   return {
     ...game.gta6,
+    victoryPath,
+    dataDirectory: game.gta6.dataDirectory.trim(),
+    cacheDirectory: game.gta6.cacheDirectory.trim(),
     gamePath: game.gamePath,
-    workingDirectory:
-      game.workingDirectory.trim() ||
-      parentDirectory(victoryPath) ||
-      parentDirectory(game.gamePath),
+    workingDirectory: builtin
+      ? ""
+      : parentDirectory(victoryPath) || parentDirectory(game.gamePath),
   }
 }
 
@@ -278,13 +293,15 @@ export async function loadMenu(
   pid?: number,
   game?: GameProfile,
 ): Promise<XBaseMenuLaunchResult> {
-  const gta6 = game?.gta6
   return invokeXBase<XBaseMenuLaunchResult>(
     "app.xbase.loadMenu",
     {
       ...(pid && pid > 0 ? { pid } : {}),
       ...(game?.gamePath ? { gamePath: game.gamePath } : {}),
-      ...(gta6?.victoryPath ? { victoryPath: gta6.victoryPath } : {}),
+      ...(game?.gta6?.victorySource === "custom" &&
+      game.gta6.victoryPath.trim()
+        ? { victoryPath: game.gta6.victoryPath.trim() }
+        : {}),
       ...(game?.workingDirectory
         ? { workingDirectory: game.workingDirectory }
         : {}),
@@ -297,7 +314,7 @@ export async function toggleMaximize(): Promise<XBaseMaximizeResult> {
   return invokeXBase<XBaseMaximizeResult>("app.xbase.toggleMaximize", {})
 }
 
-export async function pickGameDirectory(): Promise<string | null> {
+export async function pickDirectory(): Promise<string | null> {
   const result = await invokeXBase<{ path: string | null }>(
     "app.xbase.pickFolder",
     {},
@@ -305,6 +322,10 @@ export async function pickGameDirectory(): Promise<string | null> {
   )
   const path = result.path?.trim()
   return path ? path : null
+}
+
+export async function pickGameDirectory(): Promise<string | null> {
+  return pickDirectory()
 }
 
 export async function pickExecutable(): Promise<string | null> {

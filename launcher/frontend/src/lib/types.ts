@@ -1,5 +1,7 @@
 export type LaunchProfile = "fsr" | "dlss"
 
+export type VictorySource = "builtin" | "custom"
+
 export type DlssMode =
   | "off"
   | "dlaa"
@@ -8,7 +10,10 @@ export type DlssMode =
   | "performance"
 
 export interface Gta6RuntimeConfig {
+  victorySource: VictorySource
   victoryPath: string
+  dataDirectory: string
+  cacheDirectory: string
   profile: LaunchProfile
   dlssMode: DlssMode
   frameGen: number
@@ -41,6 +46,13 @@ export interface XBaseInspection {
   workingDirectoryExists: boolean
   executableNameValid: boolean
   gameNameValid: boolean
+  victoryPath: string
+  workingDirectory: string
+  dataDirectory: string
+  dataDirectoryExists: boolean
+  cacheDirectory: string
+  cacheDirectoryExists: boolean
+  builtinVictory: boolean
   missing: string[]
 }
 
@@ -61,7 +73,6 @@ export interface XBaseMenuLaunchResult {
 export interface XBasePathDetection {
   found: boolean
   root: string
-  victoryPath: string
   gamePath: string
   workingDirectory: string
   missing: string[]

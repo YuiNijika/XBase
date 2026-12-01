@@ -199,6 +199,7 @@ XBase::Json::Value WeaponJson() {
     result.Set("updatedAtMs", static_cast<double>(weapon.updatedAtMs));
     XBase::Json::Value handlers;
     handlers.Set("giveItem", diagnostics.giveItem);
+    handlers.Set("giveWeapon", diagnostics.giveWeapon);
     handlers.Set("setCount", diagnostics.setCount);
     handlers.Set("inventory", diagnostics.inventory);
     handlers.Set("infiniteAmmo", diagnostics.infiniteAmmo);
@@ -380,13 +381,22 @@ constexpr PresetEntry kVehiclePresets[] = {
 XBase::Json::Value WeaponCatalogJson() {
     XBase::Json::Value items;
     for (const WeaponEntry& entry : kWeapons) {
+        const std::uint32_t itemHash =
+            XBase::VI::WeaponItemHash(entry.hash);
         XBase::Json::Value item;
         item.Set("name", std::string(entry.zh));
         item.Set("nameEn", std::string(entry.en));
         item.Set("hash", static_cast<double>(entry.hash));
+        item.Set("itemHash", static_cast<double>(itemHash));
+        item.Set("itemSupported", itemHash != 0);
         char hex[16]{};
         std::snprintf(hex, sizeof(hex), "0x%08X", entry.hash);
         item.Set("hashHex", std::string(hex));
+        char itemHex[16]{};
+        if (itemHash) {
+            std::snprintf(itemHex, sizeof(itemHex), "0x%08X", itemHash);
+            item.Set("itemHashHex", std::string(itemHex));
+        }
         items.Push(item);
     }
     return items;
@@ -668,9 +678,9 @@ XBase::Json::Value CapabilitiesJson() {
         {"vi.player.teleportStatus", "supported"},
         {"vi.player.cancelTeleport", "supported"},
         {"vi.weapon.catalog", "supported"},
-        {"vi.weapon.give", "partial"},
-        {"vi.weapon.infiniteAmmo", "partial"},
-        {"vi.weapon.ammo", "partial"},
+        {"vi.weapon.give", "supported"},
+        {"vi.weapon.infiniteAmmo", "supported"},
+        {"vi.weapon.ammo", "supported"},
         {"vi.weapon.refillAmmo", "supported"},
         {"vi.weapon.snapshot", "supported"},
         {"vi.vehicle.snapshot", "supported"},
@@ -928,7 +938,8 @@ bool HandleViMethod(
     if (method == "vi.weapon.give") {
         const std::uint32_t hash = HashParam(params, "hash");
         const int quantity = ClampInt(params["quantity"].AsInt(1), 1, 1000);
-        Action(id, XBase::VI::GiveWeapon(hash, quantity), "给予武器失败，当前版本可能不支持该武器");
+        Action(id, XBase::VI::GiveWeapon(hash, quantity),
+            "给予武器失败：游戏库存拒绝该武器");
         return true;
     }
     if (method == "vi.weapon.infiniteAmmo") {

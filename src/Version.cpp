@@ -2,8 +2,8 @@
 
 namespace XBase {
 namespace {
-constexpr char kVersionString[] = "v0.1.1";
-constexpr VersionTriple kVersion{0, 1, 1};
+constexpr char kVersionString[] = "v0.1.2-rc";
+constexpr VersionTriple kVersion{0, 1, 2};
 
 std::uint32_t EncodeVersion(VersionTriple version) {
     return (static_cast<std::uint32_t>(version.major) << 16)
