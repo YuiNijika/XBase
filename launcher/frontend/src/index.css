@@ -8232,7 +8232,7 @@ a {
   --cb-sidebar: color-mix(in srgb, var(--canvas) 92%, #ffffff 8%);
   --cb-stage: color-mix(in srgb, var(--canvas) 96%, #ffffff 4%);
   --cb-popover: color-mix(in srgb, var(--canvas) 90%, #ffffff 10%);
-  --cb-shell-gap: 8px;
+  --cb-shell-gap: 0 8px;
   --cb-shell-radius: 14px;
   --cb-sidebar-width: 244px;
   --cb-titlebar: 38px;
@@ -8301,7 +8301,7 @@ a {
 }
 
 .cb-main {
-  padding: 0 28px;
+  padding: 28px;
   scrollbar-width: none;
 }
 
