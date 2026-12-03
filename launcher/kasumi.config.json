@@ -36,13 +36,15 @@
     "http": {
       "allowedOrigins": [
         "https://api.miomoe.cn",
-        "https://gtamodx.com"
+        "https://gtamodx.com",
+        "https://api.github.com"
       ]
     },
     "shell": {
       "allowedOrigins": [
         "https://gtamodx.com",
-        "https://api.miomoe.cn"
+        "https://api.miomoe.cn",
+        "https://github.com"
       ]
     },
     "decorations": false,
@@ -71,13 +73,15 @@
     "http": {
       "allowedOrigins": [
         "https://api.miomoe.cn",
-        "https://gtamodx.com"
+        "https://gtamodx.com",
+        "https://api.github.com"
       ]
     },
     "shell": {
       "allowedOrigins": [
         "https://gtamodx.com",
-        "https://api.miomoe.cn"
+        "https://api.miomoe.cn",
+        "https://github.com"
       ]
     },
     "webview": {

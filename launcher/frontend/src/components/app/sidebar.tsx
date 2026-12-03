@@ -1,5 +1,6 @@
 import {
   Download,
+  Gamepad2,
   Home,
   Library,
   LogOut,
@@ -11,7 +12,7 @@ import type { AuthUser } from "@/lib/auth"
 import { getGameTypeMeta } from "@/lib/game-types"
 import type { GameProfile } from "@/lib/types"
 
-export type AppPage = "home" | "library" | "mods" | "game"
+export type AppPage = "home" | "library" | "downloads" | "mods" | "game"
 
 type SidebarProps = {
   games: GameProfile[]
@@ -32,6 +33,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: "home", label: "主页", icon: Home },
   { id: "library", label: "游戏库", icon: Library },
+  { id: "downloads", label: "游戏下载", icon: Gamepad2 },
   { id: "mods", label: "MOD 下载", icon: Download },
 ]
 

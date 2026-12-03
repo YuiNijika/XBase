@@ -8,6 +8,7 @@ import { SettingsDialog } from "@/components/dialogs/settings-dialog"
 import { GameView } from "@/components/game/game-view"
 import { HomeView } from "@/components/home/home-view"
 import { LibraryView } from "@/components/library/library-view"
+import { DownloadsView } from "@/components/downloads/downloads-view"
 import { ModsView } from "@/components/mods/mods-view"
 import { Notice } from "@/components/ui/notice"
 import {
@@ -637,6 +638,13 @@ export default function App() {
                     onAddGame={() => setAddGameOpen(true)}
                     onLaunch={(game) => void handleLaunch(game)}
                     onRemove={(game) => void handleRemoveGame(game)}
+                  />
+                ) : null}
+
+                {page === "downloads" ? (
+                  <DownloadsView
+                    onAddGame={() => setAddGameOpen(true)}
+                    onNotify={pushNotice}
                   />
                 ) : null}
 

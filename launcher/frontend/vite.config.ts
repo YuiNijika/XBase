@@ -35,6 +35,11 @@ export default defineConfig({
         target: 'https://gtamodx.com',
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/gtamodx/, '')
+      },
+      '/github': {
+        target: 'https://api.github.com',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/github/, '')
       }
     }
   },

@@ -2,12 +2,19 @@ import { KSM } from "kasumi-bridge"
 
 import { initializeKasumiBridge } from "@/lib/runtime"
 
-const UPDATE_API_URL = "https://api.miomoe.cn/modx/mod/xbase_launcher"
-const UPDATE_PREVIEW_URL = "/modx/mod/xbase_launcher"
-const UPDATE_CACHE_KEY = "xbase.update-check.v1"
+const GTAMODX_API_URL = "https://api.miomoe.cn/modx/mod/xbase_launcher"
+const GTAMODX_PREVIEW_URL = "/modx/mod/xbase_launcher"
+const GITHUB_RELEASES_API =
+  "https://api.github.com/repos/YuiNijika/XBase/releases?per_page=10"
+const GITHUB_PREVIEW_URL = "/github/repos/YuiNijika/XBase/releases?per_page=10"
+const GITHUB_HEADERS = [
+  { name: "Accept", value: "application/vnd.github+json" },
+]
+const UPDATE_CACHE_KEY = "xbase.update-check.v2"
 const UPDATE_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 
 export const UPDATE_PAGE_URL = "https://gtamodx.com/mods/xbase_launcher"
+export const GITHUB_RELEASES_PAGE = "https://github.com/YuiNijika/XBase/releases"
 
 export type UpdateCheckStatus =
   | "update"
@@ -23,11 +30,20 @@ export interface UpdateCheckResult {
   checkedAt: number
   fromCache: boolean
   message?: string
+  notes?: string
+  githubUrl?: string
+  gtamodxUrl?: string
+  githubVersion?: string
+  gtamodxVersion?: string
 }
 
 interface UpdateCacheRecord {
   checkedAt: number
   latestVersion: string
+  notes: string
+  githubUrl: string
+  githubVersion: string
+  gtamodxVersion: string
 }
 
 function recordValue(value: unknown): Record<string, unknown> | null {
@@ -67,25 +83,6 @@ function parseResponseBody(body: unknown): unknown {
     }
   }
   return body
-}
-
-function extractLatestVersion(payload: unknown): {
-  version: string
-  message: string
-} {
-  const root = recordValue(payload)
-  if (!root) {
-    return { version: "", message: "" }
-  }
-  const data = recordValue(root.data)
-  const version =
-    versionValue(data?.version) ||
-    versionValue(root.version) ||
-    versionValue(root.tag_name)
-  return {
-    version,
-    message: stringValue(root.message),
-  }
 }
 
 export function normalizeVersion(value: string): string {
@@ -160,16 +157,29 @@ function buildResult(
   latestVersion: string,
   checkedAt: number,
   fromCache: boolean,
-  message?: string,
+  extra: {
+    message?: string
+    notes?: string
+    githubUrl?: string
+    gtamodxUrl?: string
+    githubVersion?: string
+    gtamodxVersion?: string
+  } = {},
 ): UpdateCheckResult {
   const comparison = compareVersions(currentVersion, latestVersion)
   return {
-    status: comparison < 0 ? "update" : comparison > 0 ? "local-newer" : "current",
+    status:
+      comparison < 0 ? "update" : comparison > 0 ? "local-newer" : "current",
     currentVersion: normalizeVersion(currentVersion),
     latestVersion: normalizeVersion(latestVersion),
     checkedAt,
     fromCache,
-    ...(message ? { message } : {}),
+    ...(extra.message ? { message: extra.message } : {}),
+    ...(extra.notes ? { notes: extra.notes } : {}),
+    ...(extra.githubUrl ? { githubUrl: extra.githubUrl } : {}),
+    ...(extra.gtamodxUrl ? { gtamodxUrl: extra.gtamodxUrl } : {}),
+    ...(extra.githubVersion ? { githubVersion: extra.githubVersion } : {}),
+    ...(extra.gtamodxVersion ? { gtamodxVersion: extra.gtamodxVersion } : {}),
   }
 }
 
@@ -192,28 +202,34 @@ function readCache(): UpdateCacheRecord | null {
     ) {
       return null
     }
-    return { checkedAt, latestVersion }
+    return {
+      checkedAt,
+      latestVersion,
+      notes: stringValue(record?.notes),
+      githubUrl: stringValue(record?.githubUrl),
+      githubVersion: stringValue(record?.githubVersion),
+      gtamodxVersion: stringValue(record?.gtamodxVersion),
+    }
   } catch {
     return null
   }
 }
 
-function writeCache(latestVersion: string): number {
-  const checkedAt = Date.now()
+function writeCache(record: UpdateCacheRecord): void {
   try {
-    window.localStorage.setItem(
-      UPDATE_CACHE_KEY,
-      JSON.stringify({ checkedAt, latestVersion } satisfies UpdateCacheRecord),
-    )
+    window.localStorage.setItem(UPDATE_CACHE_KEY, JSON.stringify(record))
   } catch {
     // A failed cache write must not block the update check.
   }
-  return checkedAt
 }
 
-async function fetchPayload(): Promise<{ status: number; payload: unknown }> {
+async function requestJson(
+  liveUrl: string,
+  previewUrl: string,
+  headers: Array<{ name: string; value: string }> = [],
+): Promise<{ status: number; payload: unknown }> {
   if (!initializeKasumiBridge()) {
-    const response = await fetch(UPDATE_PREVIEW_URL, {
+    const response = await fetch(previewUrl, {
       headers: { Accept: "application/json" },
     })
     if (response.status < 200 || response.status >= 300) {
@@ -227,8 +243,9 @@ async function fetchPayload(): Promise<{ status: number; payload: unknown }> {
   }
 
   const response = await KSM.http.request({
-    url: UPDATE_API_URL,
+    url: liveUrl,
     method: "GET",
+    headers,
     timeoutMs: 20000,
   })
   if (response.status < 200 || response.status >= 300) {
@@ -237,6 +254,67 @@ async function fetchPayload(): Promise<{ status: number; payload: unknown }> {
   return {
     status: response.status,
     payload: parseResponseBody(response.body),
+  }
+}
+
+async function fetchGtamodx(): Promise<{ version: string; notes: string }> {
+  try {
+    const response = await requestJson(GTAMODX_API_URL, GTAMODX_PREVIEW_URL)
+    if (response.status === 404 || !response.payload) {
+      return { version: "", notes: "" }
+    }
+    const root = recordValue(response.payload)
+    const data = recordValue(root?.data)
+    return {
+      version: versionValue(data?.version) || versionValue(root?.version),
+      notes: stringValue(data?.description),
+    }
+  } catch {
+    return { version: "", notes: "" }
+  }
+}
+
+async function fetchGithub(): Promise<{
+  version: string
+  notes: string
+  url: string
+}> {
+  try {
+    const response = await requestJson(
+      GITHUB_RELEASES_API,
+      GITHUB_PREVIEW_URL,
+      GITHUB_HEADERS,
+    )
+    if (
+      response.status < 200 ||
+      response.status >= 300 ||
+      !Array.isArray(response.payload)
+    ) {
+      return { version: "", notes: "", url: "" }
+    }
+    let bestTag = ""
+    let bestRelease: Record<string, unknown> | null = null
+    for (const entry of response.payload) {
+      const release = recordValue(entry)
+      const tag = stringValue(release?.tag_name)
+      if (!tag) {
+        continue
+      }
+      if (!bestTag || compareVersions(tag, bestTag) > 0) {
+        bestTag = tag
+        bestRelease = release
+      }
+    }
+    if (!bestTag || !bestRelease) {
+      return { version: "", notes: "", url: "" }
+    }
+    return {
+      version: normalizeVersion(bestTag),
+      notes: stringValue(bestRelease.body),
+      url: stringValue(bestRelease.html_url) || GITHUB_RELEASES_PAGE,
+    }
+  } catch {
+    return { version: "", notes: "", url: "" }
   }
 }
 
@@ -253,63 +331,62 @@ async function performCheck(
         cached.latestVersion,
         cached.checkedAt,
         true,
+        {
+          notes: cached.notes,
+          githubUrl: cached.githubUrl,
+          githubVersion: cached.githubVersion,
+          gtamodxVersion: cached.gtamodxVersion,
+          gtamodxUrl: UPDATE_PAGE_URL,
+        },
       )
     }
   }
 
-  try {
-    const response = await fetchPayload()
-    if (response.status === 404) {
-      return {
-        status: "unavailable",
-        currentVersion: normalizedCurrent,
-        latestVersion: "",
-        checkedAt: Date.now(),
-        fromCache: false,
-      message: "该 MOD 尚未在 GTA ModX 公开，接口返回 404，不影响启动器使用。",
-      }
-    }
-    if (response.status < 200 || response.status >= 300) {
-      return {
-        status: "error",
-        currentVersion: normalizedCurrent,
-        latestVersion: "",
-        checkedAt: Date.now(),
-        fromCache: false,
-        message: `版本接口请求失败（HTTP ${response.status}）。`,
-      }
-    }
-
-    const extracted = extractLatestVersion(response.payload)
-    if (!extracted.version) {
-      return {
-        status: "unavailable",
-        currentVersion: normalizedCurrent,
-        latestVersion: "",
-        checkedAt: Date.now(),
-        fromCache: false,
-        message: extracted.message || "版本接口没有返回 data.version。",
-      }
-    }
-
-    const checkedAt = writeCache(extracted.version)
-    return buildResult(
-      normalizedCurrent,
-      extracted.version,
-      checkedAt,
-      false,
-      extracted.message || undefined,
-    )
-  } catch (error) {
+  const [gtamodx, github] = await Promise.all([fetchGtamodx(), fetchGithub()])
+  const candidates = [gtamodx.version, github.version].filter(Boolean)
+  if (candidates.length === 0) {
     return {
-      status: "error",
+      status: "unavailable",
       currentVersion: normalizedCurrent,
       latestVersion: "",
       checkedAt: Date.now(),
       fromCache: false,
-      message: error instanceof Error ? error.message : String(error),
+      message: "版本接口没有返回有效数据（GitHub 与 GTAMODX 均不可用）。",
     }
   }
+
+  let latest = candidates[0]
+  for (const candidate of candidates) {
+    if (compareVersions(candidate, latest) > 0) {
+      latest = candidate
+    }
+  }
+
+  const checkedAt = Date.now()
+  const notes = github.notes || gtamodx.notes
+  const githubUrl = github.url || GITHUB_RELEASES_PAGE
+  writeCache({
+    checkedAt,
+    latestVersion: normalizeVersion(latest),
+    notes,
+    githubUrl,
+    githubVersion: normalizeVersion(github.version),
+    gtamodxVersion: normalizeVersion(gtamodx.version),
+  })
+
+  return buildResult(
+    normalizedCurrent,
+    latest,
+    checkedAt,
+    false,
+    {
+      notes,
+      githubUrl,
+      githubVersion: normalizeVersion(github.version),
+      gtamodxVersion: normalizeVersion(gtamodx.version),
+      gtamodxUrl: UPDATE_PAGE_URL,
+    },
+  )
 }
 
 let activeCheck: Promise<UpdateCheckResult> | null = null
@@ -329,13 +406,21 @@ export function checkForUpdates(
   return activeCheck
 }
 
-export async function openUpdatePage(): Promise<void> {
+async function openUrl(url: string): Promise<void> {
   if (!initializeKasumiBridge()) {
-    window.open(UPDATE_PAGE_URL, "_blank", "noopener,noreferrer")
+    window.open(url, "_blank", "noopener,noreferrer")
     return
   }
-  const result = await KSM.shell.openExternal({ url: UPDATE_PAGE_URL })
+  const result = await KSM.shell.openExternal({ url })
   if (!result.opened) {
     throw new Error("系统浏览器没有接受这个链接。")
   }
+}
+
+export async function openUpdatePage(): Promise<void> {
+  await openUrl(UPDATE_PAGE_URL)
+}
+
+export async function openGithubReleases(): Promise<void> {
+  await openUrl(GITHUB_RELEASES_PAGE)
 }
