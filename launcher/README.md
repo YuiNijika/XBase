@@ -41,7 +41,8 @@ React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能
 - 自定义游戏：直接启动任意 `.exe`，可配置工作目录、启动参数与本地封面。
 - 启动链校验：检查运行时、游戏主程序、工作目录和文件名。
 - 渲染分控：独立选择 FSR3 / DLSS、升频模式、DLSS 插帧倍率与 Series S 目标规格。
-- MOD 管理：游戏详情页读取该游戏的 `XBase/Mods` 与 `XBase/Plugins`，可启停 XPlugins、打开目录；在线 MOD 库支持分类、作品筛选和分页。
+- MOD 管理：游戏详情页读取该游戏的 `XBase/Mods`、`XBase/Launcher/mods` 与 `XBase/Plugins`，可导入文件夹或 ZIP、卸载已安装 MOD、启停 XPlugins、打开目录；在线 MOD 库支持分类、作品筛选和分页。
+- MOD 导入：兼容旧版 `modx.json` 清单，按扩展名与清单映射安装到 `plugins/`、`cleo/`、`scripts/`、`modloader/[G2M] 名称/`，并检测 ModLoader；安装记录写入 `XBase/Launcher/mods/<id>.json`（XBase 自身格式，含文件列表、类型、启用状态与链接）。
 - 更新检测：读取 GTAMODX 的 `data.version`，24 小时缓存，接口未公开时静默降级。
 - 原生启动：通过 `CreateProcessW` 注入 `VICTORY_*` 环境变量并拉起 VIctory。
 - XMenu 加载：GTA VI 自动探测游戏进程 PID 并注入 `XMenuVI.dll`。

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cwchar>
 #include <cwctype>
@@ -37,6 +38,10 @@ constexpr char kLoadMenuCommand[] = "app.xbase.loadMenu";
 constexpr char kToggleMaximizeCommand[] = "app.xbase.toggleMaximize";
 constexpr char kListModsCommand[] = "app.xbase.listMods";
 constexpr char kSetPluginEnabledCommand[] = "app.xbase.setPluginEnabled";
+constexpr char kRevealPathCommand[] = "app.xbase.revealPath";
+constexpr char kPickModArchiveCommand[] = "app.xbase.pickModArchive";
+constexpr char kImportModCommand[] = "app.xbase.importMod";
+constexpr char kRemoveModCommand[] = "app.xbase.removeMod";
 constexpr char kPermission[] = "app.xbase";
 
 std::filesystem::path LauncherDirectory();
@@ -2067,6 +2072,84 @@ std::vector<std::filesystem::path> ListSubdirectories(
     return result;
 }
 
+std::filesystem::path XBaseLauncherDirectory(
+    const std::filesystem::path& game_root
+) {
+    return game_root / L"XBase" / L"Launcher";
+}
+
+std::filesystem::path LauncherModsDirectory(
+    const std::filesystem::path& game_root
+) {
+    return XBaseLauncherDirectory(game_root) / L"mods";
+}
+
+bool IsModLoaderInstalled(const std::filesystem::path& game_root) {
+    return IsExistingFile(game_root / L"modloader.asi") ||
+        IsExistingFile(game_root / L"scripts" / L"modloader.asi");
+}
+
+void AppendLauncherMods(const std::filesystem::path& game_root, Json& mods) {
+    const auto directory = LauncherModsDirectory(game_root);
+    if (!IsExistingDirectory(directory)) {
+        return;
+    }
+    std::vector<std::filesystem::path> records;
+    std::error_code error;
+    std::filesystem::directory_iterator iterator(
+        directory,
+        std::filesystem::directory_options::skip_permission_denied,
+        error
+    );
+    const std::filesystem::directory_iterator end;
+    while (!error && iterator != end) {
+        std::error_code file_error;
+        if (iterator->is_regular_file(file_error) &&
+            LowerWide(iterator->path().extension().wstring()) == L".json") {
+            records.push_back(iterator->path());
+        }
+        iterator.increment(error);
+    }
+    std::sort(records.begin(), records.end());
+    for (const auto& record_path : records) {
+        const auto parsed = ParseJsonObject(ReadFileText(record_path));
+        if (!parsed) {
+            continue;
+        }
+        const std::string id = JsonStringField(*parsed, "id");
+        std::string name = JsonStringField(*parsed, "name");
+        if (name.empty()) {
+            name = id;
+        }
+        const std::string version = JsonStringField(*parsed, "version");
+        const std::string author = JsonStringField(*parsed, "author");
+        const std::string description = JsonStringField(*parsed, "description");
+        const std::string type = JsonStringField(*parsed, "type");
+        bool enabled = true;
+        if (parsed->contains("enabled") && parsed->at("enabled").is_boolean()) {
+            enabled = parsed->at("enabled").get<bool>();
+        }
+        int file_count = 0;
+        if (parsed->contains("files") && parsed->at("files").is_array()) {
+            file_count = static_cast<int>(parsed->at("files").size());
+        }
+        mods.push_back(Json{
+            {"id", id},
+            {"name", name},
+            {"version", version},
+            {"author", author},
+            {"description", description},
+            {"type", type},
+            {"enabled", enabled},
+            {"fileCount", file_count},
+            {"origin", "launcher"},
+            {"recordPath", ToUtf8(record_path.wstring())},
+            {"path", ToUtf8(game_root.wstring())},
+            {"hasManifest", true}
+        });
+    }
+}
+
 Json ListMods(const Json& args) {
     const auto game_root = ResolveGameRoot(args);
     if (!IsExistingDirectory(game_root)) {
@@ -2150,6 +2233,8 @@ Json ListMods(const Json& args) {
         });
     }
 
+    AppendLauncherMods(game_root, mods);
+
     return Json{
         {"gameRoot", ToUtf8(game_root.wstring())},
         {"xbaseDirectory", ToUtf8(xbase.wstring())},
@@ -2157,6 +2242,8 @@ Json ListMods(const Json& args) {
         {"modsDirectory", ToUtf8(mods_directory.wstring())},
         {"pluginsDirectory", ToUtf8(plugins_directory.wstring())},
         {"pluginsConfigPath", ToUtf8(settings_path.wstring())},
+        {"launcherModsDirectory", ToUtf8(LauncherModsDirectory(game_root).wstring())},
+        {"modLoaderInstalled", IsModLoaderInstalled(game_root)},
         {"mods", std::move(mods)},
         {"plugins", std::move(plugins)}
     };
@@ -2198,6 +2285,768 @@ Json SetPluginEnabled(const Json& args) {
     };
 }
 
+std::string NormalizeSlashes(std::string value) {
+    std::replace(value.begin(), value.end(), '\\', '/');
+    return value;
+}
+
+std::string TrimSlashes(std::string value) {
+    while (!value.empty() && value.front() == '/') {
+        value.erase(value.begin());
+    }
+    while (!value.empty() && value.back() == '/') {
+        value.pop_back();
+    }
+    return value;
+}
+
+bool EndsWithLower(const std::string& value, const std::string& suffix) {
+    if (value.size() < suffix.size()) {
+        return false;
+    }
+    return LowerAscii(value.substr(value.size() - suffix.size())) ==
+        LowerAscii(suffix);
+}
+
+std::string SanitizeFolderName(const std::string& value) {
+    std::string result;
+    result.reserve(value.size());
+    for (char character : value) {
+        switch (character) {
+            case '<':
+            case '>':
+            case ':':
+            case '"':
+            case '/':
+            case '\\':
+            case '|':
+            case '?':
+            case '*':
+                result.push_back('_');
+                break;
+            default:
+                result.push_back(character);
+                break;
+        }
+    }
+    const auto first = result.find_first_not_of(" \t\r\n");
+    const auto last = result.find_last_not_of(" \t\r\n");
+    if (first == std::string::npos) {
+        return "mod";
+    }
+    return result.substr(first, last - first + 1);
+}
+
+std::filesystem::path JoinGamePath(
+    const std::filesystem::path& root,
+    const std::string& relative
+) {
+    std::filesystem::path result = root;
+    std::size_t start = 0;
+    while (start <= relative.size()) {
+        const std::size_t end = relative.find('/', start);
+        const std::string segment = relative.substr(
+            start,
+            end == std::string::npos ? std::string::npos : end - start
+        );
+        if (!segment.empty() && segment != "." && segment != "..") {
+            result /= ToWide(segment);
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    return result;
+}
+
+long long NowMilliseconds() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(
+        system_clock::now().time_since_epoch()
+    ).count();
+}
+
+std::string GenerateModId() {
+    return "mod-" + std::to_string(NowMilliseconds());
+}
+
+struct ScopedDirectory {
+    std::filesystem::path path;
+    bool active = false;
+
+    ~ScopedDirectory() {
+        if (active && !path.empty()) {
+            std::error_code error;
+            std::filesystem::remove_all(path, error);
+        }
+    }
+};
+
+struct ModFilePlan {
+    std::string relative_path;
+    std::filesystem::path source_path;
+    std::string target_path;
+    std::string target_folder;
+    bool wrap_modloader = false;
+};
+
+void InferModTarget(
+    const std::string& relative,
+    std::string& target_path,
+    std::string& target_folder,
+    bool& wrap_modloader
+) {
+    const std::string lower = LowerAscii(relative);
+    if (lower.rfind("modloader/", 0) == 0) {
+        target_path = relative;
+        target_folder = "modloader";
+        wrap_modloader = false;
+        return;
+    }
+    if (lower.rfind("cleo/", 0) == 0) {
+        target_path = relative;
+        target_folder = "cleo";
+        wrap_modloader = false;
+        return;
+    }
+    if (lower.rfind("plugins/", 0) == 0) {
+        target_path = relative;
+        target_folder = "plugins";
+        wrap_modloader = false;
+        return;
+    }
+    if (lower.rfind("scripts/", 0) == 0) {
+        target_path = relative;
+        target_folder = "scripts";
+        wrap_modloader = false;
+        return;
+    }
+
+    const auto slash = relative.find_last_of('/');
+    const std::string file_name = slash == std::string::npos
+        ? relative
+        : relative.substr(slash + 1);
+    std::string extension;
+    const auto dot = file_name.find_last_of('.');
+    if (dot != std::string::npos) {
+        extension = LowerAscii(file_name.substr(dot + 1));
+    }
+
+    if (extension == "cs" || extension == "js" || extension == "ts" ||
+        extension == "cleo" || extension == "csa") {
+        target_path = "cleo/" + relative;
+        target_folder = "cleo";
+        wrap_modloader = false;
+        return;
+    }
+    if (extension == "asi" || extension == "dll" || extension == "ini") {
+        target_path = "plugins/" + relative;
+        target_folder = "plugins";
+        wrap_modloader = false;
+        return;
+    }
+    target_path = "modloader/" + relative;
+    target_folder = "modloader";
+    wrap_modloader = true;
+}
+
+void CollectModFiles(
+    const std::filesystem::path& base,
+    const std::filesystem::path& current,
+    std::vector<ModFilePlan>& out
+) {
+    std::error_code error;
+    std::filesystem::directory_iterator iterator(
+        current,
+        std::filesystem::directory_options::skip_permission_denied,
+        error
+    );
+    const std::filesystem::directory_iterator end;
+    while (!error && iterator != end) {
+        const auto path = iterator->path();
+        std::error_code status_error;
+        if (std::filesystem::is_directory(path, status_error)) {
+            CollectModFiles(base, path, out);
+        } else if (std::filesystem::is_regular_file(path, status_error)) {
+            std::error_code relative_error;
+            const auto rel = std::filesystem::relative(
+                path,
+                base,
+                relative_error
+            );
+            if (!relative_error) {
+                const std::string norm = NormalizeSlashes(rel.string());
+                const std::string lower = LowerAscii(norm);
+                const bool skip =
+                    lower == "modx.json" ||
+                    lower.rfind(".git/", 0) == 0 ||
+                    EndsWithLower(norm, ".md");
+                if (!skip) {
+                    ModFilePlan plan;
+                    plan.relative_path = norm;
+                    plan.source_path = path;
+                    InferModTarget(
+                        norm,
+                        plan.target_path,
+                        plan.target_folder,
+                        plan.wrap_modloader
+                    );
+                    out.push_back(std::move(plan));
+                }
+            }
+        }
+        iterator.increment(error);
+    }
+}
+
+struct OldModManifest {
+    bool present = false;
+    std::string name;
+    std::string version;
+    std::string author;
+    std::string description;
+    std::string type;
+    Json raw = Json::object();
+    std::vector<std::string> paths;
+    std::vector<std::string> install_to;
+    std::vector<std::vector<std::string>> game_filters;
+};
+
+OldModManifest ReadOldModManifest(const std::filesystem::path& root) {
+    OldModManifest result;
+    const auto parsed = ParseJsonObject(ReadFileText(root / L"modx.json"));
+    if (!parsed) {
+        return result;
+    }
+    result.present = true;
+    result.raw = *parsed;
+    result.name = JsonStringField(*parsed, "name");
+    result.version = JsonStringField(*parsed, "version");
+    result.author = JsonStringField(*parsed, "author");
+    result.description = JsonStringField(*parsed, "description");
+    result.type = JsonStringField(*parsed, "type");
+    if (parsed->contains("files") && parsed->at("files").is_array()) {
+        for (const auto& entry : parsed->at("files")) {
+            if (!entry.is_object()) {
+                continue;
+            }
+            const std::string path = TrimSlashes(
+                NormalizeSlashes(JsonStringField(entry, "path"))
+            );
+            std::string install = JsonStringField(entry, "installTo");
+            if (install.empty()) {
+                install = JsonStringField(entry, "install_to");
+            }
+            install = TrimSlashes(NormalizeSlashes(install));
+            if (path.empty() || install.empty()) {
+                continue;
+            }
+            std::vector<std::string> games;
+            if (entry.contains("games") && entry.at("games").is_array()) {
+                for (const auto& game : entry.at("games")) {
+                    if (game.is_string()) {
+                        const std::string value = LowerAscii(
+                            game.get<std::string>()
+                        );
+                        if (!value.empty()) {
+                            games.push_back(value);
+                        }
+                    }
+                }
+            }
+            result.paths.push_back(path);
+            result.install_to.push_back(install);
+            result.game_filters.push_back(std::move(games));
+        }
+    }
+    return result;
+}
+
+bool ManifestAppliesToGame(
+    const std::vector<std::string>& games,
+    const std::string& game_type
+) {
+    if (games.empty() || game_type.empty()) {
+        return true;
+    }
+    const std::string lower_type = LowerAscii(game_type);
+    for (const auto& game : games) {
+        if (game == lower_type) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string LastSegment(const std::string& value) {
+    const auto slash = value.find_last_of('/');
+    return slash == std::string::npos ? value : value.substr(slash + 1);
+}
+
+std::string JoinFolderTargetPath(
+    const std::string& install_to,
+    const std::string& source_path,
+    const std::string& suffix
+) {
+    const std::string source_folder = LastSegment(source_path);
+    std::string base = install_to;
+    if (!source_folder.empty() && LastSegment(install_to) != source_folder) {
+        if (base.empty()) {
+            base = source_folder;
+        } else {
+            base = base + "/" + source_folder;
+        }
+    }
+    if (suffix.empty()) {
+        return base;
+    }
+    if (base.empty()) {
+        return suffix;
+    }
+    return base + "/" + suffix;
+}
+
+void ApplyManifestMappings(
+    std::vector<ModFilePlan>& files,
+    const OldModManifest& manifest,
+    const std::string& game_type
+) {
+    std::vector<std::size_t> order(manifest.paths.size());
+    for (std::size_t index = 0; index < order.size(); ++index) {
+        order[index] = index;
+    }
+    std::sort(
+        order.begin(),
+        order.end(),
+        [&manifest](std::size_t left, std::size_t right) {
+            return manifest.paths[left].size() > manifest.paths[right].size();
+        }
+    );
+
+    for (auto& file : files) {
+        for (const std::size_t index : order) {
+            const std::string& path = manifest.paths[index];
+            const bool exact = file.relative_path == path;
+            const bool nested = file.relative_path.rfind(path + "/", 0) == 0;
+            if (!exact && !nested) {
+                continue;
+            }
+            if (!ManifestAppliesToGame(manifest.game_filters[index], game_type)) {
+                file.target_path.clear();
+                file.target_folder.clear();
+                file.wrap_modloader = false;
+                break;
+            }
+            if (exact) {
+                file.target_path = manifest.install_to[index];
+            } else {
+                const std::string suffix = file.relative_path.substr(
+                    path.size() + 1
+                );
+                file.target_path = JoinFolderTargetPath(
+                    manifest.install_to[index],
+                    path,
+                    suffix
+                );
+            }
+            const std::string normalized_target = TrimSlashes(
+                NormalizeSlashes(file.target_path)
+            );
+            const auto slash = normalized_target.find('/');
+            file.target_folder = slash == std::string::npos
+                ? normalized_target
+                : normalized_target.substr(0, slash);
+            file.wrap_modloader = false;
+            break;
+        }
+    }
+}
+
+void WrapModloaderTargets(
+    std::vector<ModFilePlan>& files,
+    const std::string& mod_name
+) {
+    const std::string wrapper = "[G2M] " + SanitizeFolderName(mod_name);
+    for (auto& file : files) {
+        if (file.target_folder != "modloader" || !file.wrap_modloader) {
+            continue;
+        }
+        const std::string lower = LowerAscii(file.target_path);
+        if (lower.rfind("modloader/", 0) == 0) {
+            file.target_path =
+                "modloader/" + wrapper + "/" + file.target_path.substr(10);
+        } else if (lower == "modloader") {
+            file.target_path = "modloader/" + wrapper;
+        }
+    }
+}
+
+bool ExtractZipArchive(
+    const std::filesystem::path& archive,
+    const std::filesystem::path& destination
+) {
+    std::wstring command = L"tar.exe -xf \"" + archive.wstring() +
+        L"\" -C \"" + destination.wstring() + L"\"";
+    std::vector<wchar_t> buffer(command.begin(), command.end());
+    buffer.push_back(L'\0');
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION process{};
+    const BOOL created = CreateProcessW(
+        nullptr,
+        buffer.data(),
+        nullptr,
+        nullptr,
+        FALSE,
+        CREATE_NO_WINDOW,
+        nullptr,
+        nullptr,
+        &startup,
+        &process
+    );
+    if (!created) {
+        return false;
+    }
+    WaitForSingleObject(process.hProcess, 120000);
+    DWORD exit_code = 1;
+    GetExitCodeProcess(process.hProcess, &exit_code);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return exit_code == 0;
+}
+
+std::filesystem::path DetectImportRoot(
+    const std::filesystem::path& root
+) {
+    std::vector<std::filesystem::path> directories;
+    int file_count = 0;
+    std::error_code error;
+    std::filesystem::directory_iterator iterator(root, error);
+    const std::filesystem::directory_iterator end;
+    while (!error && iterator != end) {
+        std::error_code status_error;
+        if (std::filesystem::is_directory(iterator->path(), status_error)) {
+            directories.push_back(iterator->path());
+        } else if (
+            std::filesystem::is_regular_file(iterator->path(), status_error)
+        ) {
+            ++file_count;
+        }
+        iterator.increment(error);
+    }
+    if (file_count == 0 && directories.size() == 1) {
+        return directories.front();
+    }
+    return root;
+}
+
+Json ImportMod(const Json& args) {
+    const auto game_root = ResolveGameRoot(args);
+    if (!IsExistingDirectory(game_root)) {
+        throw KSMHostException("NOT_FOUND", "游戏目录不存在。");
+    }
+    const std::string source_value = StringField(args, "sourcePath");
+    const auto source = PathFromString(source_value);
+    std::error_code error;
+    if (!std::filesystem::exists(source, error)) {
+        throw KSMHostException("NOT_FOUND", "MOD 来源不存在：" + source_value);
+    }
+    const std::string game_type = OptionalStringField(args, "gameType");
+    const std::string name_override = OptionalStringField(args, "name");
+
+    ScopedDirectory temp;
+    std::filesystem::path working_root;
+    if (std::filesystem::is_directory(source, error)) {
+        working_root = source;
+    } else if (
+        std::filesystem::is_regular_file(source, error) &&
+        LowerWide(source.extension().wstring()) == L".zip"
+    ) {
+        temp.path = std::filesystem::temp_directory_path() /
+            ("xbase-import-" + GenerateModId());
+        EnsureDirectory(temp.path);
+        temp.active = true;
+        if (!ExtractZipArchive(source, temp.path)) {
+            throw KSMHostException(
+                "IO_ERROR",
+                "无法解压压缩包（依赖系统 tar.exe）。"
+            );
+        }
+        working_root = DetectImportRoot(temp.path);
+    } else {
+        throw KSMHostException(
+            "INVALID_ARGS",
+            "来源必须是文件夹或 .zip 压缩包。"
+        );
+    }
+
+    const OldModManifest manifest = ReadOldModManifest(working_root);
+    std::vector<ModFilePlan> files;
+    CollectModFiles(working_root, working_root, files);
+    if (files.empty()) {
+        throw KSMHostException("INVALID_ARGS", "没有可导入的文件。");
+    }
+    if (manifest.present) {
+        ApplyManifestMappings(files, manifest, game_type);
+    }
+    files.erase(
+        std::remove_if(
+            files.begin(),
+            files.end(),
+            [](const ModFilePlan& plan) {
+                return plan.target_path.empty();
+            }
+        ),
+        files.end()
+    );
+    if (files.empty()) {
+        throw KSMHostException(
+            "INVALID_ARGS",
+            "该 MOD 不适用于当前游戏。"
+        );
+    }
+
+    std::string mod_name = manifest.name;
+    if (mod_name.empty()) {
+        mod_name = name_override;
+    }
+    if (mod_name.empty()) {
+        mod_name = ToUtf8(working_root.filename().wstring());
+    }
+    if (mod_name.empty()) {
+        mod_name = "Imported Mod";
+    }
+    WrapModloaderTargets(files, mod_name);
+
+    for (const auto& plan : files) {
+        if (plan.target_path.empty() ||
+            plan.target_path.find("..") != std::string::npos) {
+            throw KSMHostException(
+                "INVALID_ARGS",
+                "非法目标路径：" + plan.target_path
+            );
+        }
+    }
+
+    Json file_records = Json::array();
+    int conflicts = 0;
+    for (const auto& plan : files) {
+        const auto target = JoinGamePath(game_root, plan.target_path);
+        EnsureDirectory(target.parent_path());
+        std::error_code copy_error;
+        if (std::filesystem::exists(target, copy_error)) {
+            ++conflicts;
+        }
+        std::filesystem::copy_file(
+            plan.source_path,
+            target,
+            std::filesystem::copy_options::overwrite_existing,
+            copy_error
+        );
+        if (copy_error) {
+            throw KSMHostException(
+                "IO_ERROR",
+                "复制失败：" + plan.target_path + " (" +
+                    copy_error.message() + ")"
+            );
+        }
+        file_records.push_back(Json{
+            {"relativePath", plan.relative_path},
+            {"targetPath", plan.target_path},
+            {"targetFolder", plan.target_folder}
+        });
+    }
+
+    bool requires_modloader = false;
+    bool has_modloader = false;
+    bool has_cleo = false;
+    bool has_asi = false;
+    for (const auto& plan : files) {
+        if (plan.target_folder == "modloader") {
+            requires_modloader = true;
+            has_modloader = true;
+        } else if (plan.target_folder == "cleo") {
+            has_cleo = true;
+        } else if (plan.target_folder == "plugins") {
+            has_asi = true;
+        }
+    }
+    std::string mod_type = manifest.type;
+    if (mod_type.empty()) {
+        const int count =
+            (has_modloader ? 1 : 0) + (has_cleo ? 1 : 0) + (has_asi ? 1 : 0);
+        if (count > 1) {
+            mod_type = "Mixed";
+        } else if (has_modloader) {
+            mod_type = "ModLoader";
+        } else if (has_cleo) {
+            mod_type = "CLEO";
+        } else if (has_asi) {
+            mod_type = "ASI";
+        } else {
+            mod_type = "Mixed";
+        }
+    }
+
+    Json links = Json::array();
+    if (manifest.raw.is_object()) {
+        const std::string gtamodx =
+            JsonStringField(manifest.raw, "gtamodxUrl");
+        const std::string github =
+            JsonStringField(manifest.raw, "githubUrl");
+        if (!gtamodx.empty()) {
+            links.push_back(Json{
+                {"kind", "gtamodx"}, {"label", "GTAMODX"}, {"url", gtamodx}
+            });
+        }
+        if (!github.empty()) {
+            links.push_back(Json{
+                {"kind", "github"}, {"label", "GitHub"}, {"url", github}
+            });
+        }
+        if (manifest.raw.contains("links") &&
+            manifest.raw.at("links").is_array()) {
+            for (const auto& link : manifest.raw.at("links")) {
+                links.push_back(link);
+            }
+        }
+    }
+
+    const std::string mod_id = GenerateModId();
+    const bool modloader_installed = IsModLoaderInstalled(game_root);
+    Json record{
+        {"schema", 1},
+        {"id", mod_id},
+        {"name", mod_name},
+        {"version", manifest.version},
+        {"author", manifest.author},
+        {"description", manifest.description},
+        {"type", mod_type},
+        {"enabled", true},
+        {"requiresModLoader", requires_modloader},
+        {"sourcePath", source_value},
+        {"installedAt", NowMilliseconds()},
+        {"links", std::move(links)},
+        {"files", file_records}
+    };
+    if (manifest.raw.is_object()) {
+        for (const char* key : {"prerequisites", "readmePath", "iconBase64", "update"}) {
+            if (manifest.raw.contains(key)) {
+                record[key] = manifest.raw.at(key);
+            }
+        }
+    }
+
+    const auto record_directory = LauncherModsDirectory(game_root);
+    EnsureDirectory(record_directory);
+    const auto record_path = record_directory / (ToWide(mod_id) + L".json");
+    std::ofstream stream(
+        record_path,
+        std::ios::binary | std::ios::trunc
+    );
+    if (!stream) {
+        throw KSMHostException(
+            "IO_ERROR",
+            "无法写入 MOD 配置文件。"
+        );
+    }
+    stream << record.dump(2);
+    stream.close();
+
+    Json warnings = Json::array();
+    if (conflicts > 0) {
+        warnings.push_back(
+            "有 " + std::to_string(conflicts) +
+            " 个文件覆盖了游戏目录中已存在的同名文件。"
+        );
+    }
+    if (requires_modloader && !modloader_installed) {
+        warnings.push_back(
+            "未检测到 ModLoader（scripts/modloader.asi），依赖 modloader 的资源可能不会加载。"
+        );
+    }
+
+    return Json{
+        {"id", mod_id},
+        {"name", mod_name},
+        {"type", mod_type},
+        {"fileCount", static_cast<int>(files.size())},
+        {"conflicts", conflicts},
+        {"requiresModLoader", requires_modloader},
+        {"modLoaderInstalled", modloader_installed},
+        {"recordPath", ToUtf8(record_path.wstring())},
+        {"warnings", std::move(warnings)}
+    };
+}
+
+Json RemoveMod(const Json& args) {
+    const auto game_root = ResolveGameRoot(args);
+    const std::string id = StringField(args, "id");
+    const auto record_path =
+        LauncherModsDirectory(game_root) / (ToWide(id) + L".json");
+    if (!IsExistingFile(record_path)) {
+        throw KSMHostException("NOT_FOUND", "未找到 MOD 记录：" + id);
+    }
+    const auto parsed = ParseJsonObject(ReadFileText(record_path));
+    int removed = 0;
+    if (parsed && parsed->contains("files") && parsed->at("files").is_array()) {
+        for (const auto& file : parsed->at("files")) {
+            const std::string target = JsonStringField(file, "targetPath");
+            if (target.empty() || target.find("..") != std::string::npos) {
+                continue;
+            }
+            std::error_code error;
+            if (std::filesystem::remove(JoinGamePath(game_root, target), error)) {
+                ++removed;
+            }
+        }
+    }
+    std::error_code error;
+    std::filesystem::remove(record_path, error);
+    return Json{{"removed", true}, {"fileCount", removed}};
+}
+
+Json RevealPath(const KSMPluginContext& context, const Json& args) {
+    if (!context.host_services) {
+        throw KSMHostException(
+            "NOT_SUPPORTED",
+            "The shell service is not available."
+        );
+    }
+    const std::string value = OptionalStringField(args, "path");
+    if (value.empty()) {
+        throw KSMHostException("INVALID_ARGS", "path is required.");
+    }
+    const auto target = PathFromString(value);
+    std::error_code error;
+    bool opened = false;
+    if (std::filesystem::is_directory(target, error)) {
+        opened = context.host_services->OpenPath(value);
+    } else if (std::filesystem::is_regular_file(target, error)) {
+        opened = context.host_services->ShowInFolder(value);
+    } else {
+        throw KSMHostException("NOT_FOUND", "路径不存在：" + value);
+    }
+    if (!opened) {
+        throw KSMHostException("IO_ERROR", "无法打开目录：" + value);
+    }
+    return Json{{"ok", true}};
+}
+
+Json PickModArchive(const KSMPluginContext& context) {
+    if (!context.host_services) {
+        throw KSMHostException(
+            "NOT_SUPPORTED",
+            "The file picker service is not available."
+        );
+    }
+    const auto path = context.host_services->PickFilePath({".zip"});
+    return Json{{"path", path ? Json(*path) : Json(nullptr)}};
+}
+
 } // namespace
 
 class XBasePlugin final : public KSMPlugin {
@@ -2228,7 +3077,11 @@ public:
             kLoadMenuCommand,
             kToggleMaximizeCommand,
             kListModsCommand,
-            kSetPluginEnabledCommand
+            kSetPluginEnabledCommand,
+            kRevealPathCommand,
+            kPickModArchiveCommand,
+            kImportModCommand,
+            kRemoveModCommand
         };
         return commands;
     }
@@ -2348,6 +3201,58 @@ public:
                 !args.at("workingDirectory").get<std::string>().empty();
             return has_game_path || has_working_directory;
         }
+        if (command == kRevealPathCommand) {
+            return args.contains("path") &&
+                args.at("path").is_string() &&
+                !args.at("path").get<std::string>().empty();
+        }
+        if (command == kPickModArchiveCommand) {
+            return args.empty();
+        }
+        if (
+            command == kImportModCommand ||
+            command == kRemoveModCommand
+        ) {
+            const bool has_game_path =
+                args.contains("gamePath") &&
+                args.at("gamePath").is_string() &&
+                !args.at("gamePath").get<std::string>().empty();
+            const bool has_working_directory =
+                args.contains("workingDirectory") &&
+                args.at("workingDirectory").is_string() &&
+                !args.at("workingDirectory").get<std::string>().empty();
+            if (!has_game_path && !has_working_directory) {
+                return false;
+            }
+            if (
+                command == kImportModCommand &&
+                (!args.contains("sourcePath") ||
+                 !args.at("sourcePath").is_string() ||
+                 args.at("sourcePath").get<std::string>().empty())
+            ) {
+                return false;
+            }
+            if (
+                command == kRemoveModCommand &&
+                (!args.contains("id") ||
+                 !args.at("id").is_string() ||
+                 args.at("id").get<std::string>().empty())
+            ) {
+                return false;
+            }
+            if (
+                args.contains("name") && !args.at("name").is_string()
+            ) {
+                return false;
+            }
+            if (
+                args.contains("gameType") &&
+                !args.at("gameType").is_string()
+            ) {
+                return false;
+            }
+            return true;
+        }
         if (command == kInspectCommand || command == kLaunchCommand) {
             if (
                 !args.contains("gamePath") ||
@@ -2431,6 +3336,18 @@ public:
         }
         if (command == kSetPluginEnabledCommand) {
             return SetPluginEnabled(args);
+        }
+        if (command == kRevealPathCommand) {
+            return RevealPath(context, args);
+        }
+        if (command == kPickModArchiveCommand) {
+            return PickModArchive(context);
+        }
+        if (command == kImportModCommand) {
+            return ImportMod(args);
+        }
+        if (command == kRemoveModCommand) {
+            return RemoveMod(args);
         }
         throw KSMHostException(
             "NOT_SUPPORTED",

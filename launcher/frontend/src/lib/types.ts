@@ -116,6 +116,11 @@ export interface GameModEntry {
   description: string
   path: string
   hasManifest: boolean
+  type?: string
+  enabled?: boolean
+  fileCount?: number
+  origin?: "launcher" | "package"
+  recordPath?: string
 }
 
 export interface GamePluginEntry {
@@ -135,8 +140,22 @@ export interface GameModsSnapshot {
   modsDirectory: string
   pluginsDirectory: string
   pluginsConfigPath: string
+  launcherModsDirectory?: string
+  modLoaderInstalled?: boolean
   mods: GameModEntry[]
   plugins: GamePluginEntry[]
+}
+
+export interface ModImportResult {
+  id: string
+  name: string
+  type: string
+  fileCount: number
+  conflicts?: number
+  requiresModLoader: boolean
+  modLoaderInstalled: boolean
+  recordPath: string
+  warnings: string[]
 }
 
 export interface RuntimeInfo {

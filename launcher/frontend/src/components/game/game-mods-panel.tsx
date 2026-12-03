@@ -1,22 +1,31 @@
 import {
+  AlertTriangle,
   Download,
+  FileArchive,
   FolderOpen,
+  FolderPlus,
   LoaderCircle,
   Package,
   Puzzle,
   RefreshCw,
+  Trash2,
 } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 
 import { openModLibrary } from "@/lib/mods"
 import {
   formatError,
+  importGameMod,
   listGameMods,
+  pickDirectory,
+  pickModArchive,
+  removeGameMod,
   revealPath,
   setGamePluginEnabled,
 } from "@/lib/runtime"
 import type {
   AppNotice,
+  GameModEntry,
   GameModsSnapshot,
   GameProfile,
   RuntimeInfo,
@@ -41,9 +50,14 @@ export function GameModsPanel({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
   const [toggling, setToggling] = useState<string | null>(null)
+  const [importing, setImporting] = useState(false)
+  const [removing, setRemoving] = useState<string | null>(null)
+
+  const hasPath =
+    Boolean(game.gamePath.trim()) || Boolean(game.workingDirectory.trim())
 
   const refresh = useCallback(async () => {
-    if (!game.gamePath.trim() && !game.workingDirectory.trim()) {
+    if (!hasPath) {
       setSnapshot(null)
       setError("请先在「启动配置」中选择游戏主程序或目录。")
       return
@@ -63,11 +77,47 @@ export function GameModsPanel({
     } finally {
       setLoading(false)
     }
-  }, [game, runtime.available])
+  }, [game, runtime.available, hasPath])
 
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  async function handleImport(sourcePath: string) {
+    setImporting(true)
+    try {
+      const result = await importGameMod(game, sourcePath, {
+        gameType: game.type,
+      })
+      const warning = result.warnings?.length
+        ? ` ${result.warnings.join(" ")}`
+        : ""
+      onNotify(
+        result.warnings?.length ? "info" : "success",
+        `已导入 ${result.name}`,
+        `共 ${result.fileCount} 个文件（${result.type}）。${warning}`.trim(),
+      )
+      await refresh()
+    } catch (reason) {
+      onNotify("error", "导入 MOD 失败", formatError(reason))
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  async function importFolder() {
+    const path = await pickDirectory()
+    if (path) {
+      await handleImport(path)
+    }
+  }
+
+  async function importArchive() {
+    const path = await pickModArchive()
+    if (path) {
+      await handleImport(path)
+    }
+  }
 
   async function togglePlugin(id: string, enabled: boolean, name: string) {
     setToggling(id)
@@ -91,6 +141,26 @@ export function GameModsPanel({
     }
   }
 
+  async function removeMod(mod: GameModEntry) {
+    if (!window.confirm(`确定卸载「${mod.name}」并删除其安装的文件？`)) {
+      return
+    }
+    setRemoving(mod.id)
+    try {
+      const result = await removeGameMod(game, mod.id)
+      onNotify(
+        "success",
+        `已卸载 ${mod.name}`,
+        `删除了 ${result.fileCount} 个文件。`,
+      )
+      await refresh()
+    } catch (reason) {
+      onNotify("error", "卸载 MOD 失败", formatError(reason))
+    } finally {
+      setRemoving(null)
+    }
+  }
+
   async function openFolder(path: string) {
     try {
       await revealPath(path)
@@ -101,15 +171,37 @@ export function GameModsPanel({
 
   const mods = snapshot?.mods ?? []
   const plugins = snapshot?.plugins ?? []
+  const needsModLoader =
+    Boolean(snapshot?.xbaseExists) &&
+    snapshot?.modLoaderInstalled === false &&
+    mods.some((mod) => mod.origin === "launcher")
 
   return (
     <section className="cb-panel cb-mods-panel">
       <header className="cb-panel-head">
         <div>
           <h2>MOD 管理</h2>
-          <span>读取该游戏目录下 XBase/Mods 与 XBase/Plugins。</span>
+          <span>读取该游戏目录下 XBase/Mods、XBase/Launcher/mods 与 XBase/Plugins。</span>
         </div>
         <div className="cb-mods-toolbar">
+          <button
+            type="button"
+            className="cb-button cb-button-ghost"
+            onClick={() => void importFolder()}
+            disabled={!runtime.available || importing || !hasPath}
+          >
+            <FolderPlus size={14} strokeWidth={1.9} />
+            导入文件夹
+          </button>
+          <button
+            type="button"
+            className="cb-button cb-button-ghost"
+            onClick={() => void importArchive()}
+            disabled={!runtime.available || importing || !hasPath}
+          >
+            <FileArchive size={14} strokeWidth={1.9} />
+            导入压缩包
+          </button>
           <button
             type="button"
             className="cb-button cb-button-ghost"
@@ -133,6 +225,12 @@ export function GameModsPanel({
           </button>
         </div>
       </header>
+
+      {importing ? (
+        <p className="cb-panel-note">
+          <LoaderCircle className="spin" size={14} /> 正在导入…
+        </p>
+      ) : null}
 
       {snapshot ? (
         <div className="cb-path-bar">
@@ -164,6 +262,14 @@ export function GameModsPanel({
         </p>
       ) : null}
 
+      {needsModLoader ? (
+        <p className="cb-mod-warning" role="alert">
+          <AlertTriangle size={14} strokeWidth={1.9} />
+          未检测到 ModLoader（scripts/modloader.asi）。依赖 modloader
+          的模型、纹理等资源可能不会加载，请先安装 ModLoader。
+        </p>
+      ) : null}
+
       {snapshot && !snapshot.xbaseExists ? (
         <p className="cb-panel-note">
           该游戏目录还没有 XBase。启动一次游戏或安装 XBase 后即可在这里管理 MOD 与插件。
@@ -188,28 +294,51 @@ export function GameModsPanel({
               </button>
             </div>
             {mods.length === 0 ? (
-              <p className="cb-panel-note">暂未发现 MOD 包。</p>
+              <p className="cb-panel-note">
+                暂未发现 MOD，点击「导入文件夹」或「导入压缩包」安装。
+              </p>
             ) : (
               <ul className="cb-mod-list">
                 {mods.map((mod) => (
-                  <li key={mod.id} className="cb-mod-row">
+                  <li key={`${mod.origin ?? "pkg"}:${mod.id}`} className="cb-mod-row">
                     <div>
                       <strong>{mod.name}</strong>
                       <span>
-                        {[mod.version && `v${mod.version}`, mod.author]
+                        {[
+                          mod.version && `v${mod.version}`,
+                          mod.author,
+                          mod.type,
+                          typeof mod.fileCount === "number"
+                            ? `${mod.fileCount} 个文件`
+                            : "",
+                        ]
                           .filter(Boolean)
                           .join(" · ") || mod.id}
                       </span>
                       {mod.description ? <p>{mod.description}</p> : null}
                     </div>
-                    <button
-                      type="button"
-                      className="cb-icon-button"
-                      onClick={() => void openFolder(mod.path)}
-                      aria-label={`打开 ${mod.name}`}
-                    >
-                      <FolderOpen size={14} strokeWidth={1.8} />
-                    </button>
+                    <div className="cb-mod-actions">
+                      {mod.origin === "launcher" ? (
+                        <button
+                          type="button"
+                          className="cb-icon-button cb-icon-danger"
+                          onClick={() => void removeMod(mod)}
+                          disabled={removing === mod.id}
+                          title="卸载并删除文件"
+                          aria-label={`卸载 ${mod.name}`}
+                        >
+                          <Trash2 size={14} strokeWidth={1.8} />
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="cb-icon-button"
+                        onClick={() => void openFolder(mod.path)}
+                        aria-label={`打开 ${mod.name}`}
+                      >
+                        <FolderOpen size={14} strokeWidth={1.8} />
+                      </button>
+                    </div>
                   </li>
                 ))}
               </ul>

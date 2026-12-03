@@ -221,6 +221,77 @@
       }
     },
     {
+      "name": "app.xbase.revealPath",
+      "platforms": ["windows"],
+      "permissions": ["app.xbase"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "app.xbase.pickModArchive",
+      "platforms": ["windows"],
+      "permissions": ["app.xbase"],
+      "args": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "app.xbase.importMod",
+      "platforms": ["windows"],
+      "permissions": ["app.xbase"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "gamePath": { "type": "string" },
+          "workingDirectory": { "type": "string" },
+          "sourcePath": { "type": "string" },
+          "gameType": { "type": "string" },
+          "name": { "type": "string" }
+        },
+        "required": ["sourcePath"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "app.xbase.removeMod",
+      "platforms": ["windows"],
+      "permissions": ["app.xbase"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "gamePath": { "type": "string" },
+          "workingDirectory": { "type": "string" },
+          "id": { "type": "string" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
       "name": "app.xbase.toggleMaximize",
       "platforms": ["windows"],
       "permissions": ["app.xbase"],

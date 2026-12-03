@@ -8963,3 +8963,30 @@ a {
   height: 14px;
   accent-color: color-mix(in srgb, var(--text) 70%, transparent);
 }
+
+.cb-mod-actions {
+  display: flex;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.cb-mod-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, #f0b429 45%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, #f0b429 12%, transparent);
+  color: color-mix(in srgb, #f0b429 82%, var(--text));
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.cb-mod-warning svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}

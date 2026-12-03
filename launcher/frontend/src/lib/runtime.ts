@@ -11,6 +11,7 @@ import type {
   GameModsSnapshot,
   GameProfile,
   Gta6LaunchConfig,
+  ModImportResult,
   RuntimeInfo,
   XBaseGameDetection,
   XBaseImageResult,
@@ -219,6 +220,77 @@ const XBASE_CONTRACT: KSMExtensionContract = {
           workingDirectory: { type: "string" },
           id: { type: "string" },
           enabled: { type: "boolean" },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
+      name: "app.xbase.revealPath",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+        },
+        required: ["path"],
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
+      name: "app.xbase.pickModArchive",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
+      name: "app.xbase.importMod",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          gamePath: { type: "string" },
+          workingDirectory: { type: "string" },
+          sourcePath: { type: "string" },
+          gameType: { type: "string" },
+          name: { type: "string" },
+        },
+        required: ["sourcePath"],
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
+      name: "app.xbase.removeMod",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          gamePath: { type: "string" },
+          workingDirectory: { type: "string" },
+          id: { type: "string" },
         },
         required: ["id"],
         additionalProperties: false,
@@ -495,7 +567,54 @@ export async function revealPath(path: string): Promise<void> {
   if (!initializeKasumiBridge()) {
     return
   }
-  await KSM.shell.showInFolder({ path })
+  await invokeXBase<{ ok: boolean }>("app.xbase.revealPath", { path })
+}
+
+export async function pickModArchive(): Promise<string | null> {
+  const result = await invokeXBase<{ path: string | null }>(
+    "app.xbase.pickModArchive",
+    {},
+    600000,
+  )
+  const path = result.path?.trim()
+  return path ? path : null
+}
+
+export async function importGameMod(
+  game: GameProfile,
+  sourcePath: string,
+  options: { gameType?: string; name?: string } = {},
+): Promise<ModImportResult> {
+  return invokeXBase<ModImportResult>(
+    "app.xbase.importMod",
+    {
+      ...(game.gamePath.trim() ? { gamePath: game.gamePath.trim() } : {}),
+      ...(game.workingDirectory.trim()
+        ? { workingDirectory: game.workingDirectory.trim() }
+        : {}),
+      sourcePath,
+      ...(options.gameType ? { gameType: options.gameType } : {}),
+      ...(options.name ? { name: options.name } : {}),
+    },
+    600000,
+  )
+}
+
+export async function removeGameMod(
+  game: GameProfile,
+  id: string,
+): Promise<{ removed: boolean; fileCount: number }> {
+  return invokeXBase<{ removed: boolean; fileCount: number }>(
+    "app.xbase.removeMod",
+    {
+      ...(game.gamePath.trim() ? { gamePath: game.gamePath.trim() } : {}),
+      ...(game.workingDirectory.trim()
+        ? { workingDirectory: game.workingDirectory.trim() }
+        : {}),
+      id,
+    },
+    600000,
+  )
 }
 
 export async function pickDirectory(): Promise<string | null> {
