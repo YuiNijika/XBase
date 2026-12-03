@@ -9,6 +9,14 @@ const DISCOVERY_ENDPOINT = `${API_BASE_URL}/xbase/oauth`
 const SESSION_KEY = "xbase.auth.session.v1"
 const PENDING_KEY = "xbase.auth.pending.v1"
 
+const OAUTH_CLIENT_ID =
+  (import.meta.env.VITE_XBASE_OAUTH_CLIENT_ID ?? "").trim() ||
+  "oc_wWxOvTzhPBVubLL0"
+const OAUTH_SCOPES = ["basic", "email"]
+const DEFAULT_AUTHORIZE_URL = `${API_BASE_URL}/xbase/oauth/authorize`
+const DEFAULT_TOKEN_URL = `${API_BASE_URL}/xbase/oauth/token`
+const DEFAULT_USERINFO_URL = `${API_BASE_URL}/xbase/oauth/userinfo`
+
 const redirectUri =
   (import.meta.env.VITE_XBASE_OAUTH_REDIRECT_URI ?? "").trim() ||
   "xbase://oauth/callback"
@@ -297,26 +305,45 @@ export async function openExternalUrl(url: string): Promise<void> {
 }
 
 async function discoverOAuth(): Promise<OAuthDiscovery> {
-  const payload = await requestJson(DISCOVERY_ENDPOINT)
-  const root = recordValue(payload)
-  const data = recordValue(root?.data) ?? root ?? {}
-  const endpoints = recordValue(data.endpoints) ?? {}
-  const clientId = text(data.client_id ?? data.clientId)
-  const authorize = text(endpoints.authorize)
-  const token = text(endpoints.token)
-  const userinfo = text(endpoints.userinfo)
-  if (!clientId || !authorize || !token || !userinfo) {
-    throw new Error("XBase OAuth 接入信息不完整。")
+  const fallback: OAuthDiscovery = {
+    clientId: OAUTH_CLIENT_ID,
+    authorizeUrl: DEFAULT_AUTHORIZE_URL,
+    tokenUrl: DEFAULT_TOKEN_URL,
+    userinfoUrl: DEFAULT_USERINFO_URL,
+    scopes: [...OAUTH_SCOPES],
   }
-  const scopes = Array.isArray(data.scopes)
-    ? data.scopes.filter((scope): scope is string => typeof scope === "string")
-    : []
-  return {
-    clientId,
-    authorizeUrl: new URL(authorize, `${API_BASE_URL}/`).toString(),
-    tokenUrl: new URL(token, `${API_BASE_URL}/`).toString(),
-    userinfoUrl: new URL(userinfo, `${API_BASE_URL}/`).toString(),
-    scopes,
+  try {
+    const payload = await requestJson(DISCOVERY_ENDPOINT)
+    const root = recordValue(payload)
+    const data = recordValue(root?.data) ?? root ?? {}
+    const endpoints = recordValue(data.endpoints) ?? {}
+    const clientId = text(data.client_id ?? data.clientId) || fallback.clientId
+    const authorize = text(endpoints.authorize)
+    const token = text(endpoints.token)
+    const userinfo = text(endpoints.userinfo)
+    const scopes = Array.isArray(data.scopes)
+      ? data.scopes.filter(
+          (scope): scope is string => typeof scope === "string" && !!scope,
+        )
+      : []
+    return {
+      clientId,
+      authorizeUrl: authorize
+        ? new URL(authorize, `${API_BASE_URL}/`).toString()
+        : fallback.authorizeUrl,
+      tokenUrl: token
+        ? new URL(token, `${API_BASE_URL}/`).toString()
+        : fallback.tokenUrl,
+      userinfoUrl: userinfo
+        ? new URL(userinfo, `${API_BASE_URL}/`).toString()
+        : fallback.userinfoUrl,
+      scopes: scopes.length > 0 ? scopes : fallback.scopes,
+    }
+  } catch {
+    // The discovery endpoint may require a site session. Public client
+    // metadata is enough to start authorization, so fall back to the
+    // built-in endpoints instead of blocking login.
+    return fallback
   }
 }
 

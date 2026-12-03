@@ -92,9 +92,10 @@ VITE_XBASE_OAUTH_REDIRECT_URI=xbase://oauth/callback
 ```
 
 发现端点返回 `client_id` 与 `authorize`、`token`、`userinfo` 三个端点。
-授权码换取令牌使用 `authorization_code`、`code_verifier` 与
-`redirect_uri`。启动器使用系统浏览器完成授权，并通过 `xbase://oauth/callback`
-深链自动接收授权码，不需要应用密钥。
+该端点可能要求站内登录态，因此启动器内置了同样的端点与公开 `client_id`
+作为兜底，可用 `VITE_XBASE_OAUTH_CLIENT_ID` 覆盖。授权码换取令牌使用
+`authorization_code`、`code_verifier` 与 `redirect_uri`。启动器使用系统浏览器
+完成授权，并通过 `xbase://oauth/callback` 深链自动接收授权码，不需要应用密钥。
 
 Windows 构建产物位于：
 

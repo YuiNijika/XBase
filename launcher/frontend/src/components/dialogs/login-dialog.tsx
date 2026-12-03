@@ -160,7 +160,9 @@ export function LoginDialog({
                   <span>1</span>
                   <div>
                     <strong>在浏览器中授权</strong>
-                    <p>使用 XBase 官方 OAuth 入口，启动器不会接触你的密码。</p>
+                    <p>
+                      使用 XBase 官方 OAuth 入口；若浏览器提示未登录，请先在站点登录后再打开授权页。启动器不会接触你的密码。
+                    </p>
                   </div>
                 </li>
                 <li>
