@@ -1,6 +1,7 @@
-import { ChevronDown, GitBranch, RefreshCw, Store } from "lucide-react"
+import { ChevronDown, RefreshCw } from "lucide-react"
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 
+import { BrandIcon } from "@/components/ui/brand-icon"
 import { formatError } from "@/lib/runtime"
 import {
   checkForUpdates,
@@ -338,7 +339,7 @@ export function UpdateMenu({ appVersion, onError }: UpdateMenuProps) {
                 void handleOpen(openGithubReleases, "GitHub")
               }
             >
-              <GitBranch size={13} strokeWidth={2} aria-hidden="true" />
+              <BrandIcon kind="github" size={13} />
               GitHub
             </button>
             <button
@@ -348,7 +349,7 @@ export function UpdateMenu({ appVersion, onError }: UpdateMenuProps) {
                 void handleOpen(openUpdatePage, "GTA ModX")
               }
             >
-              <Store size={13} strokeWidth={2} aria-hidden="true" />
+              <BrandIcon kind="gtamodx" size={13} />
               GTAMODX
             </button>
           </div>

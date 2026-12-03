@@ -31,6 +31,10 @@ export default defineConfig({
         target: 'https://api.miomoe.cn',
         changeOrigin: true
       },
+      '/xbase': {
+        target: 'https://api.miomoe.cn',
+        changeOrigin: true
+      },
       '/gtamodx': {
         target: 'https://gtamodx.com',
         changeOrigin: true,

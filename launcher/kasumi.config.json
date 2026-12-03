@@ -44,7 +44,12 @@
       "allowedOrigins": [
         "https://gtamodx.com",
         "https://api.miomoe.cn",
-        "https://github.com"
+        "https://github.com",
+        "https://space.bilibili.com",
+        "https://pan.quark.cn",
+        "https://pan.xunlei.com",
+        "https://pan.baidu.com",
+        "https://1829753581.share.123pan.cn"
       ]
     },
     "decorations": false,
@@ -81,7 +86,12 @@
       "allowedOrigins": [
         "https://gtamodx.com",
         "https://api.miomoe.cn",
-        "https://github.com"
+        "https://github.com",
+        "https://space.bilibili.com",
+        "https://pan.quark.cn",
+        "https://pan.xunlei.com",
+        "https://pan.baidu.com",
+        "https://1829753581.share.123pan.cn"
       ]
     },
     "webview": {

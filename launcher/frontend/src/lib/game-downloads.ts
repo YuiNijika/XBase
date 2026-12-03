@@ -1,11 +1,20 @@
 import { KSM } from "kasumi-bridge"
 
+import { getGameTypeMeta, type GameType } from "@/lib/game-types"
 import { initializeKasumiBridge } from "@/lib/runtime"
-import type { GameType } from "@/lib/game-types"
 
+const GAME_DOWNLOAD_API = "https://api.miomoe.cn/xbase/games/downlaod/list"
+const GAME_DOWNLOAD_PREVIEW = "/xbase/games/downlaod/list"
 const GTAMODX_GAME_ROOT = "https://gtamodx.com/game"
 
-export type GameDownloadSourceKind = "gtamodx" | "github"
+export type GameDownloadSourceKind =
+  | "quark"
+  | "xunlei"
+  | "baidu"
+  | "pan123"
+  | "gtamodx"
+  | "github"
+  | "other"
 
 export interface GameDownloadSource {
   kind: GameDownloadSourceKind
@@ -22,131 +31,418 @@ export interface GameDownloadItem {
   tags: string[]
   sizeLabel: string
   sources: GameDownloadSource[]
+  cover: string | null
+  icon: string | null
 }
 
-function gtamodx(slug: string): GameDownloadSource {
+export interface GameDownloadCategory {
+  id: string
+  name: string
+  description: string
+  tags: string[]
+  games: GameDownloadItem[]
+}
+
+export interface GameDownloadResult {
+  categories: GameDownloadCategory[]
+  totalGames: number
+  degraded: boolean
+  message?: string
+}
+
+const LINK_META: Record<
+  string,
+  { kind: GameDownloadSourceKind; label: string; order: number }
+> = {
+  quark: { kind: "quark", label: "夸克网盘", order: 1 },
+  xunlei: { kind: "xunlei", label: "迅雷网盘", order: 2 },
+  baidu: { kind: "baidu", label: "百度网盘", order: 3 },
+  pan123: { kind: "pan123", label: "123 网盘", order: 4 },
+}
+
+function recordValue(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function stringValue(value: unknown): string {
+  if (typeof value === "string") {
+    return value.trim()
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return String(value)
+  }
+  return ""
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.map((entry) => stringValue(entry)).filter(Boolean)
+    : []
+}
+
+function parseResponseBody(body: unknown): unknown {
+  if (typeof body === "string") {
+    return body.trim() ? (JSON.parse(body) as unknown) : null
+  }
+  if (body && typeof body === "object") {
+    const payload = body as Record<string, unknown>
+    if (payload.kind === "json") {
+      return payload.value
+    }
+    if (payload.kind === "text" && typeof payload.text === "string") {
+      return payload.text.trim() ? (JSON.parse(payload.text) as unknown) : null
+    }
+    if (payload.kind === "empty") {
+      return null
+    }
+  }
+  return body
+}
+
+function isDefinitive(text: string): boolean {
+  return (
+    text.includes("决定版") ||
+    text.includes("重制") ||
+    text.includes("重置") ||
+    text.includes("definitive") ||
+    text.includes("remaster") ||
+    text.includes("enhanced") ||
+    text.includes("增强")
+  )
+}
+
+function isMobile(text: string): boolean {
+  return (
+    text.includes("手机") ||
+    text.includes("移动端") ||
+    text.includes("mobile")
+  )
+}
+
+function detectDownloadType(name: string, tags: string[]): GameType {
+  const text = `${name} ${tags.join(" ")}`.toLowerCase()
+  if (
+    text.includes("gta6") ||
+    text.includes("gta vi") ||
+    text.includes("gta 6")
+  ) {
+    return "gtavi_pc_for_xbox"
+  }
+  // 外传标题里含有城市名，需先于正传匹配。
+  if (
+    text.includes("血战唐人街") ||
+    text.includes("chinatown") ||
+    /\bctw\b/.test(text)
+  ) {
+    return "gtacw"
+  }
+  if (text.includes("前进") || text.includes("advance")) {
+    return "gtaadvance"
+  }
+  if (
+    text.includes("罪恶都市传奇") ||
+    text.includes("vice city stories") ||
+    /\bvcs\b/.test(text)
+  ) {
+    return "gtavcs"
+  }
+  if (
+    text.includes("自由城故事") ||
+    text.includes("liberty city stories") ||
+    /\blcs\b/.test(text)
+  ) {
+    return "gtalcs"
+  }
+  if (text.includes("圣安地列斯") || text.includes("san andreas")) {
+    return isDefinitive(text) ? "gtasa_de" : "gtasa"
+  }
+  if (text.includes("罪恶都市") || text.includes("vice city")) {
+    return isDefinitive(text) ? "gtavc_de" : "gtavc"
+  }
+  if (
+    text.includes("gta3") ||
+    text.includes("gta iii") ||
+    text.includes("gta 3") ||
+    text.includes("gta三") ||
+    text.includes("自由城")
+  ) {
+    return isDefinitive(text) ? "gtaiii_de" : "gtaiii"
+  }
+  if (
+    text.includes("gta4") ||
+    text.includes("gta iv") ||
+    text.includes("gta 4")
+  ) {
+    return "gtaiv"
+  }
+  if (
+    text.includes("gta5") ||
+    text.includes("gta v") ||
+    text.includes("gta 5")
+  ) {
+    return "gtav"
+  }
+  return "custom"
+}
+
+const MOBILE_COVER: Partial<Record<GameType, string>> = {
+  gtasa: "/games/icon/gtasa_mobile.webp",
+  gtavc: "/games/icon/gtavc_mobile.webp",
+  gtaiii: "/games/icon/gtaiii_mobile.webp",
+}
+
+function resolveMedia(
+  type: GameType,
+  name: string,
+  tags: string[],
+): { cover: string | null; icon: string | null } {
+  const meta = getGameTypeMeta(type)
+  const text = `${name} ${tags.join(" ")}`.toLowerCase()
+  if (text.includes("速通")) {
+    return { cover: "/games/cover/gtavc_speedrun.webp", icon: meta.icon }
+  }
+  if (isMobile(text) && MOBILE_COVER[type]) {
+    return { cover: MOBILE_COVER[type] ?? meta.cover, icon: meta.icon }
+  }
+  return { cover: meta.cover, icon: meta.icon }
+}
+
+function parseLinks(value: unknown): GameDownloadSource[] {
+  const record = recordValue(value)
+  if (!record) {
+    return []
+  }
+  const resolved: Array<GameDownloadSource & { order: number }> = []
+  for (const [key, raw] of Object.entries(record)) {
+    const url = stringValue(raw)
+    if (!url) {
+      continue
+    }
+    const meta = LINK_META[key]
+    resolved.push({
+      kind: meta?.kind ?? "other",
+      label: meta?.label ?? key,
+      url,
+      order: meta?.order ?? 99,
+    })
+  }
+  return resolved
+    .sort((left, right) => left.order - right.order)
+    .map(({ order: _order, ...source }) => source)
+}
+
+function buildItem(
+  raw: Record<string, unknown>,
+  categoryId: string,
+): GameDownloadItem | null {
+  const title = stringValue(raw.name)
+  if (!title) {
+    return null
+  }
+  const id = stringValue(raw.id) || `${categoryId}-${title}`
+  const tags = stringList(raw.tags)
+  const type = detectDownloadType(title, tags)
+  const media = resolveMedia(type, title, tags)
+  const platform = stringValue(raw.platform)
+  const edition = stringValue(raw.edition)
+  const subtitle = [platform, edition].filter(Boolean).join(" · ")
   return {
-    kind: "gtamodx",
-    label: "GTAMODX",
-    url: `${GTAMODX_GAME_ROOT}/${slug}`,
+    id,
+    type,
+    title,
+    subtitle: subtitle || stringValue(raw.language),
+    description: stringValue(raw.description),
+    tags,
+    sizeLabel: stringValue(raw.size) || "体积未知",
+    sources: parseLinks(raw.downloadLinks),
+    cover: media.cover,
+    icon: media.icon,
   }
 }
 
-// 目前写死的下载目录，后续接入官方 API 后可按同一结构替换数据源。
-export const GAME_DOWNLOADS: GameDownloadItem[] = [
-  {
-    id: "gtavi",
-    type: "gtavi_pc_for_xbox",
-    title: "GTA VI（Xbox 移植版）",
-    subtitle: "罪恶都市 · 雷奥尼达",
-    description:
-      "PC 端 Xbox 移植版，可通过 VIctory 运行时启动并由 XMenu 加载修改器。",
-    tags: ["VIctory 运行时", "XMenu", "推荐"],
-    sizeLabel: "需要单独游戏文件",
-    sources: [gtamodx("Grand-Theft-Auto-VI")],
-  },
-  {
-    id: "gtaiv",
-    type: "gtaiv",
-    title: "GTA IV",
-    subtitle: "自由城 · 2008",
-    description:
-      "自由城故事线的正统续作，支持原版与资料片存档，可由启动器直接拉起。",
-    tags: ["PC", "直接启动"],
-    sizeLabel: "约 15 GB",
-    sources: [gtamodx("Grand-Theft-Auto-IV")],
-  },
-  {
-    id: "gtav",
-    type: "gtav",
-    title: "GTA V",
-    subtitle: "洛圣都 · 2013",
-    description: "洛圣都开放世界，支持原版与增强版目录识别。",
-    tags: ["PC", "直接启动"],
-    sizeLabel: "约 110 GB",
-    sources: [gtamodx("Grand-Theft-Auto-V")],
-  },
-  {
-    id: "gtav_de",
-    type: "gtav_de",
-    title: "GTA V（增强版）",
-    subtitle: "洛圣都 · 增强版",
-    description: "GTA V 增强版，支持更高画质与新平台特性，目录可自动识别。",
-    tags: ["PC", "增强版"],
-    sizeLabel: "约 105 GB",
-    sources: [gtamodx("Grand-Theft-Auto-V")],
-  },
-  {
-    id: "gtasa",
-    type: "gtasa",
-    title: "GTA San Andreas",
-    subtitle: "圣安地列斯 · 1992",
-    description: "经典三部曲之一，支持 MOD 导入与 ASI 菜单。",
-    tags: ["三部曲", "MOD"],
-    sizeLabel: "约 4 GB",
-    sources: [gtamodx("Grand-Theft-Auto-San-Andreas")],
-  },
-  {
-    id: "gtasa_de",
-    type: "gtasa_de",
-    title: "GTA San Andreas（决定版）",
-    subtitle: "圣安地列斯 · 决定版",
-    description: "三部曲决定版画质重制，目录可自动识别。",
-    tags: ["三部曲", "决定版"],
-    sizeLabel: "约 8 GB",
-    sources: [gtamodx("Grand-Theft-Auto-San-Andreas-DE")],
-  },
-  {
-    id: "gtavc",
-    type: "gtavc",
-    title: "GTA Vice City",
-    subtitle: "罪恶都市 · 1986",
-    description: "霓虹迈阿密风格的经典之作，支持 MOD 导入。",
-    tags: ["三部曲", "MOD"],
-    sizeLabel: "约 2 GB",
-    sources: [gtamodx("Grand-Theft-Auto-Vice-City")],
-  },
-  {
-    id: "gtavc_de",
-    type: "gtavc_de",
-    title: "GTA Vice City（决定版）",
-    subtitle: "罪恶都市 · 决定版",
-    description: "三部曲决定版重制，目录可自动识别。",
-    tags: ["三部曲", "决定版"],
-    sizeLabel: "约 6 GB",
-    sources: [gtamodx("Grand-Theft-Auto-Vice-City-DE")],
-  },
-  {
-    id: "gtaiii",
-    type: "gtaiii",
-    title: "GTA III",
-    subtitle: "自由城 · 2001",
-    description: "系列首次 3D 化作品，支持 MOD 导入与 ASI 菜单。",
-    tags: ["三部曲", "MOD"],
-    sizeLabel: "约 1 GB",
-    sources: [gtamodx("Grand-Theft-Auto-III")],
-  },
-  {
-    id: "gtaiii_de",
-    type: "gtaiii_de",
-    title: "GTA III（决定版）",
-    subtitle: "自由城 · 决定版",
-    description: "三部曲决定版重制，目录可自动识别。",
-    tags: ["三部曲", "决定版"],
-    sizeLabel: "约 5 GB",
-    sources: [gtamodx("Grand-Theft-Auto-III-DE")],
-  },
-  {
-    id: "gtalcs",
-    type: "gtalcs",
-    title: "GTA Liberty City Stories",
-    subtitle: "自由城故事 · 2005",
-    description: "自由城故事，PSP 移植 PC 版本，可加入游戏库统一管理。",
-    tags: ["外传", "PC"],
-    sizeLabel: "约 2 GB",
-    sources: [gtamodx("Grand-Theft-Auto-Liberty-City-Stories")],
-  },
-]
+async function requestDownloadList(): Promise<unknown> {
+  if (!initializeKasumiBridge()) {
+    const response = await fetch(GAME_DOWNLOAD_PREVIEW, {
+      headers: { Accept: "application/json" },
+    })
+    if (!response.ok) {
+      throw new Error(`下载接口返回 ${response.status}`)
+    }
+    const text = await response.text()
+    return text.trim() ? (JSON.parse(text) as unknown) : null
+  }
+  const response = await KSM.http.request({
+    url: GAME_DOWNLOAD_API,
+    method: "GET",
+    headers: [{ name: "Accept", value: "application/json" }],
+    timeoutMs: 20000,
+  })
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(`下载接口返回 ${response.status}`)
+  }
+  return parseResponseBody(response.body)
+}
+
+function parseCategories(payload: unknown): GameDownloadCategory[] {
+  const root = recordValue(payload)
+  const data = recordValue(root?.data)
+  const rawCategories = Array.isArray(data?.categories) ? data.categories : []
+  const categories: GameDownloadCategory[] = []
+  for (const entry of rawCategories) {
+    const category = recordValue(entry)
+    if (!category) {
+      continue
+    }
+    const id = stringValue(category.id) || `category-${categories.length}`
+    const rawGames = Array.isArray(category.games) ? category.games : []
+    const games = rawGames
+      .map((game) => buildItem(recordValue(game) ?? {}, id))
+      .filter((game): game is GameDownloadItem => Boolean(game))
+    if (games.length === 0) {
+      continue
+    }
+    categories.push({
+      id,
+      name: stringValue(category.name) || "未命名分类",
+      description: stringValue(category.description),
+      tags: stringList(category.tags),
+      games,
+    })
+  }
+  return categories
+}
+
+function fallbackItem(
+  type: GameType,
+  title: string,
+  subtitle: string,
+  sizeLabel: string,
+  slug: string,
+): GameDownloadItem {
+  const meta = getGameTypeMeta(type)
+  return {
+    id: `fallback-${type}`,
+    type,
+    title,
+    subtitle,
+    description: "下载源暂不可用，可稍后重试或前往 GTAMODX 获取。",
+    tags: [meta.short],
+    sizeLabel,
+    sources: [
+      {
+        kind: "gtamodx",
+        label: "GTAMODX",
+        url: `${GTAMODX_GAME_ROOT}/${slug}`,
+      },
+    ],
+    cover: meta.cover,
+    icon: meta.icon,
+  }
+}
+
+function fallbackCategories(): GameDownloadCategory[] {
+  return [
+    {
+      id: "fallback",
+      name: "推荐下载",
+      description: "下载接口暂不可用，以下为常用作品入口。",
+      tags: ["离线备用"],
+      games: [
+        fallbackItem(
+          "gtavi_pc_for_xbox",
+          "GTA VI（Xbox 移植版）",
+          "罪恶都市 · 雷奥尼达",
+          "需要单独游戏文件",
+          "Grand-Theft-Auto-VI",
+        ),
+        fallbackItem(
+          "gtaiv",
+          "GTA IV",
+          "自由城 · 2008",
+          "约 20 GB",
+          "Grand-Theft-Auto-IV",
+        ),
+        fallbackItem(
+          "gtav",
+          "GTA V",
+          "洛圣都 · 2013",
+          "约 106 GB",
+          "Grand-Theft-Auto-V",
+        ),
+        fallbackItem(
+          "gtasa",
+          "GTA San Andreas",
+          "圣安地列斯 · 1992",
+          "约 4 GB",
+          "Grand-Theft-Auto-San-Andreas",
+        ),
+        fallbackItem(
+          "gtavc",
+          "GTA Vice City",
+          "罪恶都市 · 1986",
+          "约 1.2 GB",
+          "Grand-Theft-Auto-Vice-City",
+        ),
+        fallbackItem(
+          "gtaiii",
+          "GTA III",
+          "自由城 · 2001",
+          "约 680 MB",
+          "Grand-Theft-Auto-III",
+        ),
+        fallbackItem(
+          "gtalcs",
+          "GTA Liberty City Stories",
+          "自由城故事 · 2005",
+          "约 1.2 GB",
+          "Grand-Theft-Auto-Liberty-City-Stories",
+        ),
+        fallbackItem(
+          "gtavcs",
+          "GTA Vice City Stories",
+          "罪恶都市传奇 · 1984",
+          "约 800 MB",
+          "Grand-Theft-Auto-Vice-City-Stories",
+        ),
+        fallbackItem(
+          "gtacw",
+          "GTA Chinatown Wars",
+          "血战唐人街 · 2009",
+          "约 700 MB",
+          "Grand-Theft-Auto-Chinatown-Wars",
+        ),
+      ],
+    },
+  ]
+}
+
+export async function fetchGameDownloads(): Promise<GameDownloadResult> {
+  try {
+    const categories = parseCategories(await requestDownloadList())
+    if (categories.length === 0) {
+      throw new Error("下载接口没有返回可用数据。")
+    }
+    const totalGames = categories.reduce(
+      (sum, category) => sum + category.games.length,
+      0,
+    )
+    return { categories, totalGames, degraded: false }
+  } catch (error) {
+    const categories = fallbackCategories()
+    const totalGames = categories.reduce(
+      (sum, category) => sum + category.games.length,
+      0,
+    )
+    return {
+      categories,
+      totalGames,
+      degraded: true,
+      message: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
 
 export async function openDownloadSource(url: string): Promise<void> {
   if (!initializeKasumiBridge()) {

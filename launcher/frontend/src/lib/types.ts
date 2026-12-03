@@ -121,6 +121,7 @@ export interface GameModEntry {
   fileCount?: number
   origin?: "launcher" | "package"
   recordPath?: string
+  storagePath?: string
 }
 
 export interface GamePluginEntry {
@@ -133,15 +134,29 @@ export interface GamePluginEntry {
   enabled: boolean
 }
 
+export interface GameModDirectory {
+  id: string
+  label: string
+  path: string
+  exists: boolean
+  hint: string
+}
+
 export interface GameModsSnapshot {
   gameRoot: string
+  gameType?: string
   xbaseDirectory: string
   xbaseExists: boolean
   modsDirectory: string
   pluginsDirectory: string
   pluginsConfigPath: string
   launcherModsDirectory?: string
+  launcherRecordsDirectory?: string
   modLoaderInstalled?: boolean
+  scriptHookInstalled?: boolean
+  asiLoaderInstalled?: boolean
+  ue4ssInstalled?: boolean
+  modDirectories?: GameModDirectory[]
   mods: GameModEntry[]
   plugins: GamePluginEntry[]
 }
@@ -150,12 +165,92 @@ export interface ModImportResult {
   id: string
   name: string
   type: string
+  gameType?: string
+  openPath?: string
   fileCount: number
   conflicts?: number
   requiresModLoader: boolean
   modLoaderInstalled: boolean
   recordPath: string
+  storagePath?: string
+  linkMode?: "symlink" | "hardlink" | "copy" | "mixed"
+  copyFallbacks?: number
   warnings: string[]
+}
+
+export interface ModSourceFile {
+  relativePath: string
+  extension: string
+  size: number
+  suggestedInstallTo: string
+  targetFolder: string
+}
+
+export type ModBuilderLinkKind = "gtamodx" | "github" | "external"
+
+export interface ModBuilderLink {
+  kind: ModBuilderLinkKind
+  label: string
+  url: string
+}
+
+export interface ModBuilderFileEntry {
+  path: string
+  installTo: string
+  games: string[]
+}
+
+export interface ModBuilderManifest {
+  name: string
+  version: string
+  author: string
+  description: string
+  type: string
+  xbase?: {
+    baseName: string
+    engines?: string
+  }
+  iconBase64?: string
+  links?: ModBuilderLink[]
+  readmePath?: string
+  files: ModBuilderFileEntry[]
+}
+
+export interface ModSourceXbaseManifest {
+  name?: string
+  version?: string
+  author?: string
+  description?: string
+  engines?: {
+    xbase?: string
+  }
+  xbase?: {
+    baseName?: string
+  }
+}
+
+export interface ModSourceScan {
+  root: string
+  name: string
+  files: ModSourceFile[]
+  fileCount: number
+  warnings?: string[]
+  readmePath: string
+  hasManifest: boolean
+  hasXbaseManifest?: boolean
+  xbaseManifest?: ModSourceXbaseManifest | null
+  manifest: ModBuilderManifest | null
+}
+
+export interface ModManifestWriteResult {
+  path: string
+  manifest: ModBuilderManifest
+  content: string
+}
+
+export interface ModPackageResult {
+  path: string
+  size: number
 }
 
 export interface RuntimeInfo {

@@ -11,7 +11,6 @@ import { useEffect, useState } from "react"
 import {
   clearAuthSession,
   completeOAuthLogin,
-  startOAuthLogin,
   type AuthSession,
 } from "@/lib/auth"
 
@@ -20,6 +19,7 @@ type LoginDialogProps = {
   session: AuthSession | null
   onClose: () => void
   onLogin: (session: AuthSession) => void
+  onStartOAuth: () => Promise<void>
   onLogout: () => void
   onNotify: (
     tone: "success" | "error" | "info",
@@ -33,6 +33,7 @@ export function LoginDialog({
   session,
   onClose,
   onLogin,
+  onStartOAuth,
   onLogout,
   onNotify,
 }: LoginDialogProps) {
@@ -72,13 +73,8 @@ export function LoginDialog({
     setBusy("start")
     setError("")
     try {
-      await startOAuthLogin()
+      await onStartOAuth()
       setStarted(true)
-      onNotify(
-        "info",
-        "已在浏览器中打开授权页",
-        "授权完成后会自动跳回启动器；若没有自动返回，可粘贴回调地址。",
-      )
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     } finally {
@@ -155,79 +151,58 @@ export function LoginDialog({
             </section>
           ) : (
             <>
-              <ol className="cb-login-steps">
-                <li>
-                  <span>1</span>
-                  <div>
-                    <strong>在浏览器中授权</strong>
-                    <p>
-                      使用 XBase 官方 OAuth 入口；若浏览器提示未登录，请先在站点登录后再打开授权页。启动器不会接触你的密码。
-                    </p>
-                  </div>
-                </li>
-                <li>
-                  <span>2</span>
-                  <div>
-                    <strong>自动返回启动器</strong>
-                    <p>
-                      授权完成后浏览器会通过 xbase:// 回跳并自动登录；未自动返回时可粘贴回调地址。
-                    </p>
-                  </div>
-                </li>
-              </ol>
+              <p className="cb-login-intro">
+                使用系统浏览器完成 XBase OAuth 授权，启动器不会接触你的密码。
+                浏览器没有自动跳回时，把地址栏里的完整回调地址粘贴到下方即可。
+              </p>
 
-              {!started ? (
+              <button
+                type="button"
+                className="cb-button cb-button-primary cb-login-start"
+                onClick={() => void begin()}
+                disabled={busy !== null}
+              >
+                {busy === "start" ? (
+                  <LoaderCircle className="spin" size={15} />
+                ) : (
+                  <ArrowUpRight size={15} strokeWidth={2} />
+                )}
+                {started ? "重新打开授权页" : "在浏览器中登录"}
+              </button>
+
+              {started ? (
+                <p className="cb-login-waiting">
+                  <LoaderCircle className="spin" size={13} />
+                  已打开浏览器，正在等待授权回调。完成后会自动登录。
+                </p>
+              ) : null}
+
+              <div className="cb-login-callback">
+                <label className="cb-field">
+                  <span>回调地址</span>
+                  <textarea
+                    value={callback}
+                    onChange={(event) =>
+                      setCallback(event.currentTarget.value)
+                    }
+                    placeholder="粘贴带 code 与 state 的完整回调地址"
+                    rows={3}
+                  />
+                </label>
                 <button
                   type="button"
-                  className="cb-button cb-button-primary cb-login-start"
-                  onClick={() => void begin()}
-                  disabled={busy !== null}
+                  className="cb-button cb-button-primary"
+                  onClick={() => void complete()}
+                  disabled={busy !== null || !callback.trim()}
                 >
-                  {busy === "start" ? (
+                  {busy === "complete" ? (
                     <LoaderCircle className="spin" size={15} />
                   ) : (
-                    <ArrowUpRight size={15} strokeWidth={2} />
+                    <CheckCircle2 size={15} strokeWidth={1.9} />
                   )}
-                  在浏览器中登录
+                  完成登录
                 </button>
-              ) : (
-                <div className="cb-login-callback">
-                  <label className="cb-field">
-                    <span>回调地址（备用）</span>
-                    <textarea
-                      value={callback}
-                      onChange={(event) =>
-                        setCallback(event.currentTarget.value)
-                      }
-                      placeholder="粘贴带 code 与 state 的完整回调地址"
-                      rows={3}
-                    />
-                  </label>
-                  <div className="cb-login-callback-actions">
-                    <button
-                      type="button"
-                      className="cb-button cb-button-ghost"
-                      onClick={() => void begin()}
-                      disabled={busy !== null}
-                    >
-                      重新打开授权页
-                    </button>
-                    <button
-                      type="button"
-                      className="cb-button cb-button-primary"
-                      onClick={() => void complete()}
-                      disabled={busy !== null || !callback.trim()}
-                    >
-                      {busy === "complete" ? (
-                        <LoaderCircle className="spin" size={15} />
-                      ) : (
-                        <CheckCircle2 size={15} strokeWidth={1.9} />
-                      )}
-                      完成登录
-                    </button>
-                  </div>
-                </div>
-              )}
+              </div>
             </>
           )}
 

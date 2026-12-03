@@ -9,6 +9,7 @@ import { GameView } from "@/components/game/game-view"
 import { HomeView } from "@/components/home/home-view"
 import { LibraryView } from "@/components/library/library-view"
 import { DownloadsView } from "@/components/downloads/downloads-view"
+import { BuilderView } from "@/components/builder/builder-view"
 import { ModsView } from "@/components/mods/mods-view"
 import { Notice } from "@/components/ui/notice"
 import {
@@ -30,6 +31,8 @@ import {
   completeOAuthLogin,
   isOAuthCallbackUrl,
   loadAuthSession,
+  refreshAuthSessionUser,
+  startOAuthLogin,
   type AuthSession,
 } from "@/lib/auth"
 import {
@@ -119,10 +122,12 @@ export default function App() {
   const [modSearch, setModSearch] = useState({ query: "", token: 0 })
   const [addGameOpen, setAddGameOpen] = useState(false)
   const [loginOpen, setLoginOpen] = useState(false)
+  const [loginStarting, setLoginStarting] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [session, setSession] = useState<AuthSession | null>(loadAuthSession)
   const mainRef = useRef<HTMLElement | null>(null)
   const handledDeepLinks = useRef<Set<string>>(new Set())
+  const oauthFallbackTimer = useRef<number | null>(null)
 
   const activeGame =
     library.games.find((game) => game.id === library.activeGameId) ??
@@ -147,6 +152,56 @@ export default function App() {
   )
 
   const dismissNotice = useCallback(() => setNotice(null), [])
+
+  const clearOAuthFallback = useCallback(() => {
+    if (oauthFallbackTimer.current !== null) {
+      window.clearTimeout(oauthFallbackTimer.current)
+      oauthFallbackTimer.current = null
+    }
+  }, [])
+
+  const scheduleOAuthFallback = useCallback(() => {
+    clearOAuthFallback()
+    oauthFallbackTimer.current = window.setTimeout(() => {
+      oauthFallbackTimer.current = null
+      if (!loadAuthSession()) {
+        setLoginOpen(true)
+        pushNotice(
+          "info",
+          "没有收到登录回调",
+          "可以重新打开授权页，或把浏览器回调地址粘贴到登录窗口。",
+        )
+      }
+    }, 30000)
+  }, [clearOAuthFallback, pushNotice])
+
+  const handleStartOAuth = useCallback(async () => {
+    setLoginStarting(true)
+    try {
+      await startOAuthLogin()
+      scheduleOAuthFallback()
+      pushNotice(
+        "info",
+        "已在浏览器中打开授权页",
+        "完成授权后会自动返回启动器；若没有返回，稍后会弹出手动登录窗口。",
+      )
+    } catch (error) {
+      pushNotice("error", "无法打开授权页", formatError(error))
+      setLoginOpen(true)
+      throw error
+    } finally {
+      setLoginStarting(false)
+    }
+  }, [pushNotice, scheduleOAuthFallback])
+
+  const handleSession = useCallback(
+    (next: AuthSession) => {
+      clearOAuthFallback()
+      setSession(next)
+      setLoginOpen(false)
+    },
+    [clearOAuthFallback],
+  )
 
   function handleSearchMods(value: string) {
     const query = value.trim()
@@ -230,8 +285,7 @@ export default function App() {
         if (!active) {
           return
         }
-        setSession(next)
-        setLoginOpen(false)
+        handleSession(next)
         pushNotice("success", "登录成功", next.user.name || next.user.id)
       } catch (error) {
         handledDeepLinks.current.delete(url)
@@ -262,11 +316,34 @@ export default function App() {
       active = false
       unsubscribe()
     }
-  }, [pushNotice])
+  }, [handleSession, pushNotice])
 
   useEffect(() => {
     mainRef.current?.scrollTo({ top: 0 })
   }, [page, library.activeGameId])
+
+  useEffect(() => () => clearOAuthFallback(), [clearOAuthFallback])
+
+  useEffect(() => {
+    if (!session) {
+      return
+    }
+    let active = true
+    void refreshAuthSessionUser(session).then((next) => {
+      if (!active) {
+        return
+      }
+      if (
+        next.user.name !== session.user.name ||
+        next.user.avatarUrl !== session.user.avatarUrl
+      ) {
+        setSession(next)
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [session?.accessToken])
 
   useEffect(() => {
     if (page === "game" && !activeGame) {
@@ -367,6 +444,7 @@ export default function App() {
   }
 
   function handleLogout() {
+    clearOAuthFallback()
     clearAuthSession()
     setSession(null)
   }
@@ -612,7 +690,9 @@ export default function App() {
             onSelectPage={selectPage}
             onSelectGame={openGame}
             onOpenSettings={() => setSettingsOpen(true)}
-            onLogin={() => setLoginOpen(true)}
+            onStartLogin={handleStartOAuth}
+            onOpenLoginDialog={() => setLoginOpen(true)}
+            loginStarting={loginStarting}
             onLogout={handleLogout}
           />
 
@@ -625,8 +705,10 @@ export default function App() {
                     activeGameId={library.activeGameId}
                     onOpenGame={openGame}
                     onOpenLibrary={() => setPage("library")}
+                    onOpenMods={() => setPage("mods")}
                     onAddGame={() => setAddGameOpen(true)}
                     onLaunch={(game) => void handleLaunch(game)}
+                    onNotify={pushNotice}
                   />
                 ) : null}
 
@@ -644,6 +726,14 @@ export default function App() {
                 {page === "downloads" ? (
                   <DownloadsView
                     onAddGame={() => setAddGameOpen(true)}
+                    onNotify={pushNotice}
+                  />
+                ) : null}
+
+                {page === "builder" ? (
+                  <BuilderView
+                    activeGame={activeGame}
+                    runtimeAvailable={runtime.available}
                     onNotify={pushNotice}
                   />
                 ) : null}
@@ -697,7 +787,8 @@ export default function App() {
           open={loginOpen}
           session={session}
           onClose={() => setLoginOpen(false)}
-          onLogin={setSession}
+          onLogin={handleSession}
+          onStartOAuth={handleStartOAuth}
           onLogout={handleLogout}
           onNotify={pushNotice}
         />

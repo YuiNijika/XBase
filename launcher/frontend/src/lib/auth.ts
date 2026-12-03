@@ -211,18 +211,39 @@ async function requestJson(
 
 function normalizeUser(payload: unknown): AuthUser {
   const root = recordValue(payload)
-  const data = recordValue(root?.data) ?? root ?? {}
+  const envelope = recordValue(root?.data) ?? root ?? {}
+  const data = recordValue(envelope.user) ?? envelope
+  const profile = recordValue(data.profile) ?? {}
   const avatar = text(
-    data.avatar ?? data.avatar_url ?? data.avatarUrl ?? data.picture,
+    data.avatar ??
+      data.avatar_url ??
+      data.avatarUrl ??
+      data.picture ??
+      profile.avatar ??
+      profile.avatar_url ??
+      profile.avatarUrl,
   )
+  const publicName =
+    data.display_name ??
+    data.displayName ??
+    data.nickname ??
+    data.nick_name ??
+    data.screen_name ??
+    data.public_name ??
+    data.publicName ??
+    profile.display_name ??
+    profile.displayName ??
+    profile.nickname ??
+    profile.nick_name ??
+    profile.screen_name ??
+    data.preferred_username ??
+    data.name ??
+    profile.name
   return {
     id: text(
       data.openid ?? data.id ?? data.user_id ?? data.sub ?? data.username,
     ),
-    name: text(
-      data.name ?? data.display_name ?? data.nickname ?? data.username,
-      "XBase 用户",
-    ),
+    name: text(publicName) || text(data.username) || "XBase 用户",
     email: text(data.email),
     avatarUrl: avatar || null,
   }
@@ -488,6 +509,34 @@ export function loadAuthSession(): AuthSession | null {
 
 export function saveAuthSession(session: AuthSession): void {
   window.localStorage.setItem(SESSION_KEY, JSON.stringify(session))
+}
+
+export async function refreshAuthSessionUser(
+  session: AuthSession,
+): Promise<AuthSession> {
+  try {
+    const discovery = await discoverOAuth()
+    const payload = await requestJson(discovery.userinfoUrl, {
+      token: session.accessToken,
+    })
+    if (!recordValue(payload)) {
+      return session
+    }
+    const user = normalizeUser(payload)
+    if (
+      !user.id &&
+      !user.email &&
+      !user.avatarUrl &&
+      user.name === "XBase 用户"
+    ) {
+      return session
+    }
+    const next = { ...session, user }
+    saveAuthSession(next)
+    return next
+  } catch {
+    return session
+  }
 }
 
 export function clearAuthSession(): void {

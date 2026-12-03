@@ -9,7 +9,7 @@ import {
   Save,
   Wrench,
 } from "lucide-react"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 
 import { GameCover } from "@/components/games/game-cover"
 import { GameModsPanel } from "@/components/game/game-mods-panel"
@@ -17,17 +17,22 @@ import { LaunchView } from "@/components/launch/launch-view"
 import { defaultWorkingDirectory } from "@/lib/games"
 import {
   getGameTypeMeta,
+  isGta5Type,
   isGta6Type,
+  isUnrealDefinitiveType,
   usesVictoryRuntime,
 } from "@/lib/game-types"
 import {
   formatError,
+  listGameMods,
   pickDirectory,
   pickExecutable,
   readImage,
+  revealPath,
 } from "@/lib/runtime"
 import type {
   AppNotice,
+  GameModsSnapshot,
   GameProfile,
   Gta6RuntimeConfig,
   InspectionState,
@@ -490,8 +495,84 @@ function OverviewPanel({
   )
 }
 
-function FilesPanel({ game }: { game: GameProfile }) {
+function FilesPanel({
+  game,
+  runtime,
+  onNotify,
+}: {
+  game: GameProfile
+  runtime: RuntimeInfo
+  onNotify: Notify
+}) {
   const meta = getGameTypeMeta(game.type)
+  const hasPath =
+    Boolean(game.gamePath.trim()) || Boolean(game.workingDirectory.trim())
+  const [snapshot, setSnapshot] = useState<GameModsSnapshot | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState("")
+  const [reloadKey, setReloadKey] = useState(0)
+
+  useEffect(() => {
+    let active = true
+    if (!hasPath) {
+      setSnapshot(null)
+      setError("请先在「启动配置」中选择游戏主程序或目录。")
+      return
+    }
+    if (!runtime.available) {
+      setSnapshot(null)
+      setError("")
+      return
+    }
+    setLoading(true)
+    setError("")
+    listGameMods(game)
+      .then((value) => {
+        if (active) {
+          setSnapshot(value)
+        }
+      })
+      .catch((reason) => {
+        if (active) {
+          setSnapshot(null)
+          setError(formatError(reason))
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoading(false)
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [game, hasPath, runtime.available, reloadKey])
+
+  async function openFolder(path: string) {
+    try {
+      await revealPath(path)
+    } catch (reason) {
+      onNotify("error", "无法打开目录", formatError(reason))
+    }
+  }
+
+  const directories = (snapshot?.modDirectories ?? []).filter(
+    (directory) =>
+      !isGta6Type(game.type) ||
+      [
+        "gameRoot",
+        "xbaseMods",
+        "xbasePlugins",
+        "launcherMods",
+        "launcherRecords",
+      ].includes(directory.id),
+  )
+  const filesHint = isGta5Type(game.type)
+    ? "GTA V 的 ASI、scripts、mods、lml 与 DLC 安装位置。"
+    : isUnrealDefinitiveType(game.type)
+      ? "最终版的 Paks/~mods、LogicMods、Binaries/Win64 与 UE4SS 位置。"
+      : "ModLoader、Ultimate ASI Loader、CLEO 与 XBase 的安装位置。"
+
   const rows = [
     { label: "游戏类型", value: meta.label },
     { label: "主程序", value: game.gamePath || "尚未选择" },
@@ -534,6 +615,79 @@ function FilesPanel({ game }: { game: GameProfile }) {
           </div>
         ))}
       </dl>
+
+      <div className="cb-files-mods">
+        <div className="cb-files-mods-head">
+          <div>
+            <h3>MOD 目录</h3>
+            <span>{filesHint}</span>
+          </div>
+          <button
+            type="button"
+            className="cb-icon-button"
+            title="刷新 MOD 目录"
+            aria-label="刷新 MOD 目录"
+            disabled={loading || !runtime.available || !hasPath}
+            onClick={() => setReloadKey((value) => value + 1)}
+          >
+            <RefreshCw
+              className={loading ? "spin" : ""}
+              size={14}
+              strokeWidth={1.9}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+
+        {!runtime.available ? (
+          <p className="cb-panel-note">
+            浏览器预览模式无法读取本地目录，请在 Windows 宿主中查看。
+          </p>
+        ) : error ? (
+          <p className="cb-form-error" role="alert">
+            {error}
+          </p>
+        ) : loading && !snapshot ? (
+          <p className="cb-panel-note">
+            <LoaderCircle className="spin" size={14} /> 正在读取目录…
+          </p>
+        ) : directories.length ? (
+          <ul className="cb-files-moddirs">
+            {directories.map((directory) => (
+              <li
+                key={directory.id}
+                className="cb-files-moddir"
+                data-exists={directory.exists ? "true" : "false"}
+              >
+                <div className="cb-files-moddir-main">
+                  <strong>{directory.label}</strong>
+                  <small>{directory.hint}</small>
+                  <code title={directory.path}>{directory.path}</code>
+                </div>
+                <span className="cb-files-modstate">
+                  {directory.exists ? "已创建" : "未创建"}
+                </span>
+                <button
+                  type="button"
+                  className="cb-icon-button"
+                  title={
+                    directory.exists ? "在资源管理器中打开" : "目录尚未创建"
+                  }
+                  aria-label={`打开 ${directory.label}`}
+                  disabled={!directory.exists}
+                  onClick={() => void openFolder(directory.path)}
+                >
+                  <FolderOpen size={14} strokeWidth={1.8} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="cb-panel-note">
+            还没有可读取的 MOD 目录。启动一次游戏或安装 XBase 后再刷新。
+          </p>
+        )}
+      </div>
     </section>
   )
 }
@@ -677,7 +831,13 @@ export function GameView(props: GameViewProps) {
         />
       ) : null}
 
-      {tab === "files" ? <FilesPanel game={game} /> : null}
+      {tab === "files" ? (
+        <FilesPanel
+          game={game}
+          runtime={props.runtime}
+          onNotify={props.onNotify}
+        />
+      ) : null}
     </div>
   )
 }

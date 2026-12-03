@@ -1,7 +1,9 @@
 import {
   AlertTriangle,
+  ChevronDown,
   Download,
   FileArchive,
+  FileCode2,
   FolderOpen,
   FolderPlus,
   LoaderCircle,
@@ -10,15 +12,21 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 import { openModLibrary } from "@/lib/mods"
+import {
+  isGta5Type,
+  isGta6Type,
+  isUnrealDefinitiveType,
+} from "@/lib/game-types"
 import {
   formatError,
   importGameMod,
   listGameMods,
   pickDirectory,
   pickModArchive,
+  pickModFile,
   removeGameMod,
   revealPath,
   setGamePluginEnabled,
@@ -52,9 +60,38 @@ export function GameModsPanel({
   const [toggling, setToggling] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
   const [removing, setRemoving] = useState<string | null>(null)
+  const [importOpen, setImportOpen] = useState(false)
+  const importMenuRef = useRef<HTMLDivElement | null>(null)
+  const importTriggerRef = useRef<HTMLButtonElement | null>(null)
 
   const hasPath =
     Boolean(game.gamePath.trim()) || Boolean(game.workingDirectory.trim())
+
+  useEffect(() => {
+    if (!importOpen) {
+      return
+    }
+    function handlePointerDown(event: globalThis.PointerEvent) {
+      if (
+        event.target instanceof Node &&
+        !importMenuRef.current?.contains(event.target)
+      ) {
+        setImportOpen(false)
+      }
+    }
+    function handleKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") {
+        setImportOpen(false)
+        window.requestAnimationFrame(() => importTriggerRef.current?.focus())
+      }
+    }
+    document.addEventListener("pointerdown", handlePointerDown)
+    document.addEventListener("keydown", handleKeyDown)
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown)
+      document.removeEventListener("keydown", handleKeyDown)
+    }
+  }, [importOpen])
 
   const refresh = useCallback(async () => {
     if (!hasPath) {
@@ -92,10 +129,22 @@ export function GameModsPanel({
       const warning = result.warnings?.length
         ? ` ${result.warnings.join(" ")}`
         : ""
+      const modeLabel: Record<string, string> = {
+        symlink: "软链接",
+        hardlink: "硬链接",
+        copy: "复制",
+        mixed: "混合链接",
+      }
+      const linkInfo = result.linkMode
+        ? ` 挂载方式：${modeLabel[result.linkMode] ?? result.linkMode}。`
+        : ""
+      const storageInfo = result.storagePath
+        ? ` 原始文件：${result.storagePath}。`
+        : ""
       onNotify(
         result.warnings?.length ? "info" : "success",
         `已导入 ${result.name}`,
-        `共 ${result.fileCount} 个文件（${result.type}）。${warning}`.trim(),
+        `共 ${result.fileCount} 个文件（${result.type}）。${linkInfo}${storageInfo}${warning}`.trim(),
       )
       await refresh()
     } catch (reason) {
@@ -117,6 +166,18 @@ export function GameModsPanel({
     if (path) {
       await handleImport(path)
     }
+  }
+
+  async function importModFile() {
+    const path = await pickModFile()
+    if (path) {
+      await handleImport(path)
+    }
+  }
+
+  function chooseImport(action: () => Promise<void>) {
+    setImportOpen(false)
+    void action()
   }
 
   async function togglePlugin(id: string, enabled: boolean, name: string) {
@@ -171,7 +232,32 @@ export function GameModsPanel({
 
   const mods = snapshot?.mods ?? []
   const plugins = snapshot?.plugins ?? []
+  const gta5 = isGta5Type(game.type)
+  const unreal = isUnrealDefinitiveType(game.type)
+  const legacy = !gta5 && !unreal && !isGta6Type(game.type)
+  const directories = snapshot?.modDirectories ?? []
+  const primaryModsDirectory =
+    (gta5
+      ? directories.find((directory) => directory.id === "mods" && directory.exists)
+      : unreal
+        ? directories.find(
+            (directory) => directory.id === "paks" && directory.exists,
+          )
+        : directories.find(
+            (directory) =>
+              directory.id === "modloader" && directory.exists,
+          )
+    )?.path ??
+    snapshot?.gameRoot ??
+    snapshot?.modsDirectory ??
+    ""
+  const supportText = gta5
+    ? "支持 ASI、ScriptHookVDotNet、LML 与完整 DLC 文件夹；OIV / RPF 资源请用 OpenIV 安装。"
+    : unreal
+      ? "支持 .pak / .utoc / .ucas、LogicMods、UE4SS 与 Lua 脚本，安装到 Gameface。"
+      : "原始文件存于 XBase/Launcher/Mods，游戏目录使用软链接挂载；冲突文件自动备份并在卸载时恢复。"
   const needsModLoader =
+    legacy &&
     Boolean(snapshot?.xbaseExists) &&
     snapshot?.modLoaderInstalled === false &&
     mods.some((mod) => mod.origin === "launcher")
@@ -181,27 +267,74 @@ export function GameModsPanel({
       <header className="cb-panel-head">
         <div>
           <h2>MOD 管理</h2>
-          <span>读取该游戏目录下 XBase/Mods、XBase/Launcher/mods 与 XBase/Plugins。</span>
+          <span>{supportText}</span>
         </div>
         <div className="cb-mods-toolbar">
-          <button
-            type="button"
-            className="cb-button cb-button-ghost"
-            onClick={() => void importFolder()}
-            disabled={!runtime.available || importing || !hasPath}
-          >
-            <FolderPlus size={14} strokeWidth={1.9} />
-            导入文件夹
-          </button>
-          <button
-            type="button"
-            className="cb-button cb-button-ghost"
-            onClick={() => void importArchive()}
-            disabled={!runtime.available || importing || !hasPath}
-          >
-            <FileArchive size={14} strokeWidth={1.9} />
-            导入压缩包
-          </button>
+          <div className="cb-mods-import" ref={importMenuRef}>
+            <button
+              ref={importTriggerRef}
+              type="button"
+              className="cb-button cb-button-ghost"
+              onClick={() => setImportOpen((value) => !value)}
+              disabled={!runtime.available || importing || !hasPath}
+              aria-expanded={importOpen}
+              aria-haspopup="menu"
+              aria-controls="xbase-mods-import-menu"
+            >
+              <FolderPlus size={14} strokeWidth={1.9} />
+              导入 MOD
+              <ChevronDown
+                className="cb-mods-import-chevron"
+                data-open={importOpen ? "true" : "false"}
+                size={13}
+                strokeWidth={1.9}
+              />
+            </button>
+            {importOpen ? (
+              <div
+                id="xbase-mods-import-menu"
+                className="cb-mods-import-menu"
+                role="menu"
+                aria-label="导入 MOD"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => chooseImport(importFolder)}
+                >
+                  <FolderPlus size={14} strokeWidth={1.9} />
+                  <span>
+                    <strong>导入文件夹</strong>
+                    <small>选择已解压的 MOD 目录</small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => chooseImport(importArchive)}
+                >
+                  <FileArchive size={14} strokeWidth={1.9} />
+                  <span>
+                    <strong>导入压缩包</strong>
+                    <small>支持 .zip 压缩包</small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => chooseImport(importModFile)}
+                >
+                  <FileCode2 size={14} strokeWidth={1.9} />
+                  <span>
+                    <strong>导入 MOD 文件</strong>
+                    <small>
+                      选择 .asi、.dll、.cs、.pak、.lua 等单文件
+                    </small>
+                  </span>
+                </button>
+              </div>
+            ) : null}
+          </div>
           <button
             type="button"
             className="cb-button cb-button-ghost"
@@ -232,24 +365,6 @@ export function GameModsPanel({
         </p>
       ) : null}
 
-      {snapshot ? (
-        <div className="cb-path-bar">
-          <span>XBase 目录</span>
-          <code title={snapshot.xbaseDirectory}>
-            {snapshot.xbaseDirectory}
-          </code>
-          <button
-            type="button"
-            className="cb-icon-button"
-            onClick={() => void openFolder(snapshot.xbaseDirectory)}
-            title="在资源管理器中打开"
-            aria-label="打开 XBase 目录"
-          >
-            <FolderOpen size={14} strokeWidth={1.8} />
-          </button>
-        </div>
-      ) : null}
-
       {loading ? (
         <p className="cb-panel-note">
           <LoaderCircle className="spin" size={14} /> 正在读取…
@@ -270,6 +385,19 @@ export function GameModsPanel({
         </p>
       ) : null}
 
+      {gta5 && snapshot && !snapshot.scriptHookInstalled ? (
+        <p className="cb-panel-note">
+          未检测到 ScriptHookV.dll。ASI、ScriptHookVDotNet 与 DLC 需要先安装 ScriptHookV
+          和 ASI Loader。
+        </p>
+      ) : null}
+
+      {unreal && snapshot && !snapshot.ue4ssInstalled ? (
+        <p className="cb-panel-note">
+          未检测到 UE4SS。UE4SS Lua / 蓝图模组需要先安装 UE4SS；纯 .pak 模组不受影响。
+        </p>
+      ) : null}
+
       {snapshot && !snapshot.xbaseExists ? (
         <p className="cb-panel-note">
           该游戏目录还没有 XBase。启动一次游戏或安装 XBase 后即可在这里管理 MOD 与插件。
@@ -287,7 +415,11 @@ export function GameModsPanel({
               <button
                 type="button"
                 className="cb-button cb-button-ghost"
-                onClick={() => void openFolder(snapshot.modsDirectory)}
+                onClick={() =>
+                  void openFolder(
+                    primaryModsDirectory || snapshot.modsDirectory,
+                  )
+                }
               >
                 <FolderOpen size={13} strokeWidth={1.8} />
                 打开 Mods
@@ -295,7 +427,11 @@ export function GameModsPanel({
             </div>
             {mods.length === 0 ? (
               <p className="cb-panel-note">
-                暂未发现 MOD，点击「导入文件夹」或「导入压缩包」安装。
+                {gta5
+                  ? "暂未发现 MOD。可导入 ASI、ScriptHookVDotNet 脚本、LML 文件夹或 DLC。"
+                  : unreal
+                    ? "暂未发现 MOD。可导入 .pak / .utoc / .ucas、UE4SS 或 Lua 脚本。"
+                    : "暂未发现 MOD，点击「导入 MOD」选择文件夹、压缩包或单文件安装。"}
               </p>
             ) : (
               <ul className="cb-mod-list">

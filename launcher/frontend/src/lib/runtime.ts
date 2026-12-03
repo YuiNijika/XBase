@@ -12,6 +12,10 @@ import type {
   GameProfile,
   Gta6LaunchConfig,
   ModImportResult,
+  ModBuilderManifest,
+  ModManifestWriteResult,
+  ModPackageResult,
+  ModSourceScan,
   RuntimeInfo,
   XBaseGameDetection,
   XBaseImageResult,
@@ -201,6 +205,7 @@ const XBASE_CONTRACT: KSMExtensionContract = {
         properties: {
           gamePath: { type: "string" },
           workingDirectory: { type: "string" },
+          gameType: { type: "string" },
         },
         additionalProperties: false,
       },
@@ -261,6 +266,20 @@ const XBASE_CONTRACT: KSMExtensionContract = {
       },
     },
     {
+      name: "app.xbase.pickModFile",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
       name: "app.xbase.importMod",
       platforms: ["windows"],
       permissions: ["app.xbase"],
@@ -291,8 +310,64 @@ const XBASE_CONTRACT: KSMExtensionContract = {
           gamePath: { type: "string" },
           workingDirectory: { type: "string" },
           id: { type: "string" },
+          gameType: { type: "string" },
         },
         required: ["id"],
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
+      name: "app.xbase.scanModSource",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          sourcePath: { type: "string" },
+          gameType: { type: "string" },
+        },
+        required: ["sourcePath"],
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
+      name: "app.xbase.writeModManifest",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          sourcePath: { type: "string" },
+          outputPath: { type: "string" },
+          manifest: { type: "object" },
+        },
+        required: ["sourcePath", "manifest"],
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
+      name: "app.xbase.packageMod",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          sourcePath: { type: "string" },
+          outputPath: { type: "string" },
+        },
+        required: ["sourcePath"],
         additionalProperties: false,
       },
       result: {
@@ -534,6 +609,17 @@ export async function toggleMaximize(): Promise<XBaseMaximizeResult> {
   return invokeXBase<XBaseMaximizeResult>("app.xbase.toggleMaximize", {})
 }
 
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!initializeKasumiBridge()) {
+    window.open(url, "_blank", "noopener,noreferrer")
+    return
+  }
+  const result = await KSM.shell.openExternal({ url })
+  if (!result.opened) {
+    throw new Error("系统浏览器没有接受这个链接。")
+  }
+}
+
 export async function listGameMods(
   game: GameProfile,
 ): Promise<GameModsSnapshot> {
@@ -542,6 +628,7 @@ export async function listGameMods(
     ...(game.workingDirectory.trim()
       ? { workingDirectory: game.workingDirectory.trim() }
       : {}),
+    gameType: game.type,
   })
 }
 
@@ -573,6 +660,16 @@ export async function revealPath(path: string): Promise<void> {
 export async function pickModArchive(): Promise<string | null> {
   const result = await invokeXBase<{ path: string | null }>(
     "app.xbase.pickModArchive",
+    {},
+    600000,
+  )
+  const path = result.path?.trim()
+  return path ? path : null
+}
+
+export async function pickModFile(): Promise<string | null> {
+  const result = await invokeXBase<{ path: string | null }>(
+    "app.xbase.pickModFile",
     {},
     600000,
   )
@@ -612,6 +709,51 @@ export async function removeGameMod(
         ? { workingDirectory: game.workingDirectory.trim() }
         : {}),
       id,
+      gameType: game.type,
+    },
+    600000,
+  )
+}
+
+export async function scanModSource(
+  sourcePath: string,
+  gameType?: string,
+): Promise<ModSourceScan> {
+  return invokeXBase<ModSourceScan>(
+    "app.xbase.scanModSource",
+    {
+      sourcePath,
+      ...(gameType ? { gameType } : {}),
+    },
+    120000,
+  )
+}
+
+export async function writeModManifest(
+  sourcePath: string,
+  manifest: ModBuilderManifest,
+  outputPath?: string,
+): Promise<ModManifestWriteResult> {
+  return invokeXBase<ModManifestWriteResult>(
+    "app.xbase.writeModManifest",
+    {
+      sourcePath,
+      manifest,
+      ...(outputPath?.trim() ? { outputPath: outputPath.trim() } : {}),
+    },
+    60000,
+  )
+}
+
+export async function packageMod(
+  sourcePath: string,
+  outputPath?: string,
+): Promise<ModPackageResult> {
+  return invokeXBase<ModPackageResult>(
+    "app.xbase.packageMod",
+    {
+      sourcePath,
+      ...(outputPath?.trim() ? { outputPath: outputPath.trim() } : {}),
     },
     600000,
   )

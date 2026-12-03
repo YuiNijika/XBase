@@ -41,14 +41,15 @@ React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能
 - 自定义游戏：直接启动任意 `.exe`，可配置工作目录、启动参数与本地封面。
 - 启动链校验：检查运行时、游戏主程序、工作目录和文件名。
 - 渲染分控：独立选择 FSR3 / DLSS、升频模式、DLSS 插帧倍率与 Series S 目标规格。
-- MOD 管理：游戏详情页读取该游戏的 `XBase/Mods`、`XBase/Launcher/mods` 与 `XBase/Plugins`，可导入文件夹或 ZIP、卸载已安装 MOD、启停 XPlugins、打开目录；在线 MOD 库支持分类、作品筛选和分页。
-- MOD 导入：兼容旧版 `modx.json` 清单，按扩展名与清单映射安装到 `plugins/`、`cleo/`、`scripts/`、`modloader/[G2M] 名称/`，并检测 ModLoader；安装记录写入 `XBase/Launcher/mods/<id>.json`（XBase 自身格式，含文件列表、类型、启用状态与链接）。
-- 游戏下载：侧栏「游戏下载」页内置支持作品目录（当前写死，后续接入 API），含封面/图标、标签、体积与 GTAMODX 下载入口，下载后可通过「添加本地游戏」加入游戏库。
+- MOD 管理：游戏详情页读取该游戏的 `XBase/Mods`、`XBase/Launcher/Mods` 与 `XBase/Plugins`，通过「导入 MOD」下拉菜单选择文件夹、ZIP 或单文件（`.asi`、`.dll`、`.ini`、`.cs`、`.js`、`.ts`），可卸载已安装 MOD、启停 XPlugins、打开目录；在线 MOD 库支持分类、作品筛选和分页。「文件位置」页同时列出 `modloader/`、`cleo/`、`plugins/`、`scripts/`、`update/`、`XBase/Mods`、`XBase/Plugins` 并可直接打开。
+- MOD 导入：经典 III / VC / SA 兼容旧版 `modx.json` 清单并安装到 `plugins/`、`cleo/`、`scripts/`、`update/`、`modloader/[G2M] 名称/`；GTA V 使用 ASI / ScriptHookV / `mods/` / LML 规则，三部曲最终版使用 `Gameface` 的 PAK / LogicMods / UE4SS 规则。原始文件保存在 `XBase/Launcher/Mods/<id>`，游戏目录中的目标优先创建软链接，失败时回退硬链接或复制；与已有文件冲突时自动备份为 `*.xbasebak`，卸载时删除链接并恢复备份。安装记录写入 `XBase/Launcher/records/<id>.json`（含文件列表、存储路径、挂载方式、备份路径、类型、启用状态、游戏类型与打开路径），并兼容旧的 `XBase/Launcher/mods/<id>.json`。
+- MOD 构建器：选择 MOD 目录后自动扫描并推断安装目标，可编辑元数据与逐文件安装路径、按 III/VC/SA 限定生效游戏，一键生成 `modx.json`、打包 ZIP 或直接导入当前游戏；类型选择 `XBase` 时按 XBase 结构拆分 `plugins/*.asi` 与 `XBase/Mods/<基名>/`，并生成/合并 `package.json`。游戏过滤兼容旧清单里的 `iii`/`vc`/`sa` 别名。
+- 游戏下载：侧栏「游戏下载」页通过 `https://api.miomoe.cn/xbase/games/downlaod/list` 拉取分类作品，含封面/图标、标签、体积与夸克/迅雷/百度/123 多网盘下载源；接口不可用时回退离线列表，下载后可通过「添加本地游戏」加入游戏库。
 - 更新检测：同时读取 GitHub Releases 与 GTA ModX 的版本号并取较高者，24 小时缓存；navbar 版本号在检测到新版本时悬停触发卡片，展示更新内容、GitHub 与 GTAMODX 下载源以及刷新按钮。
 - 原生启动：通过 `CreateProcessW` 注入 `VICTORY_*` 环境变量并拉起 VIctory。
 - XMenu 加载：GTA VI 自动探测游戏进程 PID 并注入 `XMenuVI.dll`。
 - 配置持久化：通过 Kasumi `store` 保存，加载时兼容旧版 G2M 配置键。
-- 账号登录：优先读取 `GET /xbase/oauth` 的客户端标识与端点，失败时使用内置公开配置；使用 PKCE 完成浏览器授权、换取令牌并读取账号资料。
+- 账号登录：侧边栏登录入口点击后展开账号卡片，卡片内按钮直接跳转系统浏览器完成 PKCE 授权；30 秒内没有收到 `xbase://` 回调时自动打开手动登录窗口，可重新授权或粘贴回调地址。优先读取 `GET /xbase/oauth` 的客户端标识与端点，失败时使用内置公开配置；账号名称优先展示公开昵称而不是登录名。
 - 开发资源：`windows.resources` 会把 `victory.exe`、`XMenuVI.dll` 复制到开发、构建与打包输出目录；这两个文件不入库。
 - 自绘窗口：无原生标题栏，支持拖动、双击最大化、还原与关闭。
 - 浏览器降级：普通浏览器中不调用原生命令，只保留界面与本地存储。
@@ -226,6 +227,70 @@ DLL 按以下顺序查找：显式参数、游戏主程序目录、`victory.exe`
 
 失败时会显示注入阶段、菜单初始化的真实结果；如果游戏尚未启动，会提示先进入主界面。
 
+## MOD 构建器
+
+侧栏的「MOD 构建器」页参照旧版 GtaModxManager 的构建流程实现：
+
+1. 「选择 MOD 目录」调用 `app.xbase.scanModSource`，递归列出文件并按扩展名推断安装目标
+   （`modloader/`、`cleo/`、`plugins/`、`scripts/`、`update/`），若目录已含 `modx.json`
+   或 `package.json` 则读取并回填。
+2. 填写名称、版本、作者、描述、类型与 GTAMODX/GitHub 链接；每个文件可改安装目标路径，
+   并勾选 III / VC / SA 限定生效游戏（不勾选表示通用）。选择 XBase 类型时可填写载荷基名与
+   XBase 版本要求，文件会按 `.asi/.dll/.ini/.cxx → plugins/`、其余文件 →
+   `XBase/Mods/<基名>/` 重排。
+3. 「生成 modx.json」调用 `app.xbase.writeModManifest` 写入来源目录；XBase 类型会同时合并
+   或生成 `package.json`（`name`、`version`、`author`、`description`、`engines.xbase`）。
+   「打包 ZIP」调用 `app.xbase.packageMod`；「导入到当前游戏」复用 `app.xbase.importMod`。
+
+生成的 `modx.json` 与导入逻辑保持一致（`files[].path/installTo/games`）；导入端的游戏过滤
+同时接受旧清单的 `iii`/`vc`/`sa` 与 XBase 的 `gtaiii`/`gtavc`/`gtasa` 等标识。
+
+XBase 模组的安装结果与官方目录约定一致：ASI 载荷进入 `plugins/`，清单、`config.json`、
+`data/`、`ui/` 等进入 `XBase/Mods/<基名>/`，与 `XBasePayloadBaseName()` 导出的基名保持一致。
+
+### GTA V 安装规则
+
+- `.asi` 及其所在文件夹的伴生文件安装到游戏根目录；`ScriptHookV.dll`、ASI Loader
+  代理 DLL 与 `OpenIV.asi` 同样保留在根目录。
+- `.cs` / `.vb` 与普通脚本 DLL 安装到 `scripts/`；已有 `mods/`、`update/`、
+  `scripts/`、`plugins/`、`lml/`、`menyoostuff/`、`eup/`、`ScriptHookVDotNet/`
+  前缀的目录会原样保留。
+- `dlc.rpf` 所在文件夹会整体安装到
+  `mods/update/x64/dlcpacks/<DLC 名称>/`；DLC 名称优先读取 `setup2.xml` 中的
+  `nameHash`，读不到时回退到文件夹名。同一目录的 `content.xml` 等文件不会漏装。
+  仍需在 OpenIV 中把该 DLC 名称写入 `update.rpf` 的 `dlclist.xml`。
+- `gameconfig.xml`、`.oiv`、`.rpf` 与 YFT / YTD / YDD 等 RPF 资源无法仅靠复制生效，
+  会跳过并提示使用 OpenIV / CodeWalker，避免把资源散落到游戏根目录。
+
+### 三部曲最终版安装规则
+
+最终版（`gtaiii_de` / `gtavc_de` / `gtasa_de`）的游戏内容位于 `Gameface/`：
+
+- `.pak`、`.utoc`、`.ucas`、`.sig` 安装到 `Gameface/Content/Paks/~mods`；
+  带 `LogicMods/` 前缀的蓝图模组安装到 `Gameface/Content/Paks/LogicMods`。
+- `UE4SS.dll`、`dwmapi.dll`、`xinput1_3.dll`、`UE4SS-settings.ini` 及其同目录的
+  完整 `ue4ss/` 文件夹安装到 `Gameface/Binaries/Win64`。
+- 含 `Enabled.txt` 的模组文件夹、带 `Scripts/` 的 Lua 模组与散装 `.lua` 文件安装到
+  `Gameface/Binaries/Win64/ue4ss/Mods/<MOD 名称>/`；C++ UE4SS 模组会提示检查
+  `mods.txt` 是否启用。
+- 已经带 `Gameface/`、`Content/Paks/`、`~mods/`、`LogicMods/` 或 `Binaries/Win64/`
+  前缀的压缩包会保持原有目录结构，不会重复套一层 `Gameface`。
+
+MOD 构建器扫描目录时会传入当前游戏类型，因此 GTA V 与最终版显示的目标路径和实际导入
+规则一致；经典三部曲仍按 ModLoader / CLEO / ASI 规则推断。
+
+## 游戏下载
+
+侧栏的「游戏下载」页通过 Kasumi `http` 插件请求
+`https://api.miomoe.cn/xbase/games/downlaod/list`，按接口返回的 `data.categories`
+渲染分类与作品卡片。每张卡片展示封面/图标、平台与版本、体积、标签，并按
+`downloadLinks` 生成夸克、迅雷、百度、123 网盘下载按钮（`shell.openExternal` 打开）。
+
+前端会根据作品名称与标签把接口条目映射到 `GameType`（如血战唐人街 `gtacw`、
+罪恶都市传奇 `gtavcs`），从而复用对应的封面/图标；速通版与手机版分别回退到
+`gtavc_speedrun.webp` 与各移动端图标。接口不可用或返回空数据时，页面自动回退到
+内置离线备用列表并提示可刷新重试。
+
 ## MOD 下载
 
 侧栏的「MOD 下载」页通过 `https://api.miomoe.cn/modx/mods` 获取 GTA ModX 资源，
@@ -236,18 +301,20 @@ GTA ModX 当前提供罪恶都市、圣安地列斯与 GTA III 资源，默认�
 
 ## 更新检测
 
-标题栏版本按钮会自动请求 `https://api.miomoe.cn/modx/mod/xbase_launcher`，读取响应的
-`data.version` 并与当前版本比较。成功结果缓存 24 小时，点击「检查更新」会强制刷新。
-
-MOD 尚未公开时接口会返回 404，面板会显示「未公开 / 暂无云端版本信息」，不弹错误通知，
-也不影响启动器使用。发现新版本时可从面板直接打开：
+标题栏版本按钮会自动并行请求两个来源并取较高版本：
 
 ```text
-https://gtamodx.com/mods/xbase_launcher
+https://api.miomoe.cn/modx/mod/xbase_launcher      # GTAMODX，读取 data.version + data.description
+https://api.github.com/repos/YuiNijika/XBase/releases?per_page=10  # GitHub，取最高 semver
 ```
 
-构建版本由 `package.json` 注入；原生运行时优先使用 `KSM.app.getInfo().version`，
-浏览器预览则回退到构建时版本。
+成功结果缓存 24 小时，点击「检查更新」或卡片内「刷新」会强制刷新。检测到新版本时，
+navbar 版本号悬停（或点击固定）触发卡片，展示当前/云端版本、来源版本、更新内容
+（GitHub Release notes）、以及「刷新更新 / GitHub / GTAMODX」按钮。
+
+仅当两个来源都不可用时才显示「版本接口没有返回有效数据」；MOD 尚未公开时接口返回 404
+会静默跳过，不影响启动器使用。构建版本由 `package.json` 注入；原生运行时优先使用
+`KSM.app.getInfo().version`，浏览器预览则回退到构建时版本。
 
 ## 应用插件
 
@@ -264,7 +331,7 @@ store, window.control, window.manage, log.write, dialog,
 http.request, shell.open, app.xbase
 ```
 
-应用插件 `xbase` 暴露十个命令：
+应用插件 `xbase` 暴露以下命令：
 
 | 命令 | 说明 |
 | --- | --- |
@@ -276,8 +343,14 @@ http.request, shell.open, app.xbase
 | `app.xbase.readImage` | 读取本地封面并转换为 data URL |
 | `app.xbase.pickFile` | 选择 `victory.exe` 或游戏主程序 |
 | `app.xbase.pickFolder` | 选择游戏根目录用于自动识别 |
+| `app.xbase.pickModArchive` | 选择用于导入的 `.zip` 压缩包 |
+| `app.xbase.pickModFile` | 选择用于导入的单文件 MOD |
+| `app.xbase.importMod` | 将文件夹、ZIP 或单文件 MOD 安装到游戏目录 |
 | `app.xbase.loadMenu` | 自动探测 GTA6 进程并注入 XMenuVI |
 | `app.xbase.toggleMaximize` | 切换主窗口最大化 / 还原 |
+| `app.xbase.scanModSource` | 扫描 MOD 目录，返回文件列表与推断的安装目标 |
+| `app.xbase.writeModManifest` | 将编辑后的清单写入 `modx.json` |
+| `app.xbase.packageMod` | 将 MOD 目录打包为 ZIP（依赖系统 `tar.exe`） |
 
 前端只通过 `kasumi-bridge` 调用上述命令。窗口拖动、最小化、关闭与确认框使用框架的
 `window` 与 `dialog` 能力。

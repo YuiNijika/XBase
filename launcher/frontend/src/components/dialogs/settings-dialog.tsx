@@ -2,6 +2,7 @@ import {
   Check,
   Copy,
   Folder,
+  Globe,
   Palette,
   RefreshCw,
   ScrollText,
@@ -11,6 +12,8 @@ import {
 import { useEffect, useState } from "react"
 
 import { AppearanceControls } from "@/components/app/appearance-controls"
+import { BrandIcon, type BrandKind } from "@/components/ui/brand-icon"
+import { openExternalUrl } from "@/lib/runtime"
 import { useAppearance } from "@/lib/use-appearance"
 import type { RuntimeInfo } from "@/lib/types"
 
@@ -27,6 +30,7 @@ type SettingsSectionId =
   | "updates"
   | "folders"
   | "advanced"
+  | "links"
   | "logs"
 
 const SECTIONS: Array<{
@@ -38,7 +42,22 @@ const SECTIONS: Array<{
   { id: "updates", label: "更新", icon: RefreshCw },
   { id: "folders", label: "文件夹", icon: Folder },
   { id: "advanced", label: "高级", icon: Settings2 },
+  { id: "links", label: "项目链接", icon: Globe },
   { id: "logs", label: "日志", icon: ScrollText },
+]
+
+const PROJECT_LINKS: Array<{ label: string; kind: BrandKind; url: string }> = [
+  { label: "GitHub", kind: "github", url: "https://github.com/YuiNijika/XBase" },
+  {
+    label: "GTAMODX",
+    kind: "gtamodx",
+    url: "https://gtamodx.com/mods/xbase_launcher",
+  },
+  {
+    label: "Bilibili",
+    kind: "bilibili",
+    url: "https://space.bilibili.com/435502585",
+  },
 ]
 
 export function SettingsDialog({
@@ -155,7 +174,9 @@ export function SettingsDialog({
                         ? "游戏、数据与缓存目录的配置位置。"
                         : section === "advanced"
                           ? "运行时信息与当前界面状态。"
-                          : "排查问题时可以复制诊断信息。"}
+                          : section === "links"
+                            ? "访问 XBase 的项目主页、下载页与视频频道。"
+                            : "排查问题时可以复制诊断信息。"}
                 </p>
               </div>
             </header>
@@ -277,6 +298,30 @@ export function SettingsDialog({
                     <span className="cb-setting-value">
                       {resolvedMode === "dark" ? "深色" : "浅色"}
                     </span>
+                  </div>
+                </section>
+              ) : null}
+
+              {section === "links" ? (
+                <section className="cb-settings-section">
+                  <h4>项目与社区</h4>
+                  <p className="cb-settings-note">
+                    访问 XBase 的项目主页、下载页与视频频道。
+                  </p>
+                  <div className="cb-settings-links">
+                    {PROJECT_LINKS.map((link) => (
+                      <button
+                        key={link.label}
+                        type="button"
+                        className="cb-button cb-button-ghost cb-settings-link"
+                        onClick={() =>
+                          void openExternalUrl(link.url).catch(() => undefined)
+                        }
+                      >
+                        <BrandIcon kind={link.kind} size={15} />
+                        {link.label}
+                      </button>
+                    ))}
                   </div>
                 </section>
               ) : null}

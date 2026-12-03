@@ -9,13 +9,27 @@ export const GAME_TYPES = [
   "gtav",
   "gtav_de",
   "gtalcs",
+  "gtavcs",
+  "gtacw",
+  "gtaadvance",
   "gtavi_pc_for_xbox",
   "custom",
 ] as const
 
 export type GameType = (typeof GAME_TYPES)[number]
 
-export type GameFamily = "III" | "VC" | "SA" | "IV" | "V" | "LCS" | "VI" | "CUSTOM"
+export type GameFamily =
+  | "III"
+  | "VC"
+  | "SA"
+  | "IV"
+  | "V"
+  | "LCS"
+  | "VCS"
+  | "CW"
+  | "ADVANCE"
+  | "VI"
+  | "CUSTOM"
 
 export interface GameTypeMeta {
   type: GameType
@@ -41,7 +55,7 @@ export const GAME_TYPE_META: Record<GameType, GameTypeMeta> = {
     short: "III",
     family: "III",
     description: "自由城 · 2001",
-    cover: null,
+    cover: `${COVER_ROOT}/gtaiii_de.webp`,
     icon: `${ICON_ROOT}/gta3.ico`,
     executableNames: ["gta3.exe"],
     executableLabel: "gta3.exe",
@@ -54,7 +68,7 @@ export const GAME_TYPE_META: Record<GameType, GameTypeMeta> = {
     short: "III 重置",
     family: "III",
     description: "自由城 · 2001",
-    cover: null,
+    cover: `${COVER_ROOT}/gtaiii_de.webp`,
     icon: `${ICON_ROOT}/gta3.ico`,
     executableNames: ["gta3.exe"],
     executableLabel: "gta3.exe",
@@ -183,10 +197,59 @@ export const GAME_TYPE_META: Record<GameType, GameTypeMeta> = {
     family: "LCS",
     description: "自由城故事 · 2005",
     cover: `${COVER_ROOT}/gtalcs.webp`,
-    icon: `${ICON_ROOT}/rockstar.ico`,
+    icon: `${ICON_ROOT}/gtalcs.webp`,
     executableNames: ["gta-lcs.exe", "gtalcs.exe"],
     executableLabel: "gta-lcs.exe",
     directoryHints: ["liberty city stories", "gtalcs", "gta lcs"],
+    usesVictory: false,
+  },
+  gtavcs: {
+    type: "gtavcs",
+    label: "GTA Vice City Stories",
+    short: "VCS",
+    family: "VCS",
+    description: "罪恶都市传奇 · 1984",
+    cover: `${COVER_ROOT}/gtavcs.webp`,
+    icon: `${ICON_ROOT}/gtavc.ico`,
+    executableNames: ["gta-vcs.exe", "gtavcs.exe"],
+    executableLabel: "gta-vcs.exe",
+    directoryHints: [
+      "vice city stories",
+      "gtavcs",
+      "gta vcs",
+      "罪恶都市传奇",
+    ],
+    usesVictory: false,
+  },
+  gtacw: {
+    type: "gtacw",
+    label: "GTA Chinatown Wars",
+    short: "CW",
+    family: "CW",
+    description: "血战唐人街 · 2009",
+    cover: `${COVER_ROOT}/gta_cw.webp`,
+    icon: `${ICON_ROOT}/rockstar.ico`,
+    executableNames: ["gtacw.exe", "gta-ctw.exe"],
+    executableLabel: "gtacw.exe",
+    directoryHints: [
+      "chinatown wars",
+      "gtacw",
+      "gta cw",
+      "血战唐人街",
+    ],
+    usesVictory: false,
+  },
+  gtaadvance: {
+    type: "gtaadvance",
+    label: "GTA Advance",
+    short: "Advance",
+    family: "ADVANCE",
+    description: "前进 · 2004",
+    cover: `${COVER_ROOT}/gta_advance.webp`,
+    icon: `${ICON_ROOT}/rockstar.ico`,
+    executableNames: ["gtaadvance.exe", "gta-advance.exe"],
+    executableLabel: "gtaadvance.exe",
+    directoryHints: ["gta advance", "gtaadvance", "gta 前进", "前进"],
     usesVictory: false,
   },
   gtavi_pc_for_xbox: {
@@ -234,6 +297,14 @@ export function isGta6Type(type: GameType): boolean {
   return type === "gtavi_pc_for_xbox"
 }
 
+export function isGta5Type(type: GameType): boolean {
+  return type === "gtav" || type === "gtav_de"
+}
+
+export function isUnrealDefinitiveType(type: GameType): boolean {
+  return type === "gtasa_de" || type === "gtaiii_de" || type === "gtavc_de"
+}
+
 export function usesVictoryRuntime(type: GameType): boolean {
   return getGameTypeMeta(type).usesVictory
 }
@@ -276,6 +347,12 @@ function baseTypeForExecutable(executableName: string): GameType | null {
   }
   if (name === "gta-lcs.exe" || name === "gtalcs.exe") {
     return "gtalcs"
+  }
+  if (name === "gta-vcs.exe" || name === "gtavcs.exe") {
+    return "gtavcs"
+  }
+  if (name === "gtacw.exe" || name === "gta-ctw.exe") {
+    return "gtacw"
   }
   if (name === "game_scarlett_master.exe") {
     return "gtavi_pc_for_xbox"
@@ -321,6 +398,9 @@ function withRemasterVariant(type: GameType, remastered: boolean): GameType {
 function baseTypeForDirectory(path: string): GameType | null {
   const normalized = path.toLowerCase()
   const ordered: GameType[] = [
+    "gtavcs",
+    "gtacw",
+    "gtaadvance",
     "gtavc",
     "gtasa",
     "gtalcs",

@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   ArrowRight,
   Download,
-  ExternalLink,
   Eye,
   Heart,
   ImageOff,
@@ -14,6 +13,7 @@ import {
 } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 
+import { BrandIcon } from "@/components/ui/brand-icon"
 import {
   fetchModCatalog,
   MOD_CATEGORIES,
@@ -468,7 +468,7 @@ export function ModsView({
             className="button button-ghost"
             onClick={() => void handleOpenLibrary()}
           >
-            <ExternalLink size={15} aria-hidden="true" />
+            <BrandIcon kind="gtamodx" size={15} />
             GTA ModX
           </button>
         </div>
