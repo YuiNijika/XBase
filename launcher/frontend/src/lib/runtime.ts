@@ -8,6 +8,7 @@ import {
 import { inferGameType, isGta6Type } from "@/lib/game-types"
 import { parentDirectory } from "@/lib/path-utils"
 import type {
+  GameModsSnapshot,
   GameProfile,
   Gta6LaunchConfig,
   RuntimeInfo,
@@ -183,6 +184,43 @@ const XBASE_CONTRACT: KSMExtensionContract = {
           dllPath: { type: "string" },
           timeoutMs: { type: "integer" },
         },
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
+      name: "app.xbase.listMods",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          gamePath: { type: "string" },
+          workingDirectory: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
+      name: "app.xbase.setPluginEnabled",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          gamePath: { type: "string" },
+          workingDirectory: { type: "string" },
+          id: { type: "string" },
+          enabled: { type: "boolean" },
+        },
+        required: ["id"],
         additionalProperties: false,
       },
       result: {
@@ -401,9 +439,7 @@ export async function loadMenu(
   game?: GameProfile,
 ): Promise<XBaseMenuLaunchResult> {
   if (game && !isGta6Type(game.type)) {
-    throw new Error(
-      "XMenu 注入仅支持 GTA VI。三部曲请在游戏内通过 ASI Loader 使用 XMenu。",
-    )
+    throw new Error("当前游戏不支持从启动器加载菜单。")
   }
   return invokeXBase<XBaseMenuLaunchResult>(
     "app.xbase.loadMenu",
@@ -424,6 +460,42 @@ export async function loadMenu(
 
 export async function toggleMaximize(): Promise<XBaseMaximizeResult> {
   return invokeXBase<XBaseMaximizeResult>("app.xbase.toggleMaximize", {})
+}
+
+export async function listGameMods(
+  game: GameProfile,
+): Promise<GameModsSnapshot> {
+  return invokeXBase<GameModsSnapshot>("app.xbase.listMods", {
+    ...(game.gamePath.trim() ? { gamePath: game.gamePath.trim() } : {}),
+    ...(game.workingDirectory.trim()
+      ? { workingDirectory: game.workingDirectory.trim() }
+      : {}),
+  })
+}
+
+export async function setGamePluginEnabled(
+  game: GameProfile,
+  id: string,
+  enabled: boolean,
+): Promise<{ id: string; enabled: boolean }> {
+  return invokeXBase<{ id: string; enabled: boolean }>(
+    "app.xbase.setPluginEnabled",
+    {
+      ...(game.gamePath.trim() ? { gamePath: game.gamePath.trim() } : {}),
+      ...(game.workingDirectory.trim()
+        ? { workingDirectory: game.workingDirectory.trim() }
+        : {}),
+      id,
+      enabled,
+    },
+  )
+}
+
+export async function revealPath(path: string): Promise<void> {
+  if (!initializeKasumiBridge()) {
+    return
+  }
+  await KSM.shell.showInFolder({ path })
 }
 
 export async function pickDirectory(): Promise<string | null> {

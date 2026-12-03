@@ -9,6 +9,10 @@
   "windows": {
     "packageName": "xbase-launcher",
     "version": "0.1.2-rc",
+    "resources": [
+      "victory.exe",
+      "XMenuVI.dll"
+    ],
     "frameworkPlugins": [
       "core",
       "store",

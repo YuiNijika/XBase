@@ -8848,3 +8848,118 @@ a {
     width: min(318px, calc(100vw - 32px));
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Per-game MOD management                                             */
+/* ------------------------------------------------------------------ */
+
+.cb-mods-panel {
+  gap: 16px;
+}
+
+.cb-mods-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cb-mods-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cb-mods-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cb-mods-head h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.cb-mods-head h3 span {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  font-size: 11px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--text) 62%, transparent);
+}
+
+.cb-mod-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cb-mod-row,
+.cb-plugin-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+}
+
+.cb-mod-row > div,
+.cb-plugin-row > div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cb-mod-row strong,
+.cb-plugin-row strong {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.cb-mod-row span,
+.cb-plugin-row span {
+  font-size: 11px;
+  color: color-mix(in srgb, var(--text) 55%, transparent);
+}
+
+.cb-mod-row p,
+.cb-plugin-row p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: color-mix(in srgb, var(--text) 65%, transparent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.cb-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--text) 62%, transparent);
+  cursor: pointer;
+}
+
+.cb-switch input {
+  width: 14px;
+  height: 14px;
+  accent-color: color-mix(in srgb, var(--text) 70%, transparent);
+}

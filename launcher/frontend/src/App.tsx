@@ -495,11 +495,6 @@ export default function App() {
 
   async function handleLoadMenu() {
     if (!activeGame || !isGta6Type(activeGame.type)) {
-      pushNotice(
-        "info",
-        "XMenu 注入仅支持 GTA VI",
-        "三部曲请在游戏内通过 ASI Loader 使用 XMenu，启动器不会向旧版游戏注入 DLL。",
-      )
       return
     }
     if (!hasLaunchPaths(activeGame)) {

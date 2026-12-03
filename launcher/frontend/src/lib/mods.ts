@@ -21,6 +21,7 @@ export const MOD_GAMES = [
   { value: "Grand-Theft-Auto-Vice-City", label: "罪恶都市" },
   { value: "Grand-Theft-Auto-San-Andreas", label: "圣安地列斯" },
   { value: "Grand-Theft-Auto-III", label: "GTA III" },
+  { value: "Grand-Theft-Auto-Liberty-City-Stories", label: "自由城故事" },
 ] as const
 
 export const MOD_PAGE_SIZES = [6, 12, 20] as const

@@ -108,6 +108,37 @@ export interface XBaseMaximizeResult {
   updated: boolean
 }
 
+export interface GameModEntry {
+  id: string
+  name: string
+  version: string
+  author: string
+  description: string
+  path: string
+  hasManifest: boolean
+}
+
+export interface GamePluginEntry {
+  id: string
+  name: string
+  version: string
+  description: string
+  path: string
+  hasManifest: boolean
+  enabled: boolean
+}
+
+export interface GameModsSnapshot {
+  gameRoot: string
+  xbaseDirectory: string
+  xbaseExists: boolean
+  modsDirectory: string
+  pluginsDirectory: string
+  pluginsConfigPath: string
+  mods: GameModEntry[]
+  plugins: GamePluginEntry[]
+}
+
 export interface RuntimeInfo {
   available: boolean
   platform: string

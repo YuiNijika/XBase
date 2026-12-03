@@ -15,3 +15,5 @@ __pycache__/
 .env.*.local
 symbols/
 *.pdb
+victory.exe
+XMenuVI.dll

@@ -12,6 +12,7 @@ import {
 import { useState } from "react"
 
 import { GameCover } from "@/components/games/game-cover"
+import { GameModsPanel } from "@/components/game/game-mods-panel"
 import { LaunchView } from "@/components/launch/launch-view"
 import { defaultWorkingDirectory } from "@/lib/games"
 import {
@@ -60,7 +61,7 @@ type GameViewProps = {
   onNotify: Notify
 }
 
-type DetailTab = "overview" | "config" | "files"
+type DetailTab = "overview" | "config" | "mods" | "files"
 
 function CustomGamePanel({
   game,
@@ -277,8 +278,7 @@ function CustomGamePanel({
             </button>
           </div>
           <p className="cb-panel-note">
-            VIctory 运行时仅用于 GTA6。GTA VI 可以通过本页加载 XMenu；
-            三部曲请使用游戏目录中的 ASI Loader 加载 XMenu，启动器不会向旧版游戏注入 DLL。
+            封面会显示在游戏库与详情页中，支持 PNG、JPEG、WebP 与 GIF。
           </p>
         </div>
       </div>
@@ -466,11 +466,7 @@ function OverviewPanel({
             )}
             {menuLoadedPid ? "XMenu 已加载" : "加载 XMenu"}
           </button>
-        ) : (
-          <p className="cb-overview-note">
-            XMenu 注入仅支持 GTA VI；三部曲使用 ASI 菜单，启动器不会向旧版游戏注入 DLL。
-          </p>
-        )}
+        ) : null}
         {vi ? (
           <button
             type="button"
@@ -622,6 +618,7 @@ export function GameView(props: GameViewProps) {
           [
             ["overview", "概览"],
             ["config", "启动配置"],
+            ["mods", "MOD 管理"],
             ["files", "文件位置"],
           ] as Array<[DetailTab, string]>
         ).map(([id, label]) => (
@@ -670,6 +667,14 @@ export function GameView(props: GameViewProps) {
         ) : (
           <CustomGamePanel {...props} />
         )
+      ) : null}
+
+      {tab === "mods" ? (
+        <GameModsPanel
+          game={game}
+          runtime={props.runtime}
+          onNotify={props.onNotify}
+        />
       ) : null}
 
       {tab === "files" ? <FilesPanel game={game} /> : null}

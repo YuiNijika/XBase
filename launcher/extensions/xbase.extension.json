@@ -184,6 +184,43 @@
       }
     },
     {
+      "name": "app.xbase.listMods",
+      "platforms": ["windows"],
+      "permissions": ["app.xbase"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "gamePath": { "type": "string" },
+          "workingDirectory": { "type": "string" }
+        },
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "app.xbase.setPluginEnabled",
+      "platforms": ["windows"],
+      "permissions": ["app.xbase"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "gamePath": { "type": "string" },
+          "workingDirectory": { "type": "string" },
+          "id": { "type": "string" },
+          "enabled": { "type": "boolean" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
       "name": "app.xbase.toggleMaximize",
       "platforms": ["windows"],
       "permissions": ["app.xbase"],

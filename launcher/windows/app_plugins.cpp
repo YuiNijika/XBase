@@ -35,6 +35,8 @@ constexpr char kPickFileCommand[] = "app.xbase.pickFile";
 constexpr char kPickFolderCommand[] = "app.xbase.pickFolder";
 constexpr char kLoadMenuCommand[] = "app.xbase.loadMenu";
 constexpr char kToggleMaximizeCommand[] = "app.xbase.toggleMaximize";
+constexpr char kListModsCommand[] = "app.xbase.listMods";
+constexpr char kSetPluginEnabledCommand[] = "app.xbase.setPluginEnabled";
 constexpr char kPermission[] = "app.xbase";
 
 std::filesystem::path LauncherDirectory();
@@ -1985,6 +1987,217 @@ Json PickFolder(const KSMPluginContext& context) {
     return Json{{"path", path ? Json(*path) : Json(nullptr)}};
 }
 
+std::filesystem::path ResolveGameRoot(const Json& args) {
+    const std::string working = OptionalStringField(args, "workingDirectory");
+    if (!working.empty()) {
+        return PathFromString(working);
+    }
+    const std::string game = OptionalStringField(args, "gamePath");
+    if (!game.empty()) {
+        return PathFromString(game).parent_path();
+    }
+    throw KSMHostException(
+        "INVALID_ARGS",
+        "gamePath or workingDirectory is required."
+    );
+}
+
+std::string ReadFileText(const std::filesystem::path& path) {
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        return {};
+    }
+    std::ostringstream buffer;
+    buffer << stream.rdbuf();
+    return buffer.str();
+}
+
+std::optional<Json> ParseJsonObject(const std::string& text) {
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    try {
+        Json value = Json::parse(text);
+        if (value.is_object()) {
+            return value;
+        }
+    } catch (...) {
+    }
+    return std::nullopt;
+}
+
+std::string JsonStringField(const Json& value, const char* name) {
+    if (!value.is_object() || !value.contains(name) ||
+        !value.at(name).is_string()) {
+        return {};
+    }
+    return value.at(name).get<std::string>();
+}
+
+std::vector<std::filesystem::path> ListSubdirectories(
+    const std::filesystem::path& directory
+) {
+    std::vector<std::filesystem::path> result;
+    if (!IsExistingDirectory(directory)) {
+        return result;
+    }
+    std::error_code error;
+    std::filesystem::directory_iterator iterator(
+        directory,
+        std::filesystem::directory_options::skip_permission_denied,
+        error
+    );
+    const std::filesystem::directory_iterator end;
+    while (!error && iterator != end) {
+        std::error_code status_error;
+        if (iterator->is_directory(status_error)) {
+            result.push_back(iterator->path());
+        }
+        iterator.increment(error);
+    }
+    std::sort(
+        result.begin(),
+        result.end(),
+        [](const std::filesystem::path& left,
+           const std::filesystem::path& right) {
+            return LowerWide(left.filename().wstring()) <
+                LowerWide(right.filename().wstring());
+        }
+    );
+    return result;
+}
+
+Json ListMods(const Json& args) {
+    const auto game_root = ResolveGameRoot(args);
+    if (!IsExistingDirectory(game_root)) {
+        throw KSMHostException("NOT_FOUND", "游戏目录不存在。");
+    }
+    const auto xbase = game_root / L"XBase";
+    const auto mods_directory = xbase / L"Mods";
+    const auto plugins_directory = xbase / L"Plugins";
+    const auto settings_path = plugins_directory / L"plugins.json";
+
+    Json enabled_settings = Json::object();
+    if (const auto settings = ParseJsonObject(ReadFileText(settings_path))) {
+        const auto enabled = settings->find("enabled");
+        if (enabled != settings->end() && enabled->is_object()) {
+            enabled_settings = *enabled;
+        }
+    }
+
+    Json mods = Json::array();
+    for (const auto& directory : ListSubdirectories(mods_directory)) {
+        const auto manifest = directory / L"package.json";
+        const std::string id = ToUtf8(directory.filename().wstring());
+        std::string name = id;
+        std::string version;
+        std::string author;
+        std::string description;
+        if (const auto parsed = ParseJsonObject(ReadFileText(manifest))) {
+            const std::string parsed_name = JsonStringField(*parsed, "name");
+            if (!parsed_name.empty()) {
+                name = parsed_name;
+            }
+            version = JsonStringField(*parsed, "version");
+            author = JsonStringField(*parsed, "author");
+            description = JsonStringField(*parsed, "description");
+        }
+        mods.push_back(Json{
+            {"id", id},
+            {"name", name},
+            {"version", version},
+            {"author", author},
+            {"description", description},
+            {"path", ToUtf8(directory.wstring())},
+            {"hasManifest", IsExistingFile(manifest)}
+        });
+    }
+
+    Json plugins = Json::array();
+    for (const auto& directory : ListSubdirectories(plugins_directory)) {
+        const auto manifest = directory / L"plugin.json";
+        const std::string folder_id = ToUtf8(directory.filename().wstring());
+        std::string id = folder_id;
+        std::string name = folder_id;
+        std::string version;
+        std::string description;
+        if (const auto parsed = ParseJsonObject(ReadFileText(manifest))) {
+            const std::string manifest_id = JsonStringField(*parsed, "id");
+            if (!manifest_id.empty()) {
+                id = manifest_id;
+            }
+            const std::string manifest_name = JsonStringField(*parsed, "name");
+            if (!manifest_name.empty()) {
+                name = manifest_name;
+            }
+            version = JsonStringField(*parsed, "version");
+            description = JsonStringField(*parsed, "description");
+        }
+        bool enabled = true;
+        const auto enabled_entry = enabled_settings.find(id);
+        if (enabled_entry != enabled_settings.end() &&
+            enabled_entry->is_boolean()) {
+            enabled = enabled_entry->get<bool>();
+        }
+        plugins.push_back(Json{
+            {"id", id},
+            {"name", name},
+            {"version", version},
+            {"description", description},
+            {"path", ToUtf8(directory.wstring())},
+            {"hasManifest", IsExistingFile(manifest)},
+            {"enabled", enabled}
+        });
+    }
+
+    return Json{
+        {"gameRoot", ToUtf8(game_root.wstring())},
+        {"xbaseDirectory", ToUtf8(xbase.wstring())},
+        {"xbaseExists", IsExistingDirectory(xbase)},
+        {"modsDirectory", ToUtf8(mods_directory.wstring())},
+        {"pluginsDirectory", ToUtf8(plugins_directory.wstring())},
+        {"pluginsConfigPath", ToUtf8(settings_path.wstring())},
+        {"mods", std::move(mods)},
+        {"plugins", std::move(plugins)}
+    };
+}
+
+Json SetPluginEnabled(const Json& args) {
+    const auto game_root = ResolveGameRoot(args);
+    const std::string id = StringField(args, "id");
+    const bool enabled = OptionalBoolField(args, "enabled", true);
+    const auto plugins_directory = game_root / L"XBase" / L"Plugins";
+    if (!IsExistingDirectory(plugins_directory / ToWide(id))) {
+        throw KSMHostException("NOT_FOUND", "插件目录不存在：" + id);
+    }
+    const auto settings_path = plugins_directory / L"plugins.json";
+    Json settings = Json::object();
+    if (const auto parsed = ParseJsonObject(ReadFileText(settings_path))) {
+        settings = *parsed;
+    }
+    if (!settings.contains("schema")) {
+        settings["schema"] = 1;
+    }
+    if (!settings.contains("enabled") || !settings["enabled"].is_object()) {
+        settings["enabled"] = Json::object();
+    }
+    settings["enabled"][id] = enabled;
+    std::ofstream stream(settings_path, std::ios::binary | std::ios::trunc);
+    if (!stream) {
+        throw KSMHostException(
+            "IO_ERROR",
+            "无法写入 XBase/Plugins/plugins.json。"
+        );
+    }
+    stream << settings.dump(2);
+    stream.close();
+    return Json{
+        {"id", id},
+        {"enabled", enabled},
+        {"configPath", ToUtf8(settings_path.wstring())}
+    };
+}
+
 } // namespace
 
 class XBasePlugin final : public KSMPlugin {
@@ -2013,7 +2226,9 @@ public:
             kPickFileCommand,
             kPickFolderCommand,
             kLoadMenuCommand,
-            kToggleMaximizeCommand
+            kToggleMaximizeCommand,
+            kListModsCommand,
+            kSetPluginEnabledCommand
         };
         return commands;
     }
@@ -2098,6 +2313,41 @@ public:
             }
             return true;
         }
+        if (command == kListModsCommand) {
+            const bool has_game_path =
+                args.contains("gamePath") &&
+                args.at("gamePath").is_string() &&
+                !args.at("gamePath").get<std::string>().empty();
+            const bool has_working_directory =
+                args.contains("workingDirectory") &&
+                args.at("workingDirectory").is_string() &&
+                !args.at("workingDirectory").get<std::string>().empty();
+            return has_game_path || has_working_directory;
+        }
+        if (command == kSetPluginEnabledCommand) {
+            if (
+                !args.contains("id") ||
+                !args.at("id").is_string() ||
+                args.at("id").get<std::string>().empty()
+            ) {
+                return false;
+            }
+            if (
+                args.contains("enabled") &&
+                !args.at("enabled").is_boolean()
+            ) {
+                return false;
+            }
+            const bool has_game_path =
+                args.contains("gamePath") &&
+                args.at("gamePath").is_string() &&
+                !args.at("gamePath").get<std::string>().empty();
+            const bool has_working_directory =
+                args.contains("workingDirectory") &&
+                args.at("workingDirectory").is_string() &&
+                !args.at("workingDirectory").get<std::string>().empty();
+            return has_game_path || has_working_directory;
+        }
         if (command == kInspectCommand || command == kLaunchCommand) {
             if (
                 !args.contains("gamePath") ||
@@ -2175,6 +2425,12 @@ public:
         }
         if (command == kToggleMaximizeCommand) {
             return ToggleMaximize(context);
+        }
+        if (command == kListModsCommand) {
+            return ListMods(args);
+        }
+        if (command == kSetPluginEnabledCommand) {
+            return SetPluginEnabled(args);
         }
         throw KSMHostException(
             "NOT_SUPPORTED",

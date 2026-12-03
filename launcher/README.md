@@ -41,14 +41,13 @@ React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能
 - 自定义游戏：直接启动任意 `.exe`，可配置工作目录、启动参数与本地封面。
 - 启动链校验：检查运行时、游戏主程序、工作目录和文件名。
 - 渲染分控：独立选择 FSR3 / DLSS、升频模式、DLSS 插帧倍率与 Series S 目标规格。
-- MOD 下载：通过 Kasumi `http.request` 读取 GTA ModX 列表，支持分类、作品筛选和分页。
+- MOD 管理：游戏详情页读取该游戏的 `XBase/Mods` 与 `XBase/Plugins`，可启停 XPlugins、打开目录；在线 MOD 库支持分类、作品筛选和分页。
 - 更新检测：读取 GTAMODX 的 `data.version`，24 小时缓存，接口未公开时静默降级。
 - 原生启动：通过 `CreateProcessW` 注入 `VICTORY_*` 环境变量并拉起 VIctory。
-- XMenu 加载：GTA VI 自动探测游戏进程 PID 并注入 `XMenuVI.dll`；三部曲使用
-  ASI Loader 加载 `XMenuIII/VC/SA.asi`，启动器不会向旧版游戏注入 DLL。
+- XMenu 加载：GTA VI 自动探测游戏进程 PID 并注入 `XMenuVI.dll`。
 - 配置持久化：通过 Kasumi `store` 保存，加载时兼容旧版 G2M 配置键。
-- 账号登录：通过 `GET /xbase/oauth` 获取固定的客户端标识与端点，使用 PKCE
-  完成浏览器授权、换取令牌并读取账号资料。
+- 账号登录：优先读取 `GET /xbase/oauth` 的客户端标识与端点，失败时使用内置公开配置；使用 PKCE 完成浏览器授权、换取令牌并读取账号资料。
+- 开发资源：`windows.resources` 会把 `victory.exe`、`XMenuVI.dll` 复制到开发、构建与打包输出目录；这两个文件不入库。
 - 自绘窗口：无原生标题栏，支持拖动、双击最大化、还原与关闭。
 - 浏览器降级：普通浏览器中不调用原生命令，只保留界面与本地存储。
 
