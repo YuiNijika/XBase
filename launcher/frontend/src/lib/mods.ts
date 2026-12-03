@@ -64,6 +64,15 @@ export type ModCatalogPage = {
   pagination: ModCatalogPagination
 }
 
+export type ModSearchResult = {
+  title: string
+  url: string
+  slug: string
+  coverImage: string | null
+  summary: string
+  game: string | null
+}
+
 export type ModCatalogQuery = {
   page: number
   limit: number
@@ -178,6 +187,70 @@ function parseResponseBody(body: unknown): unknown {
   throw new Error("MOD 接口返回了无法解析的响应。")
 }
 
+function responseText(body: unknown): string {
+  if (typeof body === "string") {
+    return body
+  }
+  if (body && typeof body === "object") {
+    const payload = body as Record<string, unknown>
+    if (payload.kind === "text" && typeof payload.text === "string") {
+      return payload.text
+    }
+    if (payload.kind === "json") {
+      return JSON.stringify(payload.value)
+    }
+  }
+  throw new Error("搜索接口返回了无法解析的响应。")
+}
+
+function parseSearchResults(html: string): ModSearchResult[] {
+  const document = new DOMParser().parseFromString(html, "text/html")
+  const results: ModSearchResult[] = []
+  const seen = new Set<string>()
+
+  for (const anchor of document.querySelectorAll<HTMLAnchorElement>(
+    'a[href^="/mods/"]',
+  )) {
+    const href = anchor.getAttribute("href")?.trim() ?? ""
+    if (!href || href === "/mods" || seen.has(href)) {
+      continue
+    }
+    const title =
+      anchor.querySelector("h3")?.textContent?.trim() ||
+      anchor.querySelector("img[alt]")?.getAttribute("alt")?.trim() ||
+      ""
+    if (!title) {
+      continue
+    }
+    const summary =
+      anchor.querySelector("p")?.textContent?.trim() ?? ""
+    const cover =
+      anchor.querySelector("img[src]")?.getAttribute("src") ?? null
+    const game =
+      Array.from(anchor.querySelectorAll("img[alt]"))
+        .map((image) => image.getAttribute("alt")?.trim() ?? "")
+        .find(
+          (name) =>
+            name !== title &&
+            /GTA|圣安地列斯|罪恶都市|Vice City|San Andreas/i.test(name),
+        ) ?? null
+    results.push({
+      title,
+      url: new URL(href, MOD_SITE_URL).href,
+      slug: href.replace(/^\/mods\//, ""),
+      coverImage: cover ? new URL(cover, MOD_SITE_URL).href : null,
+      summary,
+      game,
+    })
+    seen.add(href)
+    if (results.length >= 24) {
+      break
+    }
+  }
+
+  return results
+}
+
 function queryString(query: ModCatalogQuery): string {
   const params = new URLSearchParams({
     page: String(query.page),
@@ -217,6 +290,35 @@ export async function fetchModCatalog(
   return normalizePayload(parseResponseBody(response.body))
 }
 
+export async function searchMods(query: string): Promise<ModSearchResult[]> {
+  const trimmed = query.trim()
+  if (!trimmed) {
+    return []
+  }
+  const path = `/search/mods?q=${encodeURIComponent(trimmed)}`
+  let html: string
+  if (!initializeKasumiBridge()) {
+    const response = await fetch(`/gtamodx${path}`, {
+      headers: { Accept: "text/html" },
+    })
+    if (!response.ok) {
+      throw new Error(`MOD 搜索请求失败（HTTP ${response.status}）。`)
+    }
+    html = await response.text()
+  } else {
+    const response = await KSM.http.request({
+      url: `${MOD_SITE_URL}${path}`,
+      method: "GET",
+      timeoutMs: 20000,
+    })
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`MOD 搜索请求失败（HTTP ${response.status}）。`)
+    }
+    html = responseText(response.body)
+  }
+  return parseSearchResults(html)
+}
+
 export function modPageUrl(item: ModCatalogItem): string | null {
   const slug = item.slug || item.shortId
   return slug ? `${MOD_SITE_URL}/mods/${encodeURIComponent(slug)}` : null
@@ -239,6 +341,12 @@ export async function openModPage(item: ModCatalogItem): Promise<void> {
     throw new Error("这个 MOD 没有可打开的详情地址。")
   }
   await openUrl(url)
+}
+
+export async function openModSearchResult(
+  item: ModSearchResult,
+): Promise<void> {
+  await openUrl(item.url)
 }
 
 export async function openModLibrary(): Promise<void> {

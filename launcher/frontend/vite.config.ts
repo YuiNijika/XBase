@@ -12,6 +12,7 @@ const packageJson = JSON.parse(
 
 export default defineConfig({
   root: frontendRoot,
+  publicDir: path.join(frontendRoot, '..', 'assets'),
   plugins: [react()],
   define: {
     __APP_VERSION__: JSON.stringify(packageJson.version ?? '0.0.0')
@@ -29,6 +30,11 @@ export default defineConfig({
       '/modx': {
         target: 'https://api.miomoe.cn',
         changeOrigin: true
+      },
+      '/gtamodx': {
+        target: 'https://gtamodx.com',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/gtamodx/, '')
       }
     }
   },

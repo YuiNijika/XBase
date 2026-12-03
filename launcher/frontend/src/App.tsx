@@ -1,24 +1,46 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { Sidebar, type AppPage } from "@/components/app/sidebar"
-import { TitleBar } from "@/components/app/title-bar"
-import { LaunchView } from "@/components/launch/launch-view"
+import { WindowBar } from "@/components/app/window-bar"
+import { AddGameDialog } from "@/components/dialogs/add-game-dialog"
+import { LoginDialog } from "@/components/dialogs/login-dialog"
+import { SettingsDialog } from "@/components/dialogs/settings-dialog"
+import { GameView } from "@/components/game/game-view"
+import { HomeView } from "@/components/home/home-view"
+import { LibraryView } from "@/components/library/library-view"
 import { ModsView } from "@/components/mods/mods-view"
 import { Notice } from "@/components/ui/notice"
 import {
+  addGame,
   DEFAULT_GTA6_GAME,
   DEFAULT_GTA6_RUNTIME,
   defaultGameLibrary,
   loadGameLibrary,
+  removeGame,
   saveGameLibrary,
+  updateGame,
 } from "@/lib/games"
+import {
+  isGta6Type,
+  usesVictoryRuntime,
+} from "@/lib/game-types"
+import {
+  clearAuthSession,
+  completeOAuthLogin,
+  isOAuthCallbackUrl,
+  loadAuthSession,
+  type AuthSession,
+} from "@/lib/auth"
 import {
   confirmAction,
   formatError,
+  getPendingDeepLink,
   getRuntimeInfo,
   inspectGame,
+  isKasumiRuntime,
   launchGameProfile,
   loadMenu,
+  onDeepLinkReceived,
 } from "@/lib/runtime"
 import type {
   AppNotice,
@@ -44,25 +66,30 @@ const INITIAL_INSPECTION: InspectionState = {
   configKey: "",
 }
 
-function selectGta6Game(library: GameLibrary): GameProfile {
-  return library.games.find((game) => game.gta6) ?? DEFAULT_GTA6_GAME
-}
-
 function gameConfigKey(game: GameProfile | null): string {
   if (!game) {
     return ""
   }
   return JSON.stringify({
+    type: game.type,
     gamePath: game.gamePath,
     workingDirectory: game.workingDirectory,
-    gta6: game.gta6,
+    victorySource: game.gta6?.victorySource ?? "",
+    victoryPath: game.gta6?.victoryPath ?? "",
+    dataDirectory: game.gta6?.dataDirectory ?? "",
+    cacheDirectory: game.gta6?.cacheDirectory ?? "",
   })
 }
 
 function hasLaunchPaths(game: GameProfile): boolean {
+  if (!game.gamePath.trim()) {
+    return false
+  }
+  if (!usesVictoryRuntime(game.type)) {
+    return true
+  }
   return Boolean(
-    game.gamePath.trim() &&
-      game.gta6 &&
+    game.gta6 &&
       (game.gta6.victorySource !== "custom" ||
         game.gta6.victoryPath.trim()),
   )
@@ -73,7 +100,7 @@ function noticeId(): string {
 }
 
 export default function App() {
-  const [activePage, setActivePage] = useState<AppPage>("launch")
+  const [page, setPage] = useState<AppPage>("home")
   const [library, setLibrary] = useState<GameLibrary>(defaultGameLibrary)
   const [savedLibrary, setSavedLibrary] =
     useState<GameLibrary>(defaultGameLibrary)
@@ -83,20 +110,33 @@ export default function App() {
   const [saving, setSaving] = useState(false)
   const [launching, setLaunching] = useState(false)
   const [lastLaunchPid, setLastLaunchPid] = useState<number | null>(null)
+  const [lastLaunchGameId, setLastLaunchGameId] = useState<string | null>(null)
   const [menuLoading, setMenuLoading] = useState(false)
   const [menuLoadedPid, setMenuLoadedPid] = useState<number | null>(null)
   const [notice, setNotice] = useState<AppNotice | null>(null)
+  const [modQuery, setModQuery] = useState("")
+  const [modSearch, setModSearch] = useState({ query: "", token: 0 })
+  const [addGameOpen, setAddGameOpen] = useState(false)
+  const [loginOpen, setLoginOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [session, setSession] = useState<AuthSession | null>(loadAuthSession)
   const mainRef = useRef<HTMLElement | null>(null)
+  const handledDeepLinks = useRef<Set<string>>(new Set())
 
-  const activeGame = library.games[0] ?? null
+  const activeGame =
+    library.games.find((game) => game.id === library.activeGameId) ??
+    library.games[0] ??
+    null
 
   const dirty = useMemo(
-    () => JSON.stringify(library.games) !== JSON.stringify(savedLibrary.games),
+    () =>
+      JSON.stringify(library.games) !== JSON.stringify(savedLibrary.games),
     [library.games, savedLibrary.games],
   )
   const inspectionFresh =
     inspection.configKey !== "" &&
     inspection.configKey === gameConfigKey(activeGame)
+  const activeGameConfigKey = gameConfigKey(activeGame)
 
   const pushNotice = useCallback(
     (tone: AppNotice["tone"], title: string, message?: string) => {
@@ -107,6 +147,20 @@ export default function App() {
 
   const dismissNotice = useCallback(() => setNotice(null), [])
 
+  function handleSearchMods(value: string) {
+    const query = value.trim()
+    setModQuery(value)
+    setModSearch({ query, token: Date.now() })
+    if (query || page === "mods") {
+      setPage("mods")
+    }
+  }
+
+  function clearModSearch() {
+    setModQuery("")
+    setModSearch({ query: "", token: Date.now() })
+  }
+
   useEffect(() => {
     let active = true
 
@@ -116,18 +170,14 @@ export default function App() {
         loaded = await loadGameLibrary()
       } catch (error) {
         if (active) {
-          pushNotice("error", "读取 GTA6 配置失败", formatError(error))
+          pushNotice("error", "读取游戏库失败", formatError(error))
         }
       }
       if (!active) {
         return
       }
-      const single: GameLibrary = {
-        version: 2,
-        games: [selectGta6Game(loaded)],
-      }
-      setLibrary(single)
-      setSavedLibrary(single)
+      setLibrary(loaded)
+      setSavedLibrary(loaded)
 
       let info: RuntimeInfo
       try {
@@ -147,9 +197,6 @@ export default function App() {
         return
       }
       setRuntime(info)
-      if (!info.available) {
-        return
-      }
     }
 
     void boot()
@@ -159,13 +206,77 @@ export default function App() {
   }, [pushNotice])
 
   useEffect(() => {
+    if (!isKasumiRuntime()) {
+      return
+    }
+    let active = true
+    let busy = false
+
+    async function completeFromUrl(url: string, silent = false) {
+      if (!active || busy || !isOAuthCallbackUrl(url)) {
+        return
+      }
+      if (handledDeepLinks.current.has(url)) {
+        return
+      }
+      handledDeepLinks.current.add(url)
+      busy = true
+      if (!silent) {
+        setLoginOpen(true)
+      }
+      try {
+        const next = await completeOAuthLogin(url)
+        if (!active) {
+          return
+        }
+        setSession(next)
+        setLoginOpen(false)
+        pushNotice("success", "登录成功", next.user.name || next.user.id)
+      } catch (error) {
+        handledDeepLinks.current.delete(url)
+        if (!active) {
+          return
+        }
+        if (silent) {
+          return
+        }
+        pushNotice("error", "登录未完成", formatError(error))
+        setLoginOpen(true)
+      } finally {
+        busy = false
+      }
+    }
+
+    void getPendingDeepLink()
+      .then((url) => {
+        if (url) {
+          void completeFromUrl(url, true)
+        }
+      })
+      .catch(() => undefined)
+    const unsubscribe = onDeepLinkReceived((url) => {
+      void completeFromUrl(url)
+    })
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }, [pushNotice])
+
+  useEffect(() => {
     mainRef.current?.scrollTo({ top: 0 })
-  }, [activePage])
+  }, [page, library.activeGameId])
+
+  useEffect(() => {
+    if (page === "game" && !activeGame) {
+      setPage("library")
+    }
+  }, [activeGame, page])
 
   const inspectTarget = useCallback(
     async (game: GameProfile): Promise<XBaseInspection | null> => {
       const key = gameConfigKey(game)
-      if (!hasLaunchPaths(game)) {
+      if (!isGta6Type(game.type) || !hasLaunchPaths(game)) {
         setInspection({
           status: "idle",
           data: null,
@@ -213,38 +324,224 @@ export default function App() {
       }
       return
     }
+    if (!isGta6Type(activeGame.type)) {
+      return
+    }
     void inspectTarget(activeGame)
-  }, [activeGame?.id, inspectTarget, runtime.available])
+  }, [activeGame?.id, activeGameConfigKey, inspectTarget, runtime.available])
+
+  function patchGame(id: string, patch: Partial<GameProfile>) {
+    setLibrary((current) => updateGame(current, id, patch))
+  }
 
   function patchActiveGame(patch: Partial<GameProfile>) {
-    setLibrary((current) => ({
-      ...current,
-      games: current.games.map((game) => ({
-        ...game,
-        ...patch,
-      })),
-    }))
+    if (activeGame) {
+      patchGame(activeGame.id, patch)
+    }
   }
 
   function patchGta6Runtime(
     patch: Partial<NonNullable<GameProfile["gta6"]>>,
   ) {
+    if (!activeGame) {
+      return
+    }
     setLibrary((current) => ({
       ...current,
       games: current.games.map((game) =>
-        game.gta6
-          ? { ...game, gta6: { ...game.gta6, ...patch } }
+        game.id === activeGame.id && game.gta6
+          ? { ...game, gta6: { ...game.gta6, ...patch }, updatedAt: Date.now() }
           : game,
       ),
     }))
   }
 
-  async function handleInspect() {
-    if (!activeGame) {
+  function openGame(id: string) {
+    setLibrary((current) => ({ ...current, activeGameId: id }))
+    setPage("game")
+  }
+
+  function selectPage(next: AppPage) {
+    setPage(next)
+  }
+
+  function handleLogout() {
+    clearAuthSession()
+    setSession(null)
+  }
+
+  async function handleSave() {
+    if (saving || !activeGame) {
+      return
+    }
+    setSaving(true)
+    try {
+      const saved = await saveGameLibrary(library)
+      setLibrary(saved)
+      setSavedLibrary(saved)
+      const current =
+        saved.games.find((game) => game.id === saved.activeGameId) ??
+        saved.games[0]
+      if (runtime.available && current && isGta6Type(current.type)) {
+        await inspectTarget(current)
+      }
+      pushNotice("success", "配置已保存", "下次启动会使用新的参数。")
+    } catch (error) {
+      pushNotice("error", "保存配置失败", formatError(error))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleReset() {
+    if (!activeGame || !isGta6Type(activeGame.type)) {
+      return
+    }
+    const confirmed = await confirmAction(
+      "恢复默认配置",
+      `将把 ${activeGame.name} 的主程序与渲染档位恢复为默认值，并切换回启动器内置的 VIctory。`,
+    )
+    if (!confirmed) {
+      return
+    }
+    setLibrary((current) => ({
+      ...current,
+      games: current.games.map((game) =>
+        game.id === activeGame.id
+          ? {
+              ...game,
+              gamePath: DEFAULT_GTA6_GAME.gamePath,
+              workingDirectory: DEFAULT_GTA6_GAME.workingDirectory,
+              gta6: { ...DEFAULT_GTA6_RUNTIME },
+              updatedAt: Date.now(),
+            }
+          : game,
+      ),
+    }))
+    pushNotice("info", "已恢复默认值", "点击保存配置后才会写入存储。")
+  }
+
+  async function handleLaunch(target?: GameProfile) {
+    const game =
+      target ??
+      library.games.find((item) => item.id === library.activeGameId) ??
+      library.games[0]
+    if (!game) {
+      return
+    }
+    if (!hasLaunchPaths(game)) {
+      pushNotice("info", "还没有启动路径", "请先选择游戏主程序。")
+      return
+    }
+    if (!runtime.available) {
+      pushNotice("info", "当前是浏览器预览", "请在 Windows 宿主中启动游戏。")
+      return
+    }
+    if (launching) {
+      return
+    }
+    setLaunching(true)
+    setLibrary((current) => ({ ...current, activeGameId: game.id }))
+    try {
+      const saved = await saveGameLibrary({
+        ...library,
+        activeGameId: game.id,
+      })
+      setLibrary(saved)
+      setSavedLibrary(saved)
+      const current =
+        saved.games.find((item) => item.id === game.id) ?? game
+
+      if (isGta6Type(current.type)) {
+        const data = await inspectTarget(current)
+        if (!data?.ready) {
+          pushNotice(
+            "error",
+            "无法启动 GTA6",
+            "启动路径未通过校验，请先补全配置。",
+          )
+          return
+        }
+      }
+
+      const result = await launchGameProfile(current)
+      setLastLaunchPid(result.pid)
+      setLastLaunchGameId(current.id)
+      setMenuLoadedPid(null)
+      if (isGta6Type(current.type)) {
+        const runtimeConfig = current.gta6
+        const frameLabel =
+          runtimeConfig?.profile === "fsr"
+            ? "FSR3 · 2×"
+            : `DLSS · ${runtimeConfig?.frameGen ?? 2}×`
+        pushNotice(
+          "success",
+          "GTA6 已交给 VIctory",
+          `进程 PID ${result.pid} · ${frameLabel}`,
+        )
+      } else {
+        pushNotice(
+          "success",
+          `${current.name} 已启动`,
+          `进程 PID ${result.pid}`,
+        )
+      }
+    } catch (error) {
+      pushNotice("error", `启动 ${game.name} 失败`, formatError(error))
+    } finally {
+      setLaunching(false)
+    }
+  }
+
+  async function handleLoadMenu() {
+    if (!activeGame || !isGta6Type(activeGame.type)) {
+      pushNotice(
+        "info",
+        "XMenu 注入仅支持 GTA VI",
+        "三部曲请在游戏内通过 ASI Loader 使用 XMenu，启动器不会向旧版游戏注入 DLL。",
+      )
       return
     }
     if (!hasLaunchPaths(activeGame)) {
-      pushNotice("info", "还没有启动路径", "请先选择游戏根目录自动识别。")
+      pushNotice("info", "还没有启动路径", "请先选择游戏主程序。")
+      return
+    }
+    if (!runtime.available) {
+      pushNotice("info", "当前是浏览器预览", "请在 Windows 宿主中加载修改器。")
+      return
+    }
+    if (menuLoading) {
+      return
+    }
+    setMenuLoadedPid(null)
+    setMenuLoading(true)
+    try {
+      const pid =
+        lastLaunchGameId === activeGame.id && lastLaunchPid
+          ? lastLaunchPid
+          : undefined
+      const result = await loadMenu(pid, activeGame)
+      setMenuLoadedPid(result.pid)
+      setLastLaunchPid(result.pid)
+      setLastLaunchGameId(activeGame.id)
+      pushNotice(
+        "success",
+        result.alreadyLoaded ? "XMenu 已在运行" : "XMenu 已加载",
+        `PID ${result.pid} · 游戏内按 M 打开，Esc 关闭。`,
+      )
+    } catch (error) {
+      pushNotice("error", "加载修改器失败", formatError(error))
+    } finally {
+      setMenuLoading(false)
+    }
+  }
+
+  async function handleInspect() {
+    if (!activeGame || !isGta6Type(activeGame.type)) {
+      return
+    }
+    if (!hasLaunchPaths(activeGame)) {
+      pushNotice("info", "还没有启动路径", "请先选择游戏目录自动识别。")
       return
     }
     if (!runtime.available) {
@@ -259,137 +556,41 @@ export default function App() {
     }
   }
 
-  async function handleSave() {
-    if (saving || !activeGame) {
-      return
-    }
-    setSaving(true)
+  async function handleAddGame(game: GameProfile) {
+    const next = addGame(library, game)
+    setAddGameOpen(false)
+    setLibrary(next)
+    setPage("game")
     try {
-      const saved = await saveGameLibrary(library)
+      const saved = await saveGameLibrary(next)
       setLibrary(saved)
       setSavedLibrary(saved)
-      const current = saved.games[0]
-      if (runtime.available && current) {
-        await inspectTarget(current)
-      }
-      pushNotice("success", "配置已保存", "下次启动 GTA6 时会使用新的参数。")
+      pushNotice("success", "已添加游戏", `${game.name} 已加入游戏库。`)
     } catch (error) {
-      pushNotice("error", "保存配置失败", formatError(error))
-    } finally {
-      setSaving(false)
+      pushNotice("error", "保存游戏库失败", formatError(error))
     }
   }
 
-  async function handleReset() {
-    if (!activeGame) {
-      return
-    }
+  async function handleRemoveGame(game: GameProfile) {
     const confirmed = await confirmAction(
-      "恢复默认配置",
-      "将把 GTA6 主程序与渲染档位恢复为默认值，并切换回启动器内置的 VIctory。",
+      "移除游戏",
+      `将从游戏库移除 ${game.name}，不会删除游戏文件。`,
     )
     if (!confirmed) {
       return
     }
-    setLibrary((current) => ({
-      ...current,
-      games: current.games.map((game) => ({
-        ...game,
-        gamePath: DEFAULT_GTA6_GAME.gamePath,
-        workingDirectory: DEFAULT_GTA6_GAME.workingDirectory,
-        gta6: { ...DEFAULT_GTA6_RUNTIME },
-      })),
-    }))
-    pushNotice("info", "已恢复默认值", "点击保存配置后才会写入存储。")
-  }
-
-  async function handleLaunch() {
-    if (!activeGame) {
-      return
-    }
-    if (!hasLaunchPaths(activeGame)) {
-      pushNotice("info", "还没有启动路径", "请先选择游戏根目录自动识别。")
-      return
-    }
-    if (!runtime.available) {
-      pushNotice("info", "当前是浏览器预览", "请在 Windows 宿主中启动游戏。")
-      return
-    }
-    if (launching) {
-      return
-    }
-    setLaunching(true)
+    const next = removeGame(library, game.id)
+    setLibrary(next)
     try {
-      const saved = await saveGameLibrary(library)
+      const saved = await saveGameLibrary(next)
       setLibrary(saved)
       setSavedLibrary(saved)
-      const current = saved.games[0]
-      if (!current) {
-        throw new Error("GTA6 配置不可用。")
+      if (page === "game") {
+        setPage("library")
       }
-      const data = await inspectTarget(current)
-      if (!data?.ready) {
-        pushNotice(
-          "error",
-          "无法启动 GTA6",
-          "启动路径未通过校验，请先补全配置。",
-        )
-        return
-      }
-      const result = await launchGameProfile(current)
-      setLastLaunchPid(result.pid)
-      setMenuLoadedPid(null)
-      const runtimeConfig = current.gta6
-      const frameLabel =
-        runtimeConfig?.profile === "fsr"
-          ? "FSR3 · 2×"
-          : `DLSS · ${runtimeConfig?.frameGen ?? 2}×`
-      const upscaleLabel =
-        runtimeConfig?.dlssMode === "off"
-          ? "关闭升频"
-          : `${(runtimeConfig?.dlssMode ?? "balanced").toUpperCase()} 升频`
-      pushNotice(
-        "success",
-        "GTA6 已交给 VIctory",
-        `进程 PID ${result.pid} · ${frameLabel} · ${upscaleLabel}`,
-      )
+      pushNotice("info", "已移除游戏", `${game.name} 已从游戏库移除。`)
     } catch (error) {
-      pushNotice("error", "启动 GTA6 失败", formatError(error))
-    } finally {
-      setLaunching(false)
-    }
-  }
-
-  async function handleLoadMenu() {
-    if (!activeGame) {
-      return
-    }
-    if (!hasLaunchPaths(activeGame)) {
-      pushNotice("info", "还没有启动路径", "请先选择游戏根目录自动识别。")
-      return
-    }
-    if (!runtime.available) {
-      pushNotice("info", "当前是浏览器预览", "请在 Windows 宿主中加载修改器。")
-      return
-    }
-    if (menuLoading) {
-      return
-    }
-    setMenuLoadedPid(null)
-    setMenuLoading(true)
-    try {
-      const result = await loadMenu(lastLaunchPid ?? undefined, activeGame)
-      setMenuLoadedPid(result.pid)
-      setLastLaunchPid(result.pid)
-      pushNotice(
-        "success",
-        result.alreadyLoaded ? "XMenu 已在运行" : "XMenu 已加载",
-        `PID ${result.pid} · 游戏内按 M 打开，Esc 关闭。`,
-      )
-    } catch (error) {
-      pushNotice("error", "加载修改器失败", formatError(error))
-    } finally {
-      setMenuLoading(false)
+      pushNotice("error", "保存游戏库失败", formatError(error))
     }
   }
 
@@ -399,55 +600,112 @@ export default function App() {
         跳到主要内容
       </a>
 
-      <div className="app-shell">
-        <TitleBar
-          game={activeGame}
+      <div className="cb-app">
+        <WindowBar
           appVersion={runtime.appVersion}
           runtimeAvailable={runtime.available}
           onError={(message) => pushNotice("error", "窗口操作失败", message)}
         />
 
-        <div className="app-body">
+        <div className="cb-shell">
           <Sidebar
-            game={activeGame}
-            runtimeAvailable={runtime.available}
-            activePage={activePage}
-            onSelect={setActivePage}
+            games={library.games}
+            activeGameId={library.activeGameId}
+            page={page}
+            user={session?.user ?? null}
+            onSelectPage={selectPage}
+            onSelectGame={openGame}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onLogin={() => setLoginOpen(true)}
+            onLogout={handleLogout}
           />
 
-          <main
-            id="main-content"
-            ref={mainRef}
-            className="app-main"
-            tabIndex={-1}
-          >
-            <div className="app-content">
-              {activePage === "mods" ? (
-                <ModsView onNotify={pushNotice} />
-              ) : (
-                <LaunchView
-                  game={activeGame}
-                  inspection={inspection}
-                  inspectionFresh={inspectionFresh}
-                  runtime={runtime}
-                  dirty={dirty}
-                  saving={saving}
-                  launching={launching}
-                  menuLoading={menuLoading}
-                  menuLoadedPid={menuLoadedPid}
-                  onLaunch={() => void handleLaunch()}
-                  onLoadMenu={() => void handleLoadMenu()}
-                  onInspect={() => void handleInspect()}
-                  onSave={() => void handleSave()}
-                  onReset={() => void handleReset()}
-                  onPatchGame={patchActiveGame}
-                  onPatchGta6={patchGta6Runtime}
-                  onNotify={pushNotice}
-                />
-              )}
-            </div>
-          </main>
+          <div className="cb-stage">
+            <main id="main-content" ref={mainRef} className="cb-main" tabIndex={-1}>
+              <div className="cb-main-inner">
+                {page === "home" ? (
+                  <HomeView
+                    games={library.games}
+                    activeGameId={library.activeGameId}
+                    onOpenGame={openGame}
+                    onOpenLibrary={() => setPage("library")}
+                    onAddGame={() => setAddGameOpen(true)}
+                    onLaunch={(game) => void handleLaunch(game)}
+                  />
+                ) : null}
+
+                {page === "library" ? (
+                  <LibraryView
+                    games={library.games}
+                    activeGameId={library.activeGameId}
+                    onOpenGame={openGame}
+                    onAddGame={() => setAddGameOpen(true)}
+                    onLaunch={(game) => void handleLaunch(game)}
+                    onRemove={(game) => void handleRemoveGame(game)}
+                  />
+                ) : null}
+
+                {page === "mods" ? (
+                  <ModsView
+                    search={modSearch}
+                    onClearSearch={clearModSearch}
+                    onNotify={pushNotice}
+                    onSearch={handleSearchMods}
+                    searchValue={modQuery}
+                  />
+                ) : null}
+
+                {page === "game" && activeGame ? (
+                  <GameView
+                    game={activeGame}
+                    inspection={inspection}
+                    inspectionFresh={inspectionFresh}
+                    runtime={runtime}
+                    dirty={dirty}
+                    saving={saving}
+                    launching={launching}
+                    menuLoading={menuLoading}
+                    menuLoadedPid={menuLoadedPid}
+                    onBack={() => setPage("library")}
+                    onLaunch={() => void handleLaunch()}
+                    onLoadMenu={() => void handleLoadMenu()}
+                    onInspect={() => void handleInspect()}
+                    onSave={() => void handleSave()}
+                    onReset={() => void handleReset()}
+                    onPatchGame={patchActiveGame}
+                    onPatchGta6={patchGta6Runtime}
+                    onNotify={pushNotice}
+                  />
+                ) : null}
+              </div>
+            </main>
+          </div>
         </div>
+
+        <AddGameDialog
+          open={addGameOpen}
+          runtimeAvailable={runtime.available}
+          onClose={() => setAddGameOpen(false)}
+          onAdd={(game) => void handleAddGame(game)}
+          onNotify={pushNotice}
+        />
+
+        <LoginDialog
+          open={loginOpen}
+          session={session}
+          onClose={() => setLoginOpen(false)}
+          onLogin={setSession}
+          onLogout={handleLogout}
+          onNotify={pushNotice}
+        />
+
+        <SettingsDialog
+          open={settingsOpen}
+          appVersion={runtime.appVersion}
+          runtime={runtime}
+          runtimeAvailable={runtime.available}
+          onClose={() => setSettingsOpen(false)}
+        />
 
         {notice ? <Notice notice={notice} onDismiss={dismissNotice} /> : null}
       </div>

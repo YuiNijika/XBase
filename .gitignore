@@ -10,3 +10,6 @@ panel/test-results/
 panel/playwright-report/
 __pycache__/
 .tmp/
+.env
+.env.local
+.env.*.local

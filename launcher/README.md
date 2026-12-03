@@ -1,12 +1,14 @@
 # XBase Launcher
 
-> 面向 GTA6 的轻量启动客户端。深色底、落日橙与桃红、细线分隔和少量青绿，
-> 视觉语言取自 Vice City，而不是通用的卡片式启动器。
+> 面向多游戏的桌面启动器。界面采用 Comfy Desktop 布局与 shadcn/ui 中性色体系，
+> 左侧为游戏库与导航，主区域为欢迎页、游戏幻灯片与启动配置。
 
-XBase Launcher 从 G2M Next 中单独抽离，只保留启动所需的配置：游戏目录与渲染档位。
-VIctory 默认使用启动器目录内置的 `victory.exe`，也可以切换为自定义路径。
-本地 MOD 管理、诊断页、多游戏库、主题切换和系统级 GPU 调度都已移除；MOD 下载页
-改为读取 GTA ModX 社区资源。
+XBase Launcher 从 G2M Next 中单独抽离，保留启动所需的配置与游戏库管理。
+游戏库支持 `gtaiii`、`gtaiii_de`、`gtavc`、`gtavc_de`、`gtasa`、`gtasa_de`、
+`gtaiv`、`gtav`、`gtav_de`、`gtalcs`、`gtavi_pc_for_xbox` 与 `custom`。
+添加目录时会自动识别类型与主程序；GTA6 不再默认创建，需要用户自行添加。
+GTA6 使用 VIctory 运行时，其它游戏直接拉起主程序。MOD 下载页读取 GTA ModX
+社区资源。
 
 项目使用 [Kasumi](https://blog.miomoe.cn/docs/kasumi) 框架构建。前端为
 React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能力通过
@@ -14,27 +16,39 @@ React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能
 
 ## 界面
 
-页面保持单屏启动台结构：
+页面采用 Comfy Desktop 风格：
 
-- 自绘标题栏：品牌、当前游戏、拖动区域、最小化 / 最大化 / 关闭。
-- 左侧窄导航：GTA6 启动、MOD 下载、运行时信息与宿主连接状态。
-- 启动舞台：Vice City 日落、透视网格、棕榈剪影与 `VI` 水印。
-- 启动前检查：Kasumi 宿主、VIctory 运行时、GTA6 主程序、工作目录。
-- 双列配置：游戏路径与运行时来源（内置 / 自定义）；右侧为帧生成器、升频、倍率与 Series S。
-- 底部保存栏：滚动到配置区时吸附，提供保存配置与恢复默认。
+- 左侧固定侧栏：品牌、添加游戏、主页 / 游戏库 / MOD 下载、已添加游戏列表、
+  登录账号、桌面端设置与宿主状态。
+- 右上角窗口控制：版本检测、最小化、最大化 / 还原、关闭；顶部空白区域可拖动。
+- 主页：欢迎语、已添加游戏的幻灯片轮播、空库引导与游戏库状态卡片。
+- 游戏库：网格视图，支持打开、启动、管理与移除任意已添加游戏。
+- 游戏详情：对齐 Comfy Desktop 应用详情页，顶部标题、状态、操作、标签页与
+  四列统计卡片；概览、启动配置、文件位置分栏展示。
+- MOD 页：对齐 Comfy Desktop 应用网格，顶部搜索、紧凑筛选与封面卡片。
+- 添加游戏对话框：12 种游戏类型选择，选择目录后自动识别类型、名称与主程序。
+- 登录对话框：OAuth PKCE 授权、回调粘贴、账号信息与退出登录。
 
 浏览器预览会保留完整界面，但文件选择、路径检测和启动只显示预览提示。
 
 ## 功能
 
-- 单一 GTA6 配置：默认使用内置 `victory.exe`，也支持自定义 `victory.exe` 与 `game_scarlett_master.exe`。
+- 多游戏库：保留全部已添加游戏，支持切换、编辑与移除；首次启动为空库。
+- 游戏类型：完整覆盖 GTA III / VC / SA 重置版、GTA V 增强版、GTA IV / LCS、GTA VI（Xbox 移植版）与自定义。
+- 自动识别：按主程序名与目录关键词推断类型，识别失败时保留手动选择。
+- 资源映射：封面与图标直接读取 `launcher/assets/games`，构建时复制到 `dist/games`。
+- GTA VI（Xbox 移植版）配置：默认使用内置 `victory.exe`，也支持自定义 `victory.exe` 与 `game_scarlett_master.exe`。
+- 自定义游戏：直接启动任意 `.exe`，可配置工作目录、启动参数与本地封面。
 - 启动链校验：检查运行时、游戏主程序、工作目录和文件名。
 - 渲染分控：独立选择 FSR3 / DLSS、升频模式、DLSS 插帧倍率与 Series S 目标规格。
 - MOD 下载：通过 Kasumi `http.request` 读取 GTA ModX 列表，支持分类、作品筛选和分页。
 - 更新检测：读取 GTAMODX 的 `data.version`，24 小时缓存，接口未公开时静默降级。
 - 原生启动：通过 `CreateProcessW` 注入 `VICTORY_*` 环境变量并拉起 VIctory。
-- XMenu 加载：自动探测游戏进程的 PID，直接注入启动器目录的 `XMenuVI.dll`。
+- XMenu 加载：GTA VI 自动探测游戏进程 PID 并注入 `XMenuVI.dll`；三部曲使用
+  ASI Loader 加载 `XMenuIII/VC/SA.asi`，启动器不会向旧版游戏注入 DLL。
 - 配置持久化：通过 Kasumi `store` 保存，加载时兼容旧版 G2M 配置键。
+- 账号登录：通过 `GET /xbase/oauth` 获取固定的客户端标识与端点，使用 PKCE
+  完成浏览器授权、换取令牌并读取账号资料。
 - 自绘窗口：无原生标题栏，支持拖动、双击最大化、还原与关闭。
 - 浏览器降级：普通浏览器中不调用原生命令，只保留界面与本地存储。
 
@@ -42,12 +56,19 @@ React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能
 
 | 路径 | 责任 |
 | --- | --- |
-| `frontend/` | React 前端、启动页、MOD 列表、bridge 调用与样式 |
+| `frontend/` | React 前端、主页、游戏库、详情页、MOD 列表、bridge 调用与样式 |
 | `frontend/src/index.css` | 全局设计令牌、布局、组件与响应式样式 |
+| `frontend/src/lib/games.ts` | 游戏库模型、归一化、持久化与增删改 |
+| `frontend/src/lib/game-types.ts` | 游戏类型、资源映射、主程序候选与类型推断 |
+| `frontend/src/lib/auth.ts` | OAuth PKCE、会话持久化与用户资料 |
 | `frontend/src/lib/mods.ts` | GTA ModX 请求、数据归一化与外部链接 |
 | `frontend/src/lib/updates.ts` | 版本接口、版本比较、24 小时缓存与更新页链接 |
+| `frontend/src/components/home/` | 欢迎页、游戏轮播与游戏库状态卡片 |
+| `frontend/src/components/library/` | 游戏库网格与操作 |
+| `frontend/src/components/game/` | 游戏详情、概览、启动配置与文件位置 |
+| `frontend/src/components/dialogs/` | 添加游戏、登录与桌面端设置对话框 |
 | `frontend/src/components/mods/` | MOD 下载页、筛选、分页与资源卡片 |
-| `frontend/src/components/app/update-menu.tsx` | 标题栏版本面板与手动检查入口 |
+| `frontend/src/components/app/` | 侧栏、窗口栏、版本面板 |
 | `windows/` | Win32 + WebView2 宿主 |
 | `windows/app_plugins.cpp` | XBase 应用插件：检测、启动、XMenu 注入、文件选择、窗口最大化 |
 | `extensions/xbase.extension.json` | 应用插件清单与命令契约 |
@@ -62,6 +83,18 @@ pnpm ksm doctor
 pnpm dev:windows
 pnpm build:windows
 ```
+
+登录默认连接 `https://api.miomoe.cn/xbase/oauth`，可通过环境变量覆盖：
+
+```text
+VITE_XBASE_API_BASE_URL=https://api.miomoe.cn
+VITE_XBASE_OAUTH_REDIRECT_URI=xbase://oauth/callback
+```
+
+发现端点返回 `client_id` 与 `authorize`、`token`、`userinfo` 三个端点。
+授权码换取令牌使用 `authorization_code`、`code_verifier` 与
+`redirect_uri`。启动器使用系统浏览器完成授权，并通过 `xbase://oauth/callback`
+深链自动接收授权码，不需要应用密钥。
 
 Windows 构建产物位于：
 
@@ -146,19 +179,38 @@ DLSS 帧生成仍要求 Windows 已开启硬件加速 GPU 计划；该设置由�
 
 ## 界面配色
 
-标题栏右侧的外观面板提供日间模式与 5 套配色。日间模式默认为「跟随系统」，
+「桌面端设置」提供日间模式与自定义调色板。日间模式默认为「跟随系统」，
 也可固定为浅色或深色；系统主题变化时会实时同步。
 
-配色默认使用 GTA6 风格的「迈阿密」霓虹粉，并共享 MusicStorm 的色板语言：
+调色板包含四个可编辑颜色：
 
-- **迈阿密**：霓虹粉、珊瑚橙与海盐青
-- **日落**：暖橙余晖与低饱和海蓝
-- **海风**：晴空蓝、浪花青与沙滩金
-- **北境**：冷静蓝灰与轻盈晨雾
-- **森林**：苔绿、湖水与暖金
+- **主色**：选中状态、强调边框与重点信息。
+- **辅色**：渐变与辅助强调。
+- **高亮**：标题光晕与高亮细节。
+- **底色**：深色模式的背景基色，浅色模式会据此派生中性背景。
 
-配色与日间模式保存到 `localStorage`，同时驱动背景柔光、舞台日落、按钮、
-焦点态与状态色。每套配色都分别提供浅色和深色变量。
+默认使用 GTA6 风格的迈阿密配色（`#FF4F96 / #FF8A5C / #FFD166 / #080B16`），
+可以随时恢复。自定义颜色与日间模式保存到 `localStorage`，并自动计算对比文字色，
+同时驱动侧栏、卡片、按钮与焦点态。
+
+## 游戏库
+
+游戏库使用 `GameLibrary` v3 结构，保留全部游戏条目与当前选中项：
+
+```ts
+interface GameLibrary {
+  version: 3
+  activeGameId: string
+  games: GameProfile[]
+}
+```
+
+`GameProfile.kind` 为 `gta6` 或 `custom`。GTA6 条目携带 `gta6` 运行时配置；
+自定义条目只保存主程序、工作目录、启动参数与封面。旧版单游戏数据会自动迁移，
+并补齐 `kind`、时间戳与排序字段。
+
+添加游戏时选择游戏目录，宿主会扫描目录并优先选择体积最大的可执行文件；
+封面支持 PNG、JPEG、WebP 与 GIF，读取后以 data URL 保存到游戏库。
 
 ## 加载修改器
 
@@ -210,13 +262,16 @@ store, window.control, window.manage, log.write, dialog,
 http.request, shell.open, app.xbase
 ```
 
-应用插件 `xbase` 暴露七个命令：
+应用插件 `xbase` 暴露十个命令：
 
 | 命令 | 说明 |
 | --- | --- |
 | `app.xbase.inspectGta6` | 校验内置或自定义 VIctory、GTA6 主程序与工作目录 |
 | `app.xbase.launchGta6` | 使用内置或自定义 victory.exe 启动游戏 |
+| `app.xbase.launchGame` | 使用 `CreateProcessW` 启动任意自定义游戏主程序 |
 | `app.xbase.detectPaths` | 递归扫描所选目录并返回 GTA6 主程序路径 |
+| `app.xbase.detectGame` | 扫描游戏目录，返回主程序、候选列表与建议名称 |
+| `app.xbase.readImage` | 读取本地封面并转换为 data URL |
 | `app.xbase.pickFile` | 选择 `victory.exe` 或游戏主程序 |
 | `app.xbase.pickFolder` | 选择游戏根目录用于自动识别 |
 | `app.xbase.loadMenu` | 自动探测 GTA6 进程并注入 XMenuVI |

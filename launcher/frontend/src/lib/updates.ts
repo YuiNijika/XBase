@@ -266,7 +266,7 @@ async function performCheck(
         latestVersion: "",
         checkedAt: Date.now(),
         fromCache: false,
-        message: "该 MOD 尚未在 GTAMODX 公开，接口返回 404，不影响启动器使用。",
+      message: "该 MOD 尚未在 GTA ModX 公开，接口返回 404，不影响启动器使用。",
       }
     }
     if (response.status < 200 || response.status >= 300) {

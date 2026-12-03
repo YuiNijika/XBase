@@ -34,6 +34,9 @@ class MainActivity : Activity() {
             appVersion = BuildConfig.VERSION_NAME,
             allowedHttpOrigins = BuildConfig.KSM_HTTP_ALLOWED_ORIGINS.toSet()
         )
+        intent?.data
+            ?.takeIf { it.scheme == "xbase" }
+            ?.let { hostServices.pushDeepLink(it.toString()) }
         webViewHost = KSMWebViewHost(
             activity = this,
             fileSystem = fileSystem,
@@ -54,6 +57,15 @@ class MainActivity : Activity() {
 
         setContentView(webViewHost.webView)
         webViewHost.start()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val data = intent.data ?: return
+        if (data.scheme == "xbase" && ::hostServices.isInitialized) {
+            hostServices.pushDeepLink(data.toString())
+        }
     }
 
     override fun onResume() {

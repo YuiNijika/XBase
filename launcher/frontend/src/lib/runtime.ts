@@ -5,11 +5,14 @@ import {
   type KSMJsonValue,
 } from "kasumi-bridge"
 
+import { inferGameType, isGta6Type } from "@/lib/game-types"
 import { parentDirectory } from "@/lib/path-utils"
 import type {
   GameProfile,
   Gta6LaunchConfig,
   RuntimeInfo,
+  XBaseGameDetection,
+  XBaseImageResult,
   XBaseInspection,
   XBaseLaunchResult,
   XBaseMenuLaunchResult,
@@ -69,6 +72,25 @@ const XBASE_CONTRACT: KSMExtensionContract = {
       },
     },
     {
+      name: "app.xbase.launchGame",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          gamePath: { type: "string" },
+          workingDirectory: { type: "string" },
+          arguments: { type: "string" },
+        },
+        required: ["gamePath"],
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
       name: "app.xbase.detectPaths",
       platforms: ["windows"],
       permissions: ["app.xbase"],
@@ -78,6 +100,40 @@ const XBASE_CONTRACT: KSMExtensionContract = {
           directory: { type: "string" },
         },
         required: ["directory"],
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
+      name: "app.xbase.detectGame",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          directory: { type: "string" },
+        },
+        required: ["directory"],
+        additionalProperties: false,
+      },
+      result: {
+        type: "object",
+        additionalProperties: true,
+      },
+    },
+    {
+      name: "app.xbase.readImage",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+        },
+        required: ["path"],
         additionalProperties: false,
       },
       result: {
@@ -251,12 +307,60 @@ export async function launchGta6(
   })
 }
 
+export async function launchExecutable(
+  game: GameProfile,
+): Promise<XBaseLaunchResult> {
+  return invokeXBase<XBaseLaunchResult>(
+    "app.xbase.launchGame",
+    {
+      gamePath: game.gamePath,
+      ...(game.workingDirectory.trim()
+        ? { workingDirectory: game.workingDirectory.trim() }
+        : {}),
+      ...(game.arguments.trim() ? { arguments: game.arguments.trim() } : {}),
+    },
+    30000,
+  )
+}
+
 export async function detectPaths(
   directory: string,
 ): Promise<XBasePathDetection> {
   return invokeXBase<XBasePathDetection>("app.xbase.detectPaths", {
     directory,
   })
+}
+
+export async function detectGame(
+  directory: string,
+): Promise<XBaseGameDetection> {
+  const result = await invokeXBase<XBaseGameDetection>(
+    "app.xbase.detectGame",
+    {
+      directory,
+    },
+  )
+  const inferred = inferGameType(
+    result.path || directory,
+    result.executable,
+  )
+  return {
+    ...result,
+    suggestedType:
+      inferred !== "custom" ? inferred : (result.suggestedType ?? "custom"),
+  }
+}
+
+export async function readImage(path: string): Promise<string> {
+  const result = await invokeXBase<XBaseImageResult>(
+    "app.xbase.readImage",
+    { path },
+    30000,
+  )
+  if (!result.dataUrl) {
+    throw new Error("图片读取失败。")
+  }
+  return result.dataUrl
 }
 
 function gta6ConfigForGame(game: GameProfile): Gta6LaunchConfig {
@@ -286,6 +390,9 @@ export async function inspectGame(
 export async function launchGameProfile(
   game: GameProfile,
 ): Promise<XBaseLaunchResult> {
+  if (!isGta6Type(game.type) || !game.gta6) {
+    return launchExecutable(game)
+  }
   return launchGta6(gta6ConfigForGame(game))
 }
 
@@ -293,6 +400,11 @@ export async function loadMenu(
   pid?: number,
   game?: GameProfile,
 ): Promise<XBaseMenuLaunchResult> {
+  if (game && !isGta6Type(game.type)) {
+    throw new Error(
+      "XMenu 注入仅支持 GTA VI。三部曲请在游戏内通过 ASI Loader 使用 XMenu。",
+    )
+  }
   return invokeXBase<XBaseMenuLaunchResult>(
     "app.xbase.loadMenu",
     {
@@ -395,6 +507,29 @@ export function onWindowStateChanged(
   }
   return kasumiWindow.onStateChanged((payload) => {
     listener(payload.state.maximized)
+  })
+}
+
+export async function getPendingDeepLink(): Promise<string | null> {
+  if (!initializeKasumiBridge()) {
+    return null
+  }
+  const result = await KSM.deepLinks.getPending()
+  const url = result.url?.trim() ?? ""
+  return url || null
+}
+
+export function onDeepLinkReceived(
+  listener: (url: string) => void,
+): () => void {
+  if (!initializeKasumiBridge()) {
+    return () => undefined
+  }
+  return KSM.deepLinks.onReceived((payload) => {
+    const url = payload.url?.trim() ?? ""
+    if (url) {
+      listener(url)
+    }
   })
 }
 

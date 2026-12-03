@@ -1,6 +1,10 @@
+import type { GameType } from "@/lib/game-types"
+
 export type LaunchProfile = "fsr" | "dlss"
 
 export type VictorySource = "builtin" | "custom"
+
+export type { GameType } from "@/lib/game-types"
 
 export type DlssMode =
   | "off"
@@ -29,13 +33,20 @@ export interface GameProfile {
   id: string
   name: string
   version: string
+  type: GameType
   gamePath: string
   workingDirectory: string
+  arguments: string
+  coverImage: string | null
+  createdAt: number
+  updatedAt: number
+  sortOrder: number
   gta6: Gta6RuntimeConfig | null
 }
 
 export interface GameLibrary {
-  version: 2
+  version: 4
+  activeGameId: string
   games: GameProfile[]
 }
 
@@ -76,6 +87,20 @@ export interface XBasePathDetection {
   gamePath: string
   workingDirectory: string
   missing: string[]
+}
+
+export interface XBaseGameDetection {
+  path: string
+  executable: string
+  executables: string[]
+  name: string
+  workingDirectory: string
+  suggestedType: GameType
+  suggestedKind?: string
+}
+
+export interface XBaseImageResult {
+  dataUrl: string
 }
 
 export interface XBaseMaximizeResult {

@@ -27,7 +27,10 @@ using Json = nlohmann::json;
 
 constexpr char kInspectCommand[] = "app.xbase.inspectGta6";
 constexpr char kLaunchCommand[] = "app.xbase.launchGta6";
+constexpr char kLaunchGameCommand[] = "app.xbase.launchGame";
 constexpr char kDetectPathsCommand[] = "app.xbase.detectPaths";
+constexpr char kDetectGameCommand[] = "app.xbase.detectGame";
+constexpr char kReadImageCommand[] = "app.xbase.readImage";
 constexpr char kPickFileCommand[] = "app.xbase.pickFile";
 constexpr char kPickFolderCommand[] = "app.xbase.pickFolder";
 constexpr char kLoadMenuCommand[] = "app.xbase.loadMenu";
@@ -596,11 +599,118 @@ std::string FriendlyGameName(
     if (executable_name == L"game_scarlett_master.exe") {
         return "GTA6";
     }
+    if (executable_name == L"gta3.exe") {
+        return "GTA III";
+    }
+    if (
+        executable_name == L"gtavc.exe" ||
+        executable_name == L"gta-vc.exe" ||
+        executable_name == L"gta_vc.exe"
+    ) {
+        return "GTA Vice City";
+    }
+    if (
+        executable_name == L"gtasa.exe" ||
+        executable_name == L"gta-sa.exe" ||
+        executable_name == L"gta_sa.exe"
+    ) {
+        return "GTA San Andreas";
+    }
+    if (
+        executable_name == L"gta4.exe" ||
+        executable_name == L"gtaiv.exe" ||
+        executable_name == L"eflc.exe"
+    ) {
+        return "GTA IV";
+    }
+    if (executable_name == L"gta5_enhanced.exe") {
+        return "GTA V Enhanced";
+    }
+    if (executable_name == L"gta5.exe") {
+        return "GTA V";
+    }
+    if (executable_name == L"gta-lcs.exe" || executable_name == L"gtalcs.exe") {
+        return "GTA Liberty City Stories";
+    }
     const std::wstring folder = directory.filename().wstring();
     if (!folder.empty()) {
         return ToUtf8(folder);
     }
     return ToUtf8(executable.stem().wstring());
+}
+
+std::string GameTypeForExecutable(const std::wstring& executable_name) {
+    if (executable_name == L"game_scarlett_master.exe") {
+        return "gtavi_pc_for_xbox";
+    }
+    if (executable_name == L"gta3.exe") {
+        return "gtaiii";
+    }
+    if (
+        executable_name == L"gtavc.exe" ||
+        executable_name == L"gta-vc.exe" ||
+        executable_name == L"gta_vc.exe"
+    ) {
+        return "gtavc";
+    }
+    if (
+        executable_name == L"gtasa.exe" ||
+        executable_name == L"gta-sa.exe" ||
+        executable_name == L"gta_sa.exe"
+    ) {
+        return "gtasa";
+    }
+    if (
+        executable_name == L"gta4.exe" ||
+        executable_name == L"gtaiv.exe" ||
+        executable_name == L"eflc.exe"
+    ) {
+        return "gtaiv";
+    }
+    if (executable_name == L"gta5_enhanced.exe" || executable_name == L"gta5.exe") {
+        return "gtav";
+    }
+    if (executable_name == L"gta-lcs.exe" || executable_name == L"gtalcs.exe") {
+        return "gtalcs";
+    }
+    return "custom";
+}
+
+int ExecutablePriority(const std::wstring& executable_name) {
+    if (executable_name == L"game_scarlett_master.exe") {
+        return 100;
+    }
+    if (executable_name == L"gta3.exe") {
+        return 90;
+    }
+    if (
+        executable_name == L"gtavc.exe" ||
+        executable_name == L"gta-vc.exe" ||
+        executable_name == L"gta_vc.exe"
+    ) {
+        return 90;
+    }
+    if (
+        executable_name == L"gtasa.exe" ||
+        executable_name == L"gta-sa.exe" ||
+        executable_name == L"gta_sa.exe"
+    ) {
+        return 90;
+    }
+    if (
+        executable_name == L"gta4.exe" ||
+        executable_name == L"gtaiv.exe" ||
+        executable_name == L"eflc.exe"
+    ) {
+        return 90;
+    }
+    if (executable_name == L"gta5_enhanced.exe" || executable_name == L"gta5.exe") {
+        return 90;
+    }
+    if (executable_name == L"gta-lcs.exe" || executable_name == L"gtalcs.exe") {
+        return 85;
+    }
+    return 0;
 }
 
 Json InspectGame(const Json& args) {
@@ -735,7 +845,7 @@ Json DetectGame(const Json& args) {
 
     std::vector<std::filesystem::path> executables;
     std::error_code error;
-    std::filesystem::directory_iterator iterator(
+    std::filesystem::recursive_directory_iterator iterator(
         directory,
         std::filesystem::directory_options::skip_permission_denied,
         error
@@ -746,14 +856,38 @@ Json DetectGame(const Json& args) {
             "无法读取游戏目录：" + error.message()
         );
     }
-    for (; iterator != std::filesystem::directory_iterator();
+    std::size_t visited = 0;
+    for (; iterator != std::filesystem::recursive_directory_iterator();
          iterator.increment(error)) {
+        if (++visited > 6000) {
+            break;
+        }
         if (error) {
             error.clear();
             continue;
         }
         const auto path = iterator->path();
         std::error_code status_error;
+        if (std::filesystem::is_directory(path, status_error)) {
+            if (iterator.depth() >= 3) {
+                iterator.disable_recursion_pending();
+                continue;
+            }
+            const std::wstring folder = LowerWide(path.filename().wstring());
+            if (
+                folder == L"node_modules" ||
+                folder == L".git" ||
+                folder == L"redist" ||
+                folder == L"_commonredist" ||
+                folder == L"directx" ||
+                folder == L"vcredist" ||
+                folder == L"xbase" ||
+                folder == L"backup"
+            ) {
+                iterator.disable_recursion_pending();
+            }
+            continue;
+        }
         if (!std::filesystem::is_regular_file(path, status_error)) {
             continue;
         }
@@ -785,6 +919,13 @@ Json DetectGame(const Json& args) {
         executables.end(),
         [](const std::filesystem::path& left,
            const std::filesystem::path& right) {
+            const int left_priority =
+                ExecutablePriority(LowerWide(left.filename().wstring()));
+            const int right_priority =
+                ExecutablePriority(LowerWide(right.filename().wstring()));
+            if (left_priority != right_priority) {
+                return left_priority > right_priority;
+            }
             std::error_code left_error;
             std::error_code right_error;
             const auto left_size =
@@ -811,6 +952,7 @@ Json DetectGame(const Json& args) {
         {"executables", std::move(candidates)},
         {"name", FriendlyGameName(directory, selected)},
         {"workingDirectory", ToUtf8(directory.wstring())},
+        {"suggestedType", GameTypeForExecutable(selected_name)},
         {"suggestedKind",
          selected_name == L"game_scarlett_master.exe"
              ? "gta6"
@@ -1864,7 +2006,10 @@ public:
         static const std::vector<std::string> commands = {
             kInspectCommand,
             kLaunchCommand,
+            kLaunchGameCommand,
             kDetectPathsCommand,
+            kDetectGameCommand,
+            kReadImageCommand,
             kPickFileCommand,
             kPickFolderCommand,
             kLoadMenuCommand,
@@ -1898,6 +2043,38 @@ public:
             return args.contains("directory") &&
                 args.at("directory").is_string() &&
                 !args.at("directory").get<std::string>().empty();
+        }
+        if (command == kDetectGameCommand) {
+            return args.contains("directory") &&
+                args.at("directory").is_string() &&
+                !args.at("directory").get<std::string>().empty();
+        }
+        if (command == kReadImageCommand) {
+            return args.contains("path") &&
+                args.at("path").is_string() &&
+                !args.at("path").get<std::string>().empty();
+        }
+        if (command == kLaunchGameCommand) {
+            if (
+                !args.contains("gamePath") ||
+                !args.at("gamePath").is_string() ||
+                args.at("gamePath").get<std::string>().empty()
+            ) {
+                return false;
+            }
+            if (
+                args.contains("workingDirectory") &&
+                !args.at("workingDirectory").is_string()
+            ) {
+                return false;
+            }
+            if (
+                args.contains("arguments") &&
+                !args.at("arguments").is_string()
+            ) {
+                return false;
+            }
+            return true;
         }
         if (command == kLoadMenuCommand) {
             if (args.contains("pid") &&
@@ -1975,8 +2152,17 @@ public:
         if (command == kLaunchCommand) {
             return LaunchGta6(args);
         }
+        if (command == kLaunchGameCommand) {
+            return LaunchGame(args);
+        }
         if (command == kDetectPathsCommand) {
             return DetectPaths(args);
+        }
+        if (command == kDetectGameCommand) {
+            return DetectGame(args);
+        }
+        if (command == kReadImageCommand) {
+            return ReadImageData(args);
         }
         if (command == kPickFileCommand) {
             return PickFile(context);

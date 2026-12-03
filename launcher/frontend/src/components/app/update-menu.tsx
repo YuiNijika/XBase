@@ -114,14 +114,14 @@ export function UpdateMenu({ appVersion, onError }: UpdateMenuProps) {
 
   function messageForState(): string {
     if (checking) {
-      return "正在读取 GTAMODX 的 data.version 字段…"
+    return "正在读取 GTA ModX 的 data.version 字段…"
     }
     if (!result) {
       return "打开面板后可手动检查云端版本。"
     }
     switch (result.status) {
       case "update":
-        return `云端版本 ${formatVersionLabel(result.latestVersion)} 已可用，前往 GTAMODX 获取发布说明。`
+    return `云端版本 ${formatVersionLabel(result.latestVersion)} 已可用，前往 GTA ModX 获取发布说明。`
       case "current":
         return "当前版本与云端记录一致，无需更新。"
       case "local-newer":
@@ -147,7 +147,7 @@ export function UpdateMenu({ appVersion, onError }: UpdateMenuProps) {
     try {
       await openUpdatePage()
     } catch (error) {
-      onError(`打开 GTAMODX 失败：${formatError(error)}`)
+      onError(`打开 GTA ModX 失败：${formatError(error)}`)
     }
   }
 
@@ -193,7 +193,7 @@ export function UpdateMenu({ appVersion, onError }: UpdateMenuProps) {
         >
           <div className="update-popover-head">
             <div>
-              <span className="update-eyebrow">UPDATE CHANNEL</span>
+              <span className="update-eyebrow">版本通道</span>
               <strong>版本与更新</strong>
             </div>
             <span className="update-status-pill" data-tone={visibleStatus}>
@@ -239,7 +239,7 @@ export function UpdateMenu({ appVersion, onError }: UpdateMenuProps) {
               onClick={() => void handleOpenPage()}
             >
               <ExternalLink size={13} strokeWidth={2} aria-hidden="true" />
-              GTAMODX
+            GTA ModX
             </button>
           </div>
 

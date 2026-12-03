@@ -7,6 +7,7 @@
 
 #include <filesystem>
 #include <cstdlib>
+#include <cwchar>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -26,11 +27,22 @@
 
 namespace {
 
-constexpr wchar_t kWindowClass[] = L"KasumiApplicationWindow";
 constexpr wchar_t kWindowTitle[] = L"XBase Launcher";
+constexpr ULONG_PTR kDeepLinkCopyData = 0x58424153;
 constexpr int kApplicationIconResource = 101;
 constexpr UINT_PTR kSmokeTestTimer = 0x4B53;
 constexpr UINT kSmokeTestTimeoutMs = 15000;
+KSMWebView2Host *active_host = nullptr;
+
+std::wstring WindowClassFor(bool dev_mode) {
+  return dev_mode ? L"KasumiApplicationWindow.Dev"
+                  : L"KasumiApplicationWindow";
+}
+
+std::wstring InstanceMutexFor(bool dev_mode) {
+  return dev_mode ? L"Local\\XBaseLauncher.SingleInstance.Dev"
+                  : L"Local\\XBaseLauncher.SingleInstance";
+}
 #if defined(KASUMI_WINDOW_DECORATIONS)
 constexpr bool kWindowDecorations = KASUMI_WINDOW_DECORATIONS != 0;
 #else
@@ -58,6 +70,24 @@ std::wstring ToWide(const std::string &value) {
   return result;
 }
 
+std::string ToUtf8(const std::wstring &value) {
+  if (value.empty()) {
+    return {};
+  }
+  const int size =
+      WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(),
+                          static_cast<int>(value.size()), nullptr, 0,
+                          nullptr, nullptr);
+  if (size <= 0) {
+    return {};
+  }
+  std::string result(static_cast<std::size_t>(size), '\0');
+  WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(),
+                      static_cast<int>(value.size()), result.data(), size,
+                      nullptr, nullptr);
+  return result;
+}
+
 std::filesystem::path ExecutableDirectory() {
   wchar_t buffer[MAX_PATH]{};
   const DWORD length = GetModuleFileNameW(
@@ -66,6 +96,16 @@ std::filesystem::path ExecutableDirectory() {
     return std::filesystem::current_path();
   }
   return std::filesystem::path(buffer).parent_path();
+}
+
+std::wstring ExecutablePath() {
+  wchar_t buffer[MAX_PATH]{};
+  const DWORD length = GetModuleFileNameW(
+      nullptr, buffer, static_cast<DWORD>(std::size(buffer)));
+  if (length == 0 || length == std::size(buffer)) {
+    return {};
+  }
+  return std::wstring(buffer, length);
 }
 
 HICON LoadApplicationIcon(HINSTANCE instance, int width, int height) {
@@ -126,6 +166,87 @@ bool HasCommandLineFlag(const wchar_t *flag) {
   }
   LocalFree(arguments);
   return found;
+}
+
+std::optional<std::wstring> DeepLinkArgument() {
+  int argument_count = 0;
+  LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &argument_count);
+  if (!arguments) {
+    return std::nullopt;
+  }
+  std::optional<std::wstring> value;
+  for (int index = 1; index < argument_count; ++index) {
+    const std::wstring argument = arguments[index];
+    if (argument.size() >= 8 &&
+        _wcsnicmp(argument.c_str(), L"xbase://", 8) == 0) {
+      value = argument;
+      break;
+    }
+  }
+  LocalFree(arguments);
+  return value;
+}
+
+bool WriteRegistryString(HKEY root, const wchar_t *subkey,
+                         const wchar_t *name,
+                         const std::wstring &value) {
+  HKEY key = nullptr;
+  if (RegCreateKeyExW(root, subkey, 0, nullptr, 0, KEY_WRITE, nullptr, &key,
+                      nullptr) != ERROR_SUCCESS) {
+    return false;
+  }
+  const DWORD bytes =
+      static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t));
+  const LSTATUS status =
+      RegSetValueExW(key, name, 0, REG_SZ,
+                     reinterpret_cast<const BYTE *>(value.c_str()), bytes);
+  RegCloseKey(key);
+  return status == ERROR_SUCCESS;
+}
+
+void RegisterDeepLinkProtocol(bool dev_mode) {
+  const std::wstring executable = ExecutablePath();
+  if (executable.empty()) {
+    return;
+  }
+  const std::wstring command = dev_mode
+      ? L"\"" + executable + L"\" --dev \"%1\""
+      : L"\"" + executable + L"\" \"%1\"";
+  const std::wstring icon = L"\"" + executable + L"\",0";
+  WriteRegistryString(HKEY_CURRENT_USER, L"Software\\Classes\\xbase",
+                      nullptr, L"URL:XBase OAuth");
+  WriteRegistryString(HKEY_CURRENT_USER, L"Software\\Classes\\xbase",
+                      L"URL Protocol", L"");
+  WriteRegistryString(HKEY_CURRENT_USER,
+                      L"Software\\Classes\\xbase\\DefaultIcon", nullptr,
+                      icon);
+  WriteRegistryString(HKEY_CURRENT_USER,
+                      L"Software\\Classes\\xbase\\shell\\open\\command",
+                      nullptr, command);
+}
+
+bool ForwardDeepLink(HWND target, const std::wstring &url) {
+  if (!target || url.empty()) {
+    return false;
+  }
+  COPYDATASTRUCT data{};
+  data.dwData = kDeepLinkCopyData;
+  data.cbData =
+      static_cast<DWORD>((url.size() + 1) * sizeof(wchar_t));
+  data.lpData = const_cast<wchar_t *>(url.c_str());
+  return SendMessageW(target, WM_COPYDATA, 0,
+                      reinterpret_cast<LPARAM>(&data)) != 0;
+}
+
+void FocusPrimaryWindow(const std::wstring &window_class) {
+  const HWND target = FindWindowW(window_class.c_str(), kWindowTitle);
+  if (!target) {
+    return;
+  }
+  if (IsIconic(target)) {
+    ShowWindow(target, SW_RESTORE);
+  }
+  SetForegroundWindow(target);
 }
 
 std::vector<std::string> ConfiguredValues(const std::string &configured) {
@@ -299,6 +420,26 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam,
   case WM_DESTROY:
     PostQuitMessage(0);
     return 0;
+  case WM_COPYDATA: {
+    const auto *data = reinterpret_cast<const COPYDATASTRUCT *>(lparam);
+    if (data && data->dwData == kDeepLinkCopyData && data->lpData &&
+        data->cbData >= sizeof(wchar_t)) {
+      const std::size_t length = data->cbData / sizeof(wchar_t);
+      std::wstring url(static_cast<const wchar_t *>(data->lpData), length);
+      while (!url.empty() && url.back() == L'\0') {
+        url.pop_back();
+      }
+      if (active_host && !url.empty()) {
+        active_host->PushDeepLink(ToUtf8(url));
+        return TRUE;
+      }
+      // The primary window exists but the host is not ready yet. Report
+      // failure so the forwarding instance keeps retrying instead of
+      // dropping the authorization callback.
+      return FALSE;
+    }
+    return TRUE;
+  }
   case WM_TIMER:
     if (wparam == kSmokeTestTimer) {
       PostQuitMessage(1);
@@ -315,9 +456,45 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam,
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
   const bool smoke_test = HasCommandLineFlag(L"--smoke-test");
   const bool dev_mode = HasCommandLineFlag(L"--dev");
+  const std::wstring window_class_name = WindowClassFor(dev_mode);
+  const std::wstring instance_mutex_name = InstanceMutexFor(dev_mode);
   const auto requested_url = CommandLineValue(L"--url");
   const std::wstring start_url =
       requested_url.value_or(L"https://app.local/index.html");
+  const auto deep_link = DeepLinkArgument();
+  SetLastError(ERROR_SUCCESS);
+  HANDLE instance_mutex =
+      CreateMutexW(nullptr, FALSE, instance_mutex_name.c_str());
+  const bool dev_restart = dev_mode && !deep_link;
+  if (!dev_restart && instance_mutex &&
+      GetLastError() == ERROR_ALREADY_EXISTS) {
+    if (deep_link) {
+      for (int attempt = 0; attempt < 60; ++attempt) {
+        const HWND target =
+            FindWindowW(window_class_name.c_str(), kWindowTitle);
+        if (target && ForwardDeepLink(target, *deep_link)) {
+          FocusPrimaryWindow(window_class_name);
+          CloseHandle(instance_mutex);
+          return 0;
+        }
+        Sleep(50);
+      }
+    } else {
+      for (int attempt = 0; attempt < 40; ++attempt) {
+        if (FindWindowW(window_class_name.c_str(), kWindowTitle)) {
+          FocusPrimaryWindow(window_class_name);
+          CloseHandle(instance_mutex);
+          return 0;
+        }
+        Sleep(50);
+      }
+    }
+    CloseHandle(instance_mutex);
+    return 0;
+  }
+  if (!smoke_test) {
+    RegisterDeepLinkProtocol(dev_mode);
+  }
   const HRESULT com_result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   if (FAILED(com_result) && com_result != RPC_E_CHANGED_MODE) {
     return 1;
@@ -342,7 +519,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
   window_class.cbSize = sizeof(window_class);
   window_class.hInstance = instance;
   window_class.lpfnWndProc = WindowProc;
-  window_class.lpszClassName = kWindowClass;
+  window_class.lpszClassName = window_class_name.c_str();
   window_class.hCursor = LoadCursorW(nullptr, IDC_ARROW);
   window_class.hbrBackground = nullptr;
   window_class.hIcon =
@@ -356,7 +533,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
   }
 
   HWND window =
-      CreateWindowExW(0, kWindowClass, kWindowTitle, WS_OVERLAPPEDWINDOW,
+      CreateWindowExW(0, window_class_name.c_str(), kWindowTitle,
+                      WS_OVERLAPPEDWINDOW,
                       CW_USEDEFAULT, CW_USEDEFAULT, ConfiguredWindowWidth(),
                       ConfiguredWindowHeight(),
                       nullptr, nullptr, instance, nullptr);
@@ -474,6 +652,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
  ConfiguredFrameworkPlugins(), ConfiguredAppPlugins()));
 
   KSMWebView2Host *host_pointer = host.get();
+  active_host = host_pointer;
+  if (deep_link) {
+    const std::string url = ToUtf8(*deep_link);
+    if (!url.empty()) {
+      host->PushDeepLink(url);
+    }
+  }
   if (!host->Initialize(
           [window, smoke_test, show_command, host_pointer](
               bool success,
@@ -527,8 +712,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
     TranslateMessage(&message);
     DispatchMessageW(&message);
   }
+  active_host = nullptr;
   host->Close();
   host.reset();
+  if (instance_mutex) {
+    CloseHandle(instance_mutex);
+  }
   const int result = static_cast<int>(message.wParam);
   if (SUCCEEDED(com_result)) {
     CoUninitialize();

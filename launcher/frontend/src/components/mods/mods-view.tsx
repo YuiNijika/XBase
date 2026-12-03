@@ -10,6 +10,7 @@ import {
   LoaderCircle,
   MessageCircle,
   RefreshCw,
+  Search,
 } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 
@@ -21,12 +22,19 @@ import {
   modPageUrl,
   openModLibrary,
   openModPage,
+  openModSearchResult,
+  searchMods,
   type ModCatalogItem,
   type ModCatalogPage,
+  type ModSearchResult,
 } from "@/lib/mods"
 import type { AppNotice } from "@/lib/types"
 
 type ModsViewProps = {
+  search: { query: string; token: number }
+  onClearSearch: () => void
+  searchValue: string
+  onSearch: (value: string) => void
   onNotify: (
     tone: AppNotice["tone"],
     title: string,
@@ -90,51 +98,41 @@ function ModCard({
 
   return (
     <article className="mod-card">
-      <ModCover item={item} />
+      <button
+        type="button"
+        className="mod-card-cover"
+        onClick={() => onOpen(item)}
+        disabled={!canOpen}
+        aria-label={`查看 ${item.title}`}
+      >
+        <ModCover item={item} />
+      </button>
       <div className="mod-card-body">
-        <div className="mod-card-meta">
-          <span>{item.category?.name || "未分类"}</span>
+        <div className="mod-card-title">
+          <h2 title={item.title}>{item.title}</h2>
           {item.reposted ? <span>转载</span> : null}
         </div>
-        <h2>{item.title}</h2>
-        <p className="mod-card-summary">{item.summary || "暂无简介"}</p>
-        <p className="mod-card-author">{author}</p>
-        <dl className="mod-stats">
-          <div aria-label={`下载 ${formatCount(item.downloads)}`}>
-            <dt>
-              <Download size={13} aria-hidden="true" />
-            </dt>
-            <dd>{formatCount(item.downloads)}</dd>
-          </div>
-          <div aria-label={`浏览 ${formatCount(item.views)}`}>
-            <dt>
-              <Eye size={13} aria-hidden="true" />
-            </dt>
-            <dd>{formatCount(item.views)}</dd>
-          </div>
-          <div aria-label={`点赞 ${formatCount(item.likes)}`}>
-            <dt>
-              <Heart size={13} aria-hidden="true" />
-            </dt>
-            <dd>{formatCount(item.likes)}</dd>
-          </div>
-          <div aria-label={`评论 ${formatCount(item.comments)}`}>
-            <dt>
-              <MessageCircle size={13} aria-hidden="true" />
-            </dt>
-            <dd>{formatCount(item.comments)}</dd>
-          </div>
-        </dl>
-        <button
-          type="button"
-          className="button mod-open-button"
-          onClick={() => onOpen(item)}
-          disabled={!canOpen}
-        >
-          <Download size={14} aria-hidden="true" />
-          查看下载
-          <ExternalLink size={13} aria-hidden="true" />
-        </button>
+        <p className="mod-card-author" title={item.summary || author}>
+          {author}
+        </p>
+        <div className="mod-card-foot">
+          <span aria-label={`下载 ${formatCount(item.downloads)}`}>
+            <Download size={12} aria-hidden="true" />
+            {formatCount(item.downloads)}
+          </span>
+          <span aria-label={`浏览 ${formatCount(item.views)}`}>
+            <Eye size={12} aria-hidden="true" />
+            {formatCount(item.views)}
+          </span>
+          <span aria-label={`点赞 ${formatCount(item.likes)}`}>
+            <Heart size={12} aria-hidden="true" />
+            {formatCount(item.likes)}
+          </span>
+          <span aria-label={`评论 ${formatCount(item.comments)}`}>
+            <MessageCircle size={12} aria-hidden="true" />
+            {formatCount(item.comments)}
+          </span>
+        </div>
       </div>
     </article>
   )
@@ -154,14 +152,79 @@ function ModSkeleton() {
   )
 }
 
-export function ModsView({ onNotify }: ModsViewProps) {
+function ModSearchCard({
+  item,
+  onOpen,
+}: {
+  item: ModSearchResult
+  onOpen: (item: ModSearchResult) => void
+}) {
+  const [failed, setFailed] = useState(false)
+
+  return (
+    <article className="mod-card">
+      <button
+        type="button"
+        className="mod-card-cover"
+        onClick={() => onOpen(item)}
+        aria-label={`查看 ${item.title}`}
+      >
+        <div className="mod-cover">
+        {item.coverImage && !failed ? (
+          <img
+            src={item.coverImage}
+            alt={item.title}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => setFailed(true)}
+          />
+        ) : (
+          <ImageOff size={26} strokeWidth={1.5} aria-hidden="true" />
+        )}
+        <div className="mod-cover-badges">
+          <span>{item.game || "GTA MOD"}</span>
+          <span className="mod-cover-game">GTA ModX</span>
+        </div>
+        </div>
+      </button>
+      <div className="mod-card-body">
+        <div className="mod-card-title">
+          <h2 title={item.title}>{item.title}</h2>
+          <span>搜索</span>
+        </div>
+        <p className="mod-card-author" title={item.summary}>
+          {item.summary || item.slug}
+        </p>
+      </div>
+    </article>
+  )
+}
+
+export function ModsView({
+  search,
+  onClearSearch,
+  searchValue,
+  onSearch,
+  onNotify,
+}: ModsViewProps) {
   const [catalog, setCatalog] = useState<ModCatalogPage | null>(null)
   const [category, setCategory] = useState("")
   const [game, setGame] = useState("")
   const [limit, setLimit] = useState(12)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
+  const [searchResults, setSearchResults] = useState<ModSearchResult[]>([])
+  const [searchLoading, setSearchLoading] = useState(false)
+  const [searchError, setSearchError] = useState("")
+  const [searchRetry, setSearchRetry] = useState(0)
+  const [searchInput, setSearchInput] = useState(searchValue)
   const requestSequence = useRef(0)
+  const searchSequence = useRef(0)
+  const activeQuery = search.query.trim()
+
+  useEffect(() => {
+    setSearchInput(searchValue)
+  }, [searchValue])
 
   const requestCatalog = useCallback(
     async (
@@ -202,6 +265,38 @@ export function ModsView({ onNotify }: ModsViewProps) {
     void requestCatalog(1, 12, "", "")
   }, [requestCatalog])
 
+  useEffect(() => {
+    if (!activeQuery) {
+      setSearchResults([])
+      setSearchError("")
+      setSearchLoading(false)
+      return
+    }
+    const sequence = ++searchSequence.current
+    setSearchLoading(true)
+    setSearchError("")
+    void searchMods(activeQuery)
+      .then((items) => {
+        if (sequence === searchSequence.current) {
+          setSearchResults(items)
+        }
+      })
+      .catch((searchFailure: unknown) => {
+        if (sequence === searchSequence.current) {
+          setSearchError(
+            searchFailure instanceof Error
+              ? searchFailure.message
+              : String(searchFailure),
+          )
+        }
+      })
+      .finally(() => {
+        if (sequence === searchSequence.current) {
+          setSearchLoading(false)
+        }
+      })
+  }, [activeQuery, search.token, searchRetry])
+
   function applyFilters(nextCategory: string, nextGame: string): void {
     setCategory(nextCategory)
     setGame(nextGame)
@@ -237,6 +332,20 @@ export function ModsView({ onNotify }: ModsViewProps) {
     }
   }
 
+  async function handleOpenSearchResult(
+    item: ModSearchResult,
+  ): Promise<void> {
+    try {
+      await openModSearchResult(item)
+    } catch (openError) {
+      onNotify(
+        "error",
+        "无法打开 MOD 页面",
+        openError instanceof Error ? openError.message : String(openError),
+      )
+    }
+  }
+
   const pagination = catalog?.pagination
   const currentPage = pagination?.page ?? 1
   const totalPages = pagination?.totalPages ?? 0
@@ -245,36 +354,42 @@ export function ModsView({ onNotify }: ModsViewProps) {
 
   return (
     <div className="view mods-view">
-      <header className="view-header">
+      <header className="mods-head">
         <div>
-          <p className="eyebrow">
-            <span>XBASE LAUNCHER</span>
-            <span className="eyebrow-slash" aria-hidden="true">
-              /
-            </span>
-            <span>MOD LIBRARY</span>
-          </p>
-          <h1>MOD 下载</h1>
-          <p className="view-lede">
-            从 GTA ModX 读取社区资源，下载前会跳转到作品详情页。
+          <h1>{activeQuery ? "搜索 MOD" : "MOD"}</h1>
+          <p>
+            {activeQuery
+              ? `“${activeQuery}” 的搜索结果`
+              : "浏览 GTA ModX 社区资源"}
           </p>
         </div>
-        <div
-          className="header-status"
-          data-state={error ? "idle" : loading ? "idle" : "ready"}
+        <form
+          className="cb-modsearch"
+          role="search"
+          onSubmit={(event) => {
+            event.preventDefault()
+            onSearch(searchInput)
+          }}
         >
-          <span className="status-pulse" aria-hidden="true" />
-          <span>{error ? "资源库离线" : loading ? "正在同步" : "资源库在线"}</span>
-        </div>
+          <Search size={15} strokeWidth={1.9} aria-hidden="true" />
+          <input
+            type="search"
+            value={searchInput}
+            placeholder="搜索 MOD"
+            aria-label="搜索 MOD"
+            onChange={(event) => setSearchInput(event.currentTarget.value)}
+          />
+        </form>
       </header>
 
-      <form
-        className="mods-toolbar"
-        onSubmit={(event) => {
-          event.preventDefault()
-          void requestCatalog(1, limit, category, game)
-        }}
-      >
+      {!activeQuery ? (
+        <form
+          className="mods-toolbar"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void requestCatalog(1, limit, category, game)
+          }}
+        >
         <label className="field mods-filter">
           <span className="field-label">分类</span>
           <span className="select-shell">
@@ -357,24 +472,55 @@ export function ModsView({ onNotify }: ModsViewProps) {
             GTA ModX
           </button>
         </div>
-      </form>
+        </form>
+      ) : (
+        <div className="mods-search-bar">
+          <span>
+            <Search size={15} aria-hidden="true" />
+            搜索结果：{activeQuery}
+          </span>
+          <button
+            type="button"
+            className="button button-ghost"
+            onClick={() => {
+              setSearchInput("")
+              onClearSearch()
+            }}
+          >
+            返回 MOD 列表
+          </button>
+        </div>
+      )}
 
       <div className="mods-summary">
         <span role="status" aria-live="polite">
-          {loading ? (
-            <>
-              <LoaderCircle
-                className="spin"
-                size={15}
-                aria-hidden="true"
-              />
-              正在读取 MOD 列表
-            </>
-          ) : (
-            `${formatCount(total)} 个 MOD`
-          )}
+          {activeQuery
+            ? searchLoading
+              ? (
+                  <>
+                    <LoaderCircle
+                      className="spin"
+                      size={15}
+                      aria-hidden="true"
+                    />
+                    正在搜索 GTA ModX
+                  </>
+                )
+              : `${formatCount(searchResults.length)} 个搜索结果`
+            : loading
+              ? (
+                  <>
+                    <LoaderCircle
+                      className="spin"
+                      size={15}
+                      aria-hidden="true"
+                    />
+                    正在读取 MOD 列表
+                  </>
+                )
+              : `${formatCount(total)} 个 MOD`}
         </span>
-        {totalPages > 0 ? (
+        {!activeQuery && totalPages > 0 ? (
           <nav className="mods-pagination" aria-label="MOD 列表分页">
             <button
               type="button"
@@ -407,7 +553,7 @@ export function ModsView({ onNotify }: ModsViewProps) {
         ) : null}
       </div>
 
-      {error ? (
+      {!activeQuery && error ? (
         <div className="inline-alert mods-error" role="alert">
           <AlertTriangle size={16} aria-hidden="true" />
           <span>{error}</span>
@@ -424,7 +570,22 @@ export function ModsView({ onNotify }: ModsViewProps) {
         </div>
       ) : null}
 
-      {!loading && !error && !hasItems ? (
+      {activeQuery && searchError ? (
+        <div className="inline-alert mods-error" role="alert">
+          <AlertTriangle size={16} aria-hidden="true" />
+          <span>{searchError}</span>
+          <button
+            type="button"
+            className="button button-ghost"
+            disabled={searchLoading}
+            onClick={() => setSearchRetry((value) => value + 1)}
+          >
+            重试
+          </button>
+        </div>
+      ) : null}
+
+      {!activeQuery && !loading && !error && !hasItems ? (
         <div className="empty-state mods-empty">
           <span className="empty-icon" aria-hidden="true">
             <Download size={20} strokeWidth={1.7} />
@@ -434,14 +595,42 @@ export function ModsView({ onNotify }: ModsViewProps) {
         </div>
       ) : null}
 
-      <div className="mods-grid" aria-busy={loading}>
-        {loading && !hasItems
-          ? Array.from({ length: 8 }, (_, index) => (
-              <ModSkeleton key={index} />
-            ))
-          : (catalog?.items ?? []).map((item) => (
-              <ModCard key={item.id} item={item} onOpen={handleOpen} />
-            ))}
+      {activeQuery &&
+      !searchLoading &&
+      !searchError &&
+      searchResults.length === 0 ? (
+        <div className="empty-state mods-empty">
+          <span className="empty-icon" aria-hidden="true">
+            <Search size={20} strokeWidth={1.7} />
+          </span>
+          <strong>没有搜索到 MOD</strong>
+          <span>换一个关键词，或直接打开 GTA ModX 搜索。</span>
+        </div>
+      ) : null}
+
+      <div
+        className="mods-grid"
+        aria-busy={activeQuery ? searchLoading : loading}
+      >
+        {activeQuery
+          ? searchLoading
+            ? Array.from({ length: 8 }, (_, index) => (
+                <ModSkeleton key={index} />
+              ))
+            : searchResults.map((item) => (
+                <ModSearchCard
+                  key={item.url}
+                  item={item}
+                  onOpen={handleOpenSearchResult}
+                />
+              ))
+          : loading && !hasItems
+            ? Array.from({ length: 8 }, (_, index) => (
+                <ModSkeleton key={index} />
+              ))
+            : (catalog?.items ?? []).map((item) => (
+                <ModCard key={item.id} item={item} onOpen={handleOpen} />
+              ))}
       </div>
     </div>
   )

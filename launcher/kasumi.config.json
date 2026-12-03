@@ -26,16 +26,19 @@
       "dialog",
       "http.request",
       "shell.open",
+      "app.deepLink",
       "app.xbase"
     ],
     "http": {
       "allowedOrigins": [
-        "https://api.miomoe.cn"
+        "https://api.miomoe.cn",
+        "https://gtamodx.com"
       ]
     },
     "shell": {
       "allowedOrigins": [
-        "https://gtamodx.com"
+        "https://gtamodx.com",
+        "https://api.miomoe.cn"
       ]
     },
     "decorations": false,
@@ -58,16 +61,19 @@
     ],
     "permissions": [
       "http.request",
-      "shell.open"
+      "shell.open",
+      "app.deepLink"
     ],
     "http": {
       "allowedOrigins": [
-        "https://api.miomoe.cn"
+        "https://api.miomoe.cn",
+        "https://gtamodx.com"
       ]
     },
     "shell": {
       "allowedOrigins": [
-        "https://gtamodx.com"
+        "https://gtamodx.com",
+        "https://api.miomoe.cn"
       ]
     },
     "webview": {
