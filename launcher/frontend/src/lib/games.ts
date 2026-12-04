@@ -117,7 +117,11 @@ function normalizeGta6Runtime(
     DEFAULT_GTA6_RUNTIME.victoryPath,
   )
   const victorySource: VictorySource =
-    value.victorySource === "builtin" || value.victorySource === "custom"
+    value.victorySource === "builtin" ||
+    value.victorySource === "darner" ||
+    value.victorySource === "foxhound" ||
+    value.victorySource === "mandy" ||
+    value.victorySource === "custom"
       ? value.victorySource
       : DEFAULT_GTA6_RUNTIME.victorySource
   return {

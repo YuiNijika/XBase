@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import test from "node:test"
@@ -70,4 +70,61 @@ test("MOD workspace keeps search, health summary and detail views", () => {
   assert.match(panel, /cb-mods-search/)
   assert.match(panel, /cb-mod-detail/)
   assert.match(panel, /missingLinks/)
+})
+
+test("launcher supports victory, darner, foxhound and mandy sources", () => {
+  const source = read("windows", "app_plugins.cpp")
+  for (const kind of ["Victory", "Darner", "Foxhound", "Mandy", "Custom"]) {
+    assert.match(source, new RegExp(`LauncherKind::${kind}`))
+  }
+  // Environment contracts each launcher reads.
+  assert.match(source, /DARNER_GAME_DIR/)
+  assert.match(source, /LEONIDA_GAME_DIR/)
+  assert.match(source, /VICTORY_GAME_DIR/)
+  // Mandy is driven through its D3D12 terminal entry script.
+  assert.match(source, /play-d3d12\.ps1/)
+  assert.match(source, /L"-NoSmoothMotion"/)
+  assert.match(source, /L"-Game"/)
+  // Foxhound ships its own victory.exe runtime and D3D12 core.
+  assert.match(source, /FoxhoundBundleValid/)
+})
+
+test("frontend exposes labels for every launcher source", () => {
+  const types = read("frontend", "src", "lib", "types.ts")
+  for (const value of ["builtin", "darner", "foxhound", "mandy", "custom"]) {
+    assert.match(types, new RegExp(`"${value}"`))
+  }
+  const launchers = read("frontend", "src", "lib", "launchers.ts")
+  for (const value of ["Darner", "Foxhound", "Mandy", "VIctory"]) {
+    assert.match(launchers, new RegExp(value))
+  }
+})
+
+test("mandy runtime is trimmed to the terminal launch essentials", () => {
+  const mandy = join(root, "runtime", "GTAVI_Launcher", "mandy")
+  if (!existsSync(mandy)) {
+    // Runtime payloads are not committed; only assert when present locally.
+    return
+  }
+  assert.ok(existsSync(join(mandy, "scripts", "play-d3d12.ps1")))
+  assert.ok(existsSync(join(mandy, "d3d12", "scripts", "play-nvidia.ps1")))
+  assert.ok(existsSync(join(mandy, "d3d12", "target", "diag", "leonida.exe")))
+  assert.ok(
+    existsSync(
+      join(mandy, "d3d12", "target", "diag", "D3D12", "D3D12Core.dll"),
+    ),
+  )
+  const pruned = [
+    "assets", "docs", "game", "gpu-test-results", "launcher",
+    "mods", "runtime", "tests", "third_party", "viewer",
+  ]
+  for (const name of pruned) {
+    assert.equal(
+      existsSync(join(mandy, name)),
+      false,
+      `mandy/${name} should be pruned from the runtime payload`,
+    )
+  }
+  // Only the optional glyph tool survives under tools.
+  assert.deepEqual(readdirSync(join(mandy, "tools")), ["prompt_glyph_movies.py"])
 })

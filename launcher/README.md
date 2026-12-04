@@ -37,7 +37,7 @@ React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能
 - 游戏类型：完整覆盖 GTA III / VC / SA 重置版、GTA V 增强版、GTA IV / LCS、GTA VI（Xbox 移植版）与自定义。
 - 自动识别：按主程序名与目录关键词推断类型，识别失败时保留手动选择。
 - 资源映射：封面与图标直接读取 `launcher/assets/games`，构建时复制到 `dist/games`。
-- GTA VI（Xbox 移植版）配置：默认使用内置 `victory.exe`，也支持自定义 `victory.exe` 与 `game_scarlett_master.exe`。
+- GTA VI（Xbox 移植版）配置：内置四种运行时来源——`VIctory`、`Darner`、`Foxhound`、`Mandy`——另可切换到自定义启动器；主程序定位 `game_scarlett_master.exe`。
 - 自定义游戏：直接启动任意 `.exe`，可配置工作目录、启动参数与本地封面。
 - 启动链校验：检查运行时、游戏主程序、工作目录和文件名。
 - 渲染分控：独立选择 FSR3 / DLSS、升频模式、DLSS 插帧倍率与 Series S 目标规格。
@@ -46,11 +46,11 @@ React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能
 - MOD 构建器：选择 MOD 目录后自动扫描并推断安装目标，可编辑元数据与逐文件安装路径、按 III/VC/SA 限定生效游戏，一键生成 `modx.json`、打包 ZIP 或直接导入当前游戏；类型选择 `XBase` 时按 XBase 结构拆分 `plugins/*.asi` 与 `XBase/Mods/<基名>/`，并生成/合并 `package.json`。游戏过滤兼容旧清单里的 `iii`/`vc`/`sa` 别名。
 - 游戏下载：侧栏「游戏下载」页通过 `https://api.miomoe.cn/xbase/games/downlaod/list` 拉取分类作品，含封面/图标、标签、体积与夸克/迅雷/百度/123 多网盘下载源；接口不可用时回退离线列表，下载后可通过「添加本地游戏」加入游戏库。
 - 更新检测：同时读取 GitHub Releases 与 GTA ModX 的版本号并取较高者，24 小时缓存；navbar 版本号在检测到新版本时悬停触发卡片，展示更新内容、GitHub 与 GTAMODX 下载源以及刷新按钮。
-- 原生启动：通过 `CreateProcessW` 注入 `VICTORY_*` 环境变量并拉起 VIctory。
+- 原生启动：通过 `CreateProcessW` 拉起所选启动器，并按其约定注入环境变量（`VICTORY_*` / `DARNER_*` / `LEONIDA_*`）。
 - XMenu 加载：GTA VI 自动探测游戏进程 PID 并注入 `XMenuVI.dll`。
 - 配置持久化：通过 Kasumi `store` 保存，加载时兼容旧版 G2M 配置键。
 - 账号登录：侧边栏登录入口点击后展开账号卡片，卡片内按钮直接跳转系统浏览器完成 PKCE 授权；30 秒内没有收到 `xbase://` 回调时自动打开手动登录窗口，可重新授权或粘贴回调地址。优先读取 `GET /xbase/oauth` 的客户端标识与端点，失败时使用内置公开配置；账号名称优先展示公开昵称而不是登录名。
-- 开发资源：`windows.resources` 会把 `runtime/` 与 `XBase/` 整体复制到开发、构建与打包输出目录。`runtime/` 存放 `victory.exe` 与 `XMenuVI.dll`，`XBase/Mods/XMenu/` 只携带 GTA6 的 React 构建资源；三部曲资源由 XMenu 自己的安装器维护。
+- 开发资源：`windows.resources` 会把 `runtime/` 与 `XBase/` 整体复制到开发、构建与打包输出目录。`runtime/` 下 `GTAVI_Launcher/` 存放各 GTA6 启动器（`victory.exe`、`darner_*.exe`、`Foxhound-*/`、`mandy/`），`XMenu/` 存放 `XMenuVI.dll`；`XBase/Mods/XMenu/` 只携带 GTA6 的 React 构建资源，三部曲资源由 XMenu 自己的安装器维护。
 - 自绘窗口：无原生标题栏，支持拖动、双击最大化、还原与关闭。
 - 浏览器降级：普通浏览器中不调用原生命令，只保留界面与本地存储。
 
@@ -109,8 +109,11 @@ Windows 构建产物位于：
 
 ```text
 xbase-launcher.exe
-runtime\victory.exe
-runtime\XMenuVI.dll
+runtime\GTAVI_Launcher\victory.exe
+runtime\GTAVI_Launcher\darner_v2026.12.03.02.exe
+runtime\GTAVI_Launcher\Foxhound-0.8.2\
+runtime\GTAVI_Launcher\mandy\
+runtime\XMenu\XMenuVI.dll
 XBase\Mods\XMenu\ui.html
 XBase\Mods\XMenu\package.json
 XBase\Mods\XMenu\data\app.js
@@ -122,7 +125,25 @@ XBase\Mods\XMenu\data\i18n\...
 启动器只携带 GTA6 的 React 菜单资源，不包含 III / VC / SA 的菜单定义。
 启动游戏或加载修改器时，会把内置的 `XBase\Mods\XMenu` 同步到所选游戏根目录；
 如果启动器本身就解压在游戏根目录，则直接复用，不重复复制。
-`runtime` 目录只存放 VIctory 与 `XMenuVI.dll`，两者职责分离。
+`runtime\GTAVI_Launcher` 只存放启动器，`runtime\XMenu` 只存放 `XMenuVI.dll`，两者职责分离。
+
+### GTA6 启动器来源
+
+| 来源 | 入口 | 说明 |
+| --- | --- | --- |
+| `VIctory`（内置） | `victory.exe play <game>` | 默认；注入 `VICTORY_*` 环境变量，启动前清理旧的 F1 设置 |
+| `Darner` | `darner play <game>` | 注入 `DARNER_GAME_DIR/CACHE_DIR/DATA_DIR` |
+| `Foxhound` | `Foxhound.exe`（图形界面） | 自带 `victory.exe` 与 `D3D12\D3D12Core.dll`，由界面自行启动游戏 |
+| `Mandy` | `powershell -File mandy\scripts\play-d3d12.ps1 -Game <游戏目录>` | 终端启动，注入 `LEONIDA_*`，走 D3D12 兼容运行时 |
+| 自定义 | 任意 `.exe` | 注入 `VICTORY_*`，按 VIctory 参数约定启动 |
+
+Foxhound 会校验同目录下存在 `victory.exe` 与 `D3D12\D3D12Core.dll` 才算完整。
+Mandy 仅保留终端启动所需的精简载荷：`scripts/play-d3d12.ps1` 为入口，
+`d3d12/scripts/play-nvidia.ps1` 负责预编译与真正的启动，`d3d12/target/diag/leonida.exe`
+为运行时，另含 `built-with.txt`、`D3D12/D3D12Core.dll` 与可选的
+`tools/prompt_glyph_movies.py`（无 Python 时回退 Xbox 图标）。源码、测试、GUI
+启动器与构建产物均已从运行时中移除。Mandy 会复用 XBase 传入的 `LEONIDA_CACHE_DIR`
+与 `LEONIDA_DATA_DIR`，未传入时才回退到自己的 `-Data` 目录。
 
 构建需要 CMake、Visual Studio C++ 工具链、vcpkg 与 Evergreen WebView2 Runtime。
 首次开发会在 `.ksm/vcpkg/` 初始化依赖，之后复用缓存。
@@ -132,7 +153,7 @@ XBase\Mods\XMenu\data\i18n\...
 | 项 | 默认值 |
 | --- | --- |
 | 游戏本体 | 未设置，自动识别 `game_scarlett_master.exe` |
-| VIctory 运行时 | 启动器 `runtime\victory.exe` 内置，可切换自定义 |
+| 运行时来源 | 内置 `VIctory` / `Darner` / `Foxhound` / `Mandy`，或切换自定义 |
 | 数据目录 | 游戏目录下的 `data`，可选择旧的 `victory-fg\data` 或其它目录 |
 | 缓存目录 | 游戏目录下的 `cache`，可选择旧的 `victory-fg\cache` 或其它目录 |
 | 渲染档位 | FSR3 · 均衡升频 |
@@ -153,9 +174,20 @@ XBase\Mods\XMenu\data\i18n\...
 宿主构造的命令行等价于：
 
 ```text
+# VIctory / 自定义
 victory.exe play <game_scarlett_master.exe> ^
   --dlss <off|dlaa|quality|balanced|performance> ^
   --fg-type <fsr|dlss> --framegen 2 --series-s
+
+# Darner
+darner.exe play <game_scarlett_master.exe> ^
+  --dlss <off|dlaa|quality|balanced|performance> ^
+  --fg-type <fsr|dlss> --framegen 2 --series-s
+
+# Mandy（经 powershell 转交 D3D12 终端脚本；DLAA 映射为 quality）
+powershell -NoProfile -ExecutionPolicy Bypass -File mandy\scripts\play-d3d12.ps1 ^
+  -Game <游戏目录> -NoSmoothMotion -SeriesX ^
+  -Dlss <quality|balanced|performance> -FrameGen 2
 ```
 
 启动前会把 `%LOCALAPPDATA%\victory\victory-settings.txt` 备份为
@@ -165,12 +197,23 @@ victory.exe play <game_scarlett_master.exe> ^
 启动前会注入：
 
 ```text
+# VIctory / 自定义
 VICTORY_GAME_DIR
 VICTORY_CACHE_DIR
 VICTORY_DATA_DIR
 VICTORY_STREAMLINE_DIR
 VICTORY_FIDELITYFX_DIR
 VICTORY_LOG=warn
+
+# Darner
+DARNER_GAME_DIR
+DARNER_CACHE_DIR
+DARNER_DATA_DIR
+
+# Mandy
+LEONIDA_GAME_DIR
+LEONIDA_CACHE_DIR
+LEONIDA_DATA_DIR
 ```
 
 ## 渲染参数
@@ -222,9 +265,11 @@ interface GameLibrary {
 
 ## 加载修改器
 
-启动游戏后点击「加载修改器」，启动器会自动查找 `victory.exe` 的 PID，并把
+启动游戏后点击「加载修改器」，启动器会自动查找游戏进程的 PID，并把
 `XMenuVI.dll` 直接注入目标进程，不再依赖 `XMenuVILoader.exe`。游戏内按 `M`
-打开 XMenu，按 `Esc` 关闭。
+打开 XMenu，按 `Esc` 关闭。进程识别覆盖 `game_scarlett_master.exe`、`victory.exe`、
+`leonida.exe` 与 `darner*.exe`；Foxhound 与 Mandy 先经自己的启动器拉起游戏，
+启动器的 GUI/PowerShell 进程不会被误注入。
 
 注入前会检查游戏目录的 `XBase\Mods\XMenu\ui.html`，并把启动器内置的 GTA6
 React 资源同步过去，避免只更新 DLL 却保留旧版菜单页面。

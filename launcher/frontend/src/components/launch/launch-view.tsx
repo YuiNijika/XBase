@@ -14,6 +14,7 @@ import {
 import { useState } from "react"
 
 import { defaultWorkingDirectory } from "@/lib/games"
+import { launcherLabel } from "@/lib/launchers"
 import { parentDirectory } from "@/lib/path-utils"
 import {
   detectPaths,
@@ -93,6 +94,11 @@ const PROFILES: Array<{
 const MISSING_LABELS: Record<string, string> = {
   "victory.exe": "内置 VIctory 运行时",
   "builtin victory.exe": "启动器内置 victory.exe",
+  "builtin darner.exe": "启动器内置 Darner",
+  "builtin Foxhound.exe": "启动器内置 Foxhound",
+  "mandy launcher script": "Mandy 终端启动脚本",
+  "mandy runtime leonida.exe": "Mandy 运行时 leonida.exe",
+  "launcher executable": "自定义启动器",
   "game_scarlett_master.exe": "GTA6 主程序",
   "game executable": "游戏主程序",
   "working directory": "游戏目录",
@@ -100,6 +106,9 @@ const MISSING_LABELS: Record<string, string> = {
   "cache directory": "缓存目录",
   "victory.exe filename": "内置运行时文件名应为 victory.exe",
   "builtin victory.exe filename": "内置运行时文件名应为 victory.exe",
+  "darner.exe filename": "Darner 文件名无效",
+  "Foxhound.exe filename": "Foxhound 文件名无效",
+  "mandy launcher script filename": "Mandy 启动脚本无效",
   "game_scarlett_master.exe filename":
     "游戏文件名应为 game_scarlett_master.exe",
   "executable filename": "主程序文件名无效",
@@ -300,8 +309,9 @@ function buildLaunchChecks(
 ): LaunchCheck[] {
   const runtimePending = isRuntimePending(runtime)
   const data = inspectionFresh ? inspection.data : null
-  const customVictory = game.gta6?.victorySource === "custom"
-  const victoryReady = Boolean(
+  const source = game.gta6?.victorySource ?? "builtin"
+  const customLauncher = source === "custom"
+  const launcherReady = Boolean(
     data?.victoryExists && data?.executableNameValid,
   )
   const gameReady = Boolean(data?.gameExists && data?.gameNameValid)
@@ -326,18 +336,18 @@ function buildLaunchChecks(
     },
     {
       index: "02",
-      label: customVictory ? "自定义 VIctory" : "内置 VIctory",
+      label: launcherLabel(source),
       detail: data
-        ? victoryReady
+        ? launcherReady
           ? data.victoryPath ||
-            (customVictory ? "已选择 victory.exe" : "启动器内置 victory.exe")
-          : customVictory
-            ? "自定义 victory.exe 不存在"
-            : "启动器目录缺少 victory.exe"
-        : customVictory
+            (customLauncher ? "已选择启动器" : "启动器内置")
+          : customLauncher
+            ? "自定义启动器不存在"
+            : "启动器目录缺少所选运行时"
+        : customLauncher
           ? "等待路径检测"
           : "随启动器一起提供",
-      tone: data ? (victoryReady ? "ok" : "warn") : "pending",
+      tone: data ? (launcherReady ? "ok" : "warn") : "pending",
     },
     {
       index: "03",
@@ -480,7 +490,8 @@ function Gta6GameView({
     value.profile === "fsr" ? "FSR3 · 2×" : `DLSS · ${value.frameGen}×`
   const upscale =
     value.dlssMode === "off" ? "关闭升频" : `${value.dlssMode.toUpperCase()} 升频`
-  const customVictory = value.victorySource === "custom"
+  const launcherSource = value.victorySource
+  const customVictory = launcherSource === "custom"
   const resolvedCache =
     inspectionFresh && inspection.data
       ? inspection.data.cacheDirectory
@@ -588,7 +599,7 @@ function Gta6GameView({
           <span className="lx-kicker">GTA VI · 罪恶都市 · 雷奥尼达</span>
           <h1>Grand Theft Auto VI</h1>
           <p>
-            {customVictory ? "自定义 VIctory" : "内置 VIctory"} · {frameGen} ·{" "}
+            {launcherLabel(launcherSource)} · {frameGen} ·{" "}
             {upscale}
           </p>
         </div>
@@ -796,14 +807,35 @@ function Gta6GameView({
               <div
                 className="lx-source-toggle"
                 role="group"
-                aria-label="VIctory 运行时来源"
+                aria-label="启动器来源"
               >
                 <button
                   type="button"
-                  data-active={customVictory ? "false" : "true"}
+                  data-active={launcherSource === "builtin" ? "true" : "false"}
                   onClick={() => onPatchGta6({ victorySource: "builtin" })}
                 >
-                  内置
+                  VIctory
+                </button>
+                <button
+                  type="button"
+                  data-active={launcherSource === "darner" ? "true" : "false"}
+                  onClick={() => onPatchGta6({ victorySource: "darner" })}
+                >
+                  Darner
+                </button>
+                <button
+                  type="button"
+                  data-active={launcherSource === "foxhound" ? "true" : "false"}
+                  onClick={() => onPatchGta6({ victorySource: "foxhound" })}
+                >
+                  Foxhound
+                </button>
+                <button
+                  type="button"
+                  data-active={launcherSource === "mandy" ? "true" : "false"}
+                  onClick={() => onPatchGta6({ victorySource: "mandy" })}
+                >
+                  Mandy
                 </button>
                 <button
                   type="button"
@@ -814,21 +846,23 @@ function Gta6GameView({
                 </button>
               </div>
               <span className="lx-path-tag">
-                {customVictory ? "自定义" : "内置"}
+                {launcherLabel(launcherSource)}
               </span>
             </div>
             {customVictory ? (
               <PathRow
                 id="victory-path"
-                label="VIctory"
+                label="启动器"
                 value={value.victoryPath}
-                placeholder="未选择 · victory.exe"
+                placeholder="未选择 · 可执行程序"
                 onBrowse={() => void browseVictory()}
                 onChange={(victoryPath) => onPatchGta6({ victoryPath })}
               />
             ) : (
               <div className="lx-path-row">
-                <span className="lx-path-label">VIctory</span>
+                <span className="lx-path-label">
+                  {launcherLabel(launcherSource)}
+                </span>
                 <span
                   className="lx-path-readonly"
                   title={
@@ -841,7 +875,9 @@ function Gta6GameView({
                     ? inspection.data.victoryPath
                     : "随启动器一起提供"}
                 </span>
-                <span className="lx-path-tag">内置</span>
+                <span className="lx-path-tag">
+                  内置
+                </span>
               </div>
             )}
             <PathRow
@@ -883,11 +919,12 @@ function Gta6GameView({
             ) : null}
           </div>
           <p className="lx-column-note">
-            默认使用启动器内置的 VIctory；数据目录留空时使用游戏目录下的
+            当前使用 {launcherLabel(launcherSource)}。数据目录留空时使用游戏目录下的
             data，也可以选择旧的 victory-fg\data 或其它目录，选择 victory-fg
             会自动匹配其中的 data 子目录。缓存目录留空时使用游戏目录下的
             cache，也可以选择其它目录，选择 victory-fg 会自动匹配其中的
-            cache 子目录。旧存档与设置不会自动复制，F1 菜单设置只影响本次运行。
+            cache 子目录。Foxhound 会保留自己的配置界面；Mandy
+            使用终端脚本启动并沿用这里的数据与缓存目录。
           </p>
         </div>
 
@@ -1045,7 +1082,7 @@ export function LaunchView(props: LaunchViewProps) {
           <div className="lx-head-copy">
             <span className="lx-kicker">GTA VI · 罪恶都市 · 雷奥尼达</span>
             <h1>Grand Theft Auto VI</h1>
-            <p>VIctory 运行时</p>
+            <p>启动器运行时</p>
           </div>
         </header>
         <div className="lx-empty">

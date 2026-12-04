@@ -53,6 +53,20 @@ constexpr char kPermission[] = "app.xbase";
 
 std::filesystem::path LauncherDirectory();
 std::filesystem::path BuiltinVictoryPath();
+std::filesystem::path BuiltinDarnerPath();
+std::filesystem::path BuiltinFoxhoundPath();
+std::filesystem::path BuiltinMandyScriptPath();
+std::filesystem::path BuiltinMandyRuntimePath(
+    const std::filesystem::path& script
+);
+
+enum class LauncherKind {
+    Victory,
+    Darner,
+    Foxhound,
+    Mandy,
+    Custom
+};
 
 std::string LowerAscii(std::string value) {
     std::transform(
@@ -172,16 +186,51 @@ bool IsVictoryExecutable(const std::filesystem::path& path) {
     return LowerWide(path.filename().wstring()) == L"victory.exe";
 }
 
+bool IsDarnerExecutable(const std::filesystem::path& path) {
+    const std::wstring name = LowerWide(path.filename().wstring());
+    return name == L"darner.exe" ||
+        (name.rfind(L"darner_", 0) == 0 &&
+         LowerWide(path.extension().wstring()) == L".exe");
+}
+
+bool IsLauncherExecutable(const std::filesystem::path& path) {
+    return LowerWide(path.extension().wstring()) == L".exe";
+}
+
+bool IsFoxhoundExecutable(const std::filesystem::path& path) {
+    return LowerWide(path.filename().wstring()) == L"foxhound.exe";
+}
+
+bool IsMandyScript(const std::filesystem::path& path) {
+    return LowerWide(path.extension().wstring()) == L".ps1";
+}
+
+const char* LauncherKindValue(LauncherKind kind) {
+    switch (kind) {
+    case LauncherKind::Darner:
+        return "darner";
+    case LauncherKind::Foxhound:
+        return "foxhound";
+    case LauncherKind::Mandy:
+        return "mandy";
+    case LauncherKind::Custom:
+        return "custom";
+    default:
+        return "victory";
+    }
+}
+
 bool IsGta6Executable(const std::filesystem::path& path) {
     return LowerWide(path.filename().wstring()) == L"game_scarlett_master.exe";
 }
 
-struct VictorySelection {
+struct LauncherSelection {
     std::filesystem::path path;
     bool builtin = true;
+    LauncherKind kind = LauncherKind::Victory;
 };
 
-VictorySelection ResolveVictory(const Json& args) {
+LauncherSelection ResolveVictory(const Json& args) {
     const std::string source = LowerAscii(
         OptionalStringField(args, "victorySource")
     );
@@ -189,9 +238,28 @@ VictorySelection ResolveVictory(const Json& args) {
     const bool use_custom =
         source == "custom" || (source.empty() && !custom.empty());
     if (use_custom) {
-        return VictorySelection{PathFromString(custom), false};
+        return LauncherSelection{
+            PathFromString(custom), false, LauncherKind::Custom
+        };
     }
-    return VictorySelection{BuiltinVictoryPath(), true};
+    if (source == "darner") {
+        return LauncherSelection{
+            BuiltinDarnerPath(), true, LauncherKind::Darner
+        };
+    }
+    if (source == "foxhound") {
+        return LauncherSelection{
+            BuiltinFoxhoundPath(), true, LauncherKind::Foxhound
+        };
+    }
+    if (source == "mandy") {
+        return LauncherSelection{
+            BuiltinMandyScriptPath(), true, LauncherKind::Mandy
+        };
+    }
+    return LauncherSelection{
+        BuiltinVictoryPath(), true, LauncherKind::Victory
+    };
 }
 
 bool IsExistingDirectory(const std::filesystem::path& path) {
@@ -202,6 +270,15 @@ bool IsExistingDirectory(const std::filesystem::path& path) {
 bool IsExistingFile(const std::filesystem::path& path) {
     std::error_code error;
     return std::filesystem::is_regular_file(path, error);
+}
+
+bool FoxhoundBundleValid(const std::filesystem::path& foxhound) {
+    if (!IsExistingFile(foxhound) || !IsFoxhoundExecutable(foxhound)) {
+        return false;
+    }
+    const auto directory = foxhound.parent_path();
+    return IsExistingFile(directory / L"victory.exe") &&
+        IsExistingFile(directory / L"D3D12" / L"D3D12Core.dll");
 }
 
 void EnsureDirectory(const std::filesystem::path& path) {
@@ -220,7 +297,7 @@ void EnsureDirectory(const std::filesystem::path& path) {
 
 std::filesystem::path ResolveWorkingDirectory(
     const Json& args,
-    const VictorySelection& selection,
+    const LauncherSelection& selection,
     const std::filesystem::path& game
 ) {
     if (selection.builtin) {
@@ -322,6 +399,23 @@ std::filesystem::path LocalAppDataDirectory() {
         return {};
     }
     return std::filesystem::path(buffer);
+}
+
+std::filesystem::path PowerShellPath() {
+    wchar_t buffer[MAX_PATH]{};
+    const DWORD length = GetEnvironmentVariableW(
+        L"SystemRoot",
+        buffer,
+        static_cast<DWORD>(std::size(buffer))
+    );
+    if (length > 0 && length < std::size(buffer)) {
+        const auto powershell = std::filesystem::path(buffer) /
+            L"System32" / L"WindowsPowerShell" / L"v1.0" / L"powershell.exe";
+        if (IsExistingFile(powershell)) {
+            return powershell;
+        }
+    }
+    return std::filesystem::path(L"powershell.exe");
 }
 
 void PrepareVictoryMenuSettings() {
@@ -1005,14 +1099,49 @@ Json InspectGta6(const Json& args) {
     const bool working_exists = IsExistingDirectory(working);
     const bool data_is_file = IsExistingFile(data);
     const bool cache_is_file = IsExistingFile(cache);
-    const bool victory_name_valid = IsVictoryExecutable(victory);
+    bool launcher_valid = false;
+    switch (selection.kind) {
+    case LauncherKind::Darner:
+        launcher_valid = victory_exists && IsDarnerExecutable(victory);
+        break;
+    case LauncherKind::Foxhound:
+        launcher_valid = victory_exists && FoxhoundBundleValid(victory);
+        break;
+    case LauncherKind::Mandy:
+        launcher_valid =
+            victory_exists &&
+            IsMandyScript(victory) &&
+            IsExistingFile(BuiltinMandyRuntimePath(victory));
+        break;
+    case LauncherKind::Custom:
+        launcher_valid = victory_exists && IsLauncherExecutable(victory);
+        break;
+    default:
+        launcher_valid = victory_exists && IsVictoryExecutable(victory);
+        break;
+    }
     const bool game_name_valid = IsGta6Executable(game);
 
     Json missing = Json::array();
     if (!victory_exists) {
         missing.push_back(
-            selection.builtin ? "builtin victory.exe" : "victory.exe"
+            selection.kind == LauncherKind::Darner
+                ? "builtin darner.exe"
+                : selection.kind == LauncherKind::Foxhound
+                    ? "builtin Foxhound.exe"
+                    : selection.kind == LauncherKind::Mandy
+                        ? "mandy launcher script"
+                        : selection.builtin
+                            ? "builtin victory.exe"
+                            : "launcher executable"
         );
+    }
+    if (
+        selection.kind == LauncherKind::Mandy &&
+        victory_exists &&
+        !IsExistingFile(BuiltinMandyRuntimePath(victory))
+    ) {
+        missing.push_back("mandy runtime leonida.exe");
     }
     if (!game_exists) {
         missing.push_back("game_scarlett_master.exe");
@@ -1026,11 +1155,17 @@ Json InspectGta6(const Json& args) {
     if (cache_is_file) {
         missing.push_back("cache directory");
     }
-    if (!victory_name_valid) {
+    if (!launcher_valid) {
         missing.push_back(
-            selection.builtin
-                ? "builtin victory.exe filename"
-                : "victory.exe filename"
+            selection.kind == LauncherKind::Darner
+                ? "darner.exe filename"
+                : selection.kind == LauncherKind::Foxhound
+                    ? "Foxhound.exe filename"
+                    : selection.kind == LauncherKind::Mandy
+                        ? "mandy launcher script filename"
+                        : selection.kind == LauncherKind::Custom
+                            ? "launcher executable filename"
+                            : "builtin victory.exe filename"
         );
     }
     if (!game_name_valid) {
@@ -1042,7 +1177,7 @@ Json InspectGta6(const Json& args) {
         {"victoryExists", victory_exists},
         {"gameExists", game_exists},
         {"workingDirectoryExists", working_exists},
-        {"executableNameValid", victory_name_valid},
+        {"executableNameValid", launcher_valid},
         {"gameNameValid", game_name_valid},
         {"victoryPath", victory.empty() ? "" : ToUtf8(victory.wstring())},
         {"workingDirectory",
@@ -1054,6 +1189,7 @@ Json InspectGta6(const Json& args) {
          cache.empty() ? "" : ToUtf8(cache.wstring())},
         {"cacheDirectoryExists", IsExistingDirectory(cache)},
         {"builtinVictory", selection.builtin},
+        {"launcherKind", LauncherKindValue(selection.kind)},
         {"missing", std::move(missing)}
     };
 }
@@ -1130,12 +1266,43 @@ Json LaunchGta6(const Json& args) {
     const auto data = ResolveDataDirectory(args, game);
     const auto cache = ResolveCacheDirectory(args, game);
 
-    if (!IsExistingFile(victory) || !IsVictoryExecutable(victory)) {
+    bool launcher_valid = false;
+    switch (selection.kind) {
+    case LauncherKind::Darner:
+        launcher_valid =
+            IsExistingFile(victory) && IsDarnerExecutable(victory);
+        break;
+    case LauncherKind::Foxhound:
+        launcher_valid =
+            FoxhoundBundleValid(victory);
+        break;
+    case LauncherKind::Mandy:
+        launcher_valid =
+            IsExistingFile(victory) &&
+            IsMandyScript(victory) &&
+            IsExistingFile(BuiltinMandyRuntimePath(victory));
+        break;
+    case LauncherKind::Custom:
+        launcher_valid =
+            IsExistingFile(victory) && IsLauncherExecutable(victory);
+        break;
+    default:
+        launcher_valid =
+            IsExistingFile(victory) && IsVictoryExecutable(victory);
+        break;
+    }
+    if (!launcher_valid) {
         throw KSMHostException(
             "NOT_FOUND",
-            selection.builtin
-                ? "启动器 runtime 目录或根目录中缺少内置的 victory.exe。"
-                : "自定义的 victory.exe 不存在。"
+            selection.kind == LauncherKind::Darner
+                ? "启动器 runtime\\GTAVI_Launcher 中缺少内置的 darner 启动器。"
+                : selection.kind == LauncherKind::Foxhound
+                    ? "启动器 runtime\\GTAVI_Launcher 中缺少 Foxhound 启动器。"
+                    : selection.kind == LauncherKind::Mandy
+                        ? "启动器 runtime\\GTAVI_Launcher\\mandy 中缺少终端启动脚本或 leonida.exe。"
+                        : selection.kind == LauncherKind::Custom
+                            ? "自定义启动器不存在或不是 .exe 文件。"
+                            : "启动器 runtime\\GTAVI_Launcher 中缺少内置的 victory.exe。"
         );
     }
     if (!IsExistingFile(game) || !IsGta6Executable(game)) {
@@ -1198,34 +1365,104 @@ Json LaunchGta6(const Json& args) {
     EnsureDirectory(cache);
     EnsureDirectory(data);
 
-    auto streamline = DefaultStreamlineDirectory();
-    auto fidelityfx = DefaultFidelityFxDirectory();
-
     Environment environment = CurrentEnvironment();
-    SetEnvironmentValue(environment, L"VICTORY_GAME_DIR", game.parent_path());
-    SetEnvironmentValue(environment, L"VICTORY_CACHE_DIR", cache);
-    SetEnvironmentValue(environment, L"VICTORY_DATA_DIR", data);
-    SetEnvironmentValue(environment, L"VICTORY_STREAMLINE_DIR", streamline);
-    SetEnvironmentValue(environment, L"VICTORY_FIDELITYFX_DIR", fidelityfx);
-    environment[L"VICTORY_LOG"] = L"warn";
-
-    std::vector<std::wstring> arguments = {
-        L"play",
-        game.wstring(),
-        L"--dlss",
-        ToWide(dlss_mode),
-        L"--fg-type",
-        ToWide(profile),
-        L"--framegen",
-        std::to_wstring(frame_gen)
-    };
-    if (OptionalBoolField(args, "seriesS", true)) {
-        arguments.push_back(L"--series-s");
+    if (selection.kind == LauncherKind::Darner) {
+        SetEnvironmentValue(
+            environment,
+            L"DARNER_GAME_DIR",
+            game.parent_path()
+        );
+        SetEnvironmentValue(environment, L"DARNER_CACHE_DIR", cache);
+        SetEnvironmentValue(environment, L"DARNER_DATA_DIR", data);
+    } else if (selection.kind == LauncherKind::Mandy) {
+        SetEnvironmentValue(
+            environment,
+            L"LEONIDA_GAME_DIR",
+            game.parent_path()
+        );
+        SetEnvironmentValue(environment, L"LEONIDA_CACHE_DIR", cache);
+        SetEnvironmentValue(environment, L"LEONIDA_DATA_DIR", data);
+    } else {
+        SetEnvironmentValue(
+            environment,
+            L"VICTORY_GAME_DIR",
+            game.parent_path()
+        );
+        SetEnvironmentValue(environment, L"VICTORY_CACHE_DIR", cache);
+        SetEnvironmentValue(environment, L"VICTORY_DATA_DIR", data);
+        if (
+            selection.kind == LauncherKind::Victory ||
+            selection.kind == LauncherKind::Custom
+        ) {
+            auto streamline = DefaultStreamlineDirectory();
+            auto fidelityfx = DefaultFidelityFxDirectory();
+            SetEnvironmentValue(
+                environment,
+                L"VICTORY_STREAMLINE_DIR",
+                streamline
+            );
+            SetEnvironmentValue(
+                environment,
+                L"VICTORY_FIDELITYFX_DIR",
+                fidelityfx
+            );
+            environment[L"VICTORY_LOG"] = L"warn";
+        }
     }
 
-    PrepareVictoryMenuSettings();
+    const bool series_s = OptionalBoolField(args, "seriesS", true);
+    std::filesystem::path executable = victory;
+    std::vector<std::wstring> arguments;
+    if (selection.kind == LauncherKind::Mandy) {
+        executable = PowerShellPath();
+        arguments = {
+            L"-NoProfile",
+            L"-ExecutionPolicy",
+            L"Bypass",
+            L"-File",
+            victory.wstring(),
+            L"-Game",
+            game.parent_path().wstring(),
+            L"-NoSmoothMotion"
+        };
+        arguments.push_back(series_s ? L"-SeriesS" : L"-SeriesX");
+        if (profile == "fsr") {
+            arguments.push_back(L"-FsrFrameGen");
+        } else {
+            if (dlss_mode == "off") {
+                arguments.push_back(L"-NoDlss");
+            } else {
+                // play-d3d12's -Dlss accepts quality/balanced/performance/ultra;
+                // DLAA is mapped to quality so the switch stays valid.
+                const std::wstring mandy_mode =
+                    dlss_mode == "dlaa" ? L"quality" : ToWide(dlss_mode);
+                arguments.push_back(L"-Dlss");
+                arguments.push_back(mandy_mode);
+                arguments.push_back(L"-FrameGen");
+                arguments.push_back(std::to_wstring(frame_gen));
+            }
+        }
+    } else if (selection.kind != LauncherKind::Foxhound) {
+        arguments = {
+            L"play",
+            game.wstring(),
+            L"--dlss",
+            ToWide(dlss_mode),
+            L"--fg-type",
+            ToWide(profile),
+            L"--framegen",
+            std::to_wstring(frame_gen)
+        };
+        if (series_s) {
+            arguments.push_back(L"--series-s");
+        }
+    }
 
-    std::wstring command_line = BuildCommandLine(victory, arguments);
+    if (selection.kind == LauncherKind::Victory) {
+        PrepareVictoryMenuSettings();
+    }
+
+    std::wstring command_line = BuildCommandLine(executable, arguments);
     auto environment_block = EnvironmentBlock(environment);
 
     STARTUPINFOW startup{};
@@ -1235,7 +1472,7 @@ Json LaunchGta6(const Json& args) {
     PROCESS_INFORMATION process{};
 
     const BOOL created = CreateProcessW(
-        victory.wstring().c_str(),
+        executable.wstring().c_str(),
         command_line.data(),
         nullptr,
         nullptr,
@@ -1355,6 +1592,22 @@ std::filesystem::path LauncherRuntimeDirectory() {
     return directory / L"runtime";
 }
 
+std::filesystem::path LauncherGta6RuntimeDirectory() {
+    const auto runtime = LauncherRuntimeDirectory();
+    if (runtime.empty()) {
+        return {};
+    }
+    return runtime / L"GTAVI_Launcher";
+}
+
+std::filesystem::path LauncherMenuRuntimeDirectory() {
+    const auto runtime = LauncherRuntimeDirectory();
+    if (runtime.empty()) {
+        return {};
+    }
+    return runtime / L"XMenu";
+}
+
 std::filesystem::path LauncherMenuDirectory() {
     const auto directory = LauncherDirectory();
     if (directory.empty()) {
@@ -1444,9 +1697,13 @@ int InstallGta6MenuAssets(const std::filesystem::path& game_root) {
 }
 
 std::filesystem::path BuiltinVictoryPath() {
-    const auto runtime = LauncherRuntimeDirectory();
-    if (!runtime.empty()) {
-        const auto candidate = runtime / L"victory.exe";
+    for (const auto& directory : {
+             LauncherGta6RuntimeDirectory(),
+             LauncherRuntimeDirectory()}) {
+        if (directory.empty()) {
+            continue;
+        }
+        const auto candidate = directory / L"victory.exe";
         if (IsExistingFile(candidate)) {
             return candidate;
         }
@@ -1456,6 +1713,110 @@ std::filesystem::path BuiltinVictoryPath() {
         return {};
     }
     return launcher / L"victory.exe";
+}
+
+std::filesystem::path BuiltinDarnerPath() {
+    for (const auto& directory : {
+             LauncherGta6RuntimeDirectory(),
+             LauncherRuntimeDirectory()}) {
+        if (directory.empty() || !IsExistingDirectory(directory)) {
+            continue;
+        }
+        const auto exact = directory / L"darner.exe";
+        if (IsExistingFile(exact)) {
+            return exact;
+        }
+        std::filesystem::path newest;
+        std::error_code error;
+        std::filesystem::directory_iterator iterator(
+            directory,
+            std::filesystem::directory_options::skip_permission_denied,
+            error
+        );
+        const std::filesystem::directory_iterator end;
+        while (!error && iterator != end) {
+            std::error_code status_error;
+            if (iterator->is_regular_file(status_error) &&
+                IsDarnerExecutable(iterator->path()) &&
+                (newest.empty() ||
+                 LowerWide(iterator->path().filename().wstring()) >
+                     LowerWide(newest.filename().wstring()))) {
+                newest = iterator->path();
+            }
+            iterator.increment(error);
+        }
+        if (!newest.empty()) {
+            return newest;
+        }
+    }
+    return {};
+}
+
+std::filesystem::path BuiltinFoxhoundPath() {
+    for (const auto& directory : {
+             LauncherGta6RuntimeDirectory(),
+             LauncherRuntimeDirectory()}) {
+        if (directory.empty() || !IsExistingDirectory(directory)) {
+            continue;
+        }
+        const auto exact = directory / L"Foxhound.exe";
+        if (IsExistingFile(exact)) {
+            return exact;
+        }
+        std::filesystem::path newest_directory;
+        std::error_code error;
+        std::filesystem::directory_iterator iterator(
+            directory,
+            std::filesystem::directory_options::skip_permission_denied,
+            error
+        );
+        const std::filesystem::directory_iterator end;
+        while (!error && iterator != end) {
+            std::error_code status_error;
+            const std::wstring name =
+                LowerWide(iterator->path().filename().wstring());
+            if (iterator->is_directory(status_error) &&
+                name.rfind(L"foxhound-", 0) == 0 &&
+                (newest_directory.empty() || name >
+                    LowerWide(newest_directory.filename().wstring()))) {
+                newest_directory = iterator->path();
+            }
+            iterator.increment(error);
+        }
+        if (!newest_directory.empty()) {
+            const auto candidate = newest_directory / L"Foxhound.exe";
+            if (IsExistingFile(candidate)) {
+                return candidate;
+            }
+        }
+    }
+    return {};
+}
+
+std::filesystem::path BuiltinMandyScriptPath() {
+    for (const auto& directory : {
+             LauncherGta6RuntimeDirectory(),
+             LauncherRuntimeDirectory()}) {
+        if (directory.empty()) {
+            continue;
+        }
+        const auto candidate =
+            directory / L"mandy" / L"scripts" / L"play-d3d12.ps1";
+        if (IsExistingFile(candidate)) {
+            return candidate;
+        }
+    }
+    return {};
+}
+
+std::filesystem::path BuiltinMandyRuntimePath(
+    const std::filesystem::path& script
+) {
+    if (script.empty()) {
+        return {};
+    }
+    const auto mandy = script.parent_path().parent_path();
+    return mandy / L"d3d12" / L"target" / L"diag" / L"leonida.exe";
 }
 
 std::vector<std::filesystem::path> MenuSearchDirectories(const Json& args) {
@@ -1471,6 +1832,8 @@ std::vector<std::filesystem::path> MenuSearchDirectories(const Json& args) {
     add("gamePath", true);
     add("victoryPath", true);
     add("workingDirectory", false);
+    AddSearchDirectory(directories, LauncherMenuRuntimeDirectory());
+    AddSearchDirectory(directories, LauncherGta6RuntimeDirectory());
     AddSearchDirectory(directories, LauncherRuntimeDirectory());
     AddSearchDirectory(directories, LauncherDirectory());
 
@@ -1584,7 +1947,10 @@ BOOL CALLBACK EnumGameWindows(HWND window, LPARAM parameter) {
         return TRUE;
     }
     const std::wstring name = LowerWide(image.filename().wstring());
-    const bool victory = name == L"victory.exe";
+    const bool victory =
+        name == L"victory.exe" ||
+        name == L"leonida.exe" ||
+        name.rfind(L"darner", 0) == 0;
     if (!victory && name != L"game_scarlett_master.exe") {
         return TRUE;
     }
@@ -2050,7 +2416,19 @@ Json LoadMenu(const Json& args) {
             throw KSMHostException("INVALID_ARGS", "pid must be positive.");
         }
         if (raw_pid > 0) {
-            preferred = static_cast<DWORD>(raw_pid);
+            const auto image = ProcessImagePath(
+                static_cast<DWORD>(raw_pid)
+            );
+            const std::wstring name =
+                LowerWide(image.filename().wstring());
+            if (
+                name == L"victory.exe" ||
+                name == L"leonida.exe" ||
+                name == L"game_scarlett_master.exe" ||
+                name.rfind(L"darner", 0) == 0
+            ) {
+                preferred = static_cast<DWORD>(raw_pid);
+            }
         }
     }
 

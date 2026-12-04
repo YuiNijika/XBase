@@ -2,7 +2,12 @@ import type { GameType } from "@/lib/game-types"
 
 export type LaunchProfile = "fsr" | "dlss"
 
-export type VictorySource = "builtin" | "custom"
+export type VictorySource =
+  | "builtin"
+  | "darner"
+  | "foxhound"
+  | "mandy"
+  | "custom"
 
 export type { GameType } from "@/lib/game-types"
 
@@ -64,6 +69,7 @@ export interface XBaseInspection {
   cacheDirectory: string
   cacheDirectoryExists: boolean
   builtinVictory: boolean
+  launcherKind?: "victory" | "darner" | "foxhound" | "mandy" | "custom"
   missing: string[]
 }
 

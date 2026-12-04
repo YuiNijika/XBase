@@ -15,6 +15,7 @@ import { GameCover } from "@/components/games/game-cover"
 import { GameModsPanel } from "@/components/game/game-mods-panel"
 import { LaunchView } from "@/components/launch/launch-view"
 import { defaultWorkingDirectory } from "@/lib/games"
+import { launcherLabel } from "@/lib/launchers"
 import {
   getGameTypeMeta,
   isGta5Type,
@@ -161,7 +162,7 @@ function CustomGamePanel({
           <header className="cb-panel-head">
             <div>
               <h2>启动配置</h2>
-              <span>直接调用主程序，不经过 VIctory 运行时。</span>
+              <span>直接调用主程序，不经过启动器运行时。</span>
             </div>
             <button
               type="button"
@@ -363,7 +364,7 @@ function OverviewPanel({
     ? [
         { label: "Kasumi 宿主", value: runtime.available ? "已连接" : "预览模式" },
         {
-          label: "VIctory 运行时",
+          label: `${launcherLabel(game.gta6?.victorySource)} 运行时`,
           value: data
             ? data.victoryExists
               ? "已找到"
@@ -589,11 +590,11 @@ function FilesPanel({
             value: game.gta6.cacheDirectory || "游戏目录\\cache",
           },
           {
-            label: "VIctory 来源",
+            label: "启动器来源",
             value:
               game.gta6.victorySource === "custom"
-                ? game.gta6.victoryPath || "未选择自定义 victory.exe"
-                : "启动器内置",
+                ? game.gta6.victoryPath || "未选择自定义启动器"
+                : launcherLabel(game.gta6.victorySource),
           },
         ]
       : []),
@@ -699,9 +700,7 @@ export function GameView(props: GameViewProps) {
   const vi = isGta6Type(game.type)
   const ready = isGameReady(game, inspection, inspectionFresh)
   const runtimeLabel = vi
-    ? game.gta6?.victorySource === "custom"
-      ? "自定义 VIctory"
-      : "内置 VIctory"
+    ? launcherLabel(game.gta6?.victorySource)
     : "直接启动"
 
   return (

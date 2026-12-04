@@ -105,6 +105,21 @@ async function runSmokeTest(ready: boolean): Promise<void> {
     if (custom.builtinVictory !== false) {
       throw new Error('自定义 VIctory 分流失败')
     }
+    for (const source of ['darner', 'foxhound', 'mandy'] as const) {
+      const result = await withTimeout(
+        inspectGta6({
+          ...DEFAULT_LAUNCH_CONFIG,
+          victorySource: source,
+          workingDirectory: 'C:\\xbase-smoke',
+          gamePath: 'C:\\xbase-smoke\\game_scarlett_master.exe',
+        }),
+        5000,
+        `inspectGta6-${source}`,
+      )
+      if (result.launcherKind !== source) {
+        throw new Error(`${source} 分流失败`)
+      }
+    }
     smokeLog(
       `inspect builtin=${String(inspection.builtinVictory)} custom=${String(custom.builtinVictory)} missing=${JSON.stringify(custom.missing)}`,
     )

@@ -55,7 +55,13 @@ function dlssMode(value: unknown): DlssMode {
 function victorySource(
   value: unknown,
 ): VictorySource {
-  if (value === "builtin" || value === "custom") {
+  if (
+    value === "builtin" ||
+    value === "darner" ||
+    value === "foxhound" ||
+    value === "mandy" ||
+    value === "custom"
+  ) {
     return value
   }
   return DEFAULT_LAUNCH_CONFIG.victorySource

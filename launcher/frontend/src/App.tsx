@@ -26,6 +26,7 @@ import {
   isGta6Type,
   usesVictoryRuntime,
 } from "@/lib/game-types"
+import { launcherLabel } from "@/lib/launchers"
 import {
   clearAuthSession,
   completeOAuthLogin,
@@ -555,7 +556,7 @@ export default function App() {
             : `DLSS · ${runtimeConfig?.frameGen ?? 2}×`
         pushNotice(
           "success",
-          "GTA6 已交给 VIctory",
+          `GTA6 已交给 ${launcherLabel(runtimeConfig?.victorySource)}`,
           `进程 PID ${result.pid} · ${frameLabel}`,
         )
       } else {
