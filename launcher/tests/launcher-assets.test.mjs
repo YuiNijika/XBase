@@ -85,6 +85,9 @@ test("launcher supports victory, darner, foxhound and mandy sources", () => {
   assert.match(source, /play-d3d12\.ps1/)
   assert.match(source, /L"-NoSmoothMotion"/)
   assert.match(source, /L"-Game"/)
+  // Mandy must not share Victory's pipeline cache; it keeps its own cache-2/data.
+  assert.match(source, /L"cache-2"/)
+  assert.match(source, /LEONIDA_CACHE_DIR/)
   // Foxhound ships its own victory.exe runtime and D3D12 core.
   assert.match(source, /FoxhoundBundleValid/)
 })

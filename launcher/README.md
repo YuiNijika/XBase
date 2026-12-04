@@ -142,8 +142,10 @@ Mandy 仅保留终端启动所需的精简载荷：`scripts/play-d3d12.ps1` 为�
 `d3d12/scripts/play-nvidia.ps1` 负责预编译与真正的启动，`d3d12/target/diag/leonida.exe`
 为运行时，另含 `built-with.txt`、`D3D12/D3D12Core.dll` 与可选的
 `tools/prompt_glyph_movies.py`（无 Python 时回退 Xbox 图标）。源码、测试、GUI
-启动器与构建产物均已从运行时中移除。Mandy 会复用 XBase 传入的 `LEONIDA_CACHE_DIR`
-与 `LEONIDA_DATA_DIR`，未传入时才回退到自己的 `-Data` 目录。
+启动器与构建产物均已从运行时中移除。Mandy 使用独立的 D3D12 缓存：XBase 把
+`LEONIDA_CACHE_DIR` 指向 `<数据目录>\cache-2`、`LEONIDA_DATA_DIR` 指向
+`<数据目录>\data`，与 VIctory 的 `cache` 完全隔离——共用同一缓存会让 D3D12
+管线缓存与 VIctory 的格式不匹配，导致加载动画后崩溃。
 
 构建需要 CMake、Visual Studio C++ 工具链、vcpkg 与 Evergreen WebView2 Runtime。
 首次开发会在 `.ksm/vcpkg/` 初始化依赖，之后复用缓存。

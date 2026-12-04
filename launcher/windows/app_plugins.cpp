@@ -1375,13 +1375,20 @@ Json LaunchGta6(const Json& args) {
         SetEnvironmentValue(environment, L"DARNER_CACHE_DIR", cache);
         SetEnvironmentValue(environment, L"DARNER_DATA_DIR", data);
     } else if (selection.kind == LauncherKind::Mandy) {
+        // Mandy/D3D12 uses its own pipeline and shader cache format; pointing it at
+        // Victory's cache makes the D3D12 pipeline cache "not fit its pipelines" and
+        // crash right after the loading screen. Keep dedicated cache-2/data folders.
+        const auto mandy_cache = data / L"cache-2";
+        const auto mandy_data = data / L"data";
+        EnsureDirectory(mandy_cache);
+        EnsureDirectory(mandy_data);
         SetEnvironmentValue(
             environment,
             L"LEONIDA_GAME_DIR",
             game.parent_path()
         );
-        SetEnvironmentValue(environment, L"LEONIDA_CACHE_DIR", cache);
-        SetEnvironmentValue(environment, L"LEONIDA_DATA_DIR", data);
+        SetEnvironmentValue(environment, L"LEONIDA_CACHE_DIR", mandy_cache);
+        SetEnvironmentValue(environment, L"LEONIDA_DATA_DIR", mandy_data);
     } else {
         SetEnvironmentValue(
             environment,
@@ -2769,6 +2776,29 @@ bool IsModLoaderInstalled(const std::filesystem::path& game_root) {
         IsExistingFile(game_root / L"scripts" / L"modloader.asi");
 }
 
+std::filesystem::path DetectAsiLoaderPath(
+    const std::filesystem::path& game_root
+) {
+    static const wchar_t* kCandidates[] = {
+        L"dinput8.dll",
+        L"dsound.dll",
+        L"d3d9.dll",
+        L"winmm.dll",
+        L"wm2.dll",
+        L"vorbisFile.dll",
+        L"xlive.dll",
+        L"version.dll",
+        L"OpenIV.asi"
+    };
+    for (const auto* candidate : kCandidates) {
+        const auto path = game_root / candidate;
+        if (IsExistingFile(path)) {
+            return path;
+        }
+    }
+    return std::filesystem::path();
+}
+
 void AppendLauncherMods(const std::filesystem::path& game_root, Json& mods) {
     const auto collect_records = [](const std::filesystem::path& directory) {
         std::vector<std::filesystem::path> records;
@@ -3161,6 +3191,182 @@ Json ListMods(const Json& args) {
         "XBase Launcher 的 MOD 安装清单与链接记录"
     );
 
+    Json prerequisites = Json::array();
+    const auto detect_prereq_path =
+        [&game_root](std::initializer_list<const wchar_t*> candidates)
+        -> std::filesystem::path {
+        for (const auto* candidate : candidates) {
+            const auto full = game_root / candidate;
+            if (IsExistingFile(full) || IsExistingDirectory(full)) {
+                return full;
+            }
+        }
+        return std::filesystem::path();
+    };
+    const auto add_prerequisite = [&prerequisites](
+        const char* key,
+        const char* label,
+        const std::filesystem::path& detected_path,
+        const char* scan_scope,
+        const char* hint
+    ) {
+        const bool detected = !detected_path.empty();
+        Json item{
+            {"key", key},
+            {"label", label},
+            {"detected", detected},
+            {"scanScope", scan_scope},
+            {"hint", hint},
+        };
+        item["detectedPath"] = detected
+            ? Json(ToUtf8(detected_path.wstring()))
+            : Json(nullptr);
+        prerequisites.push_back(std::move(item));
+    };
+
+    const std::string family = LowerAscii(game_type);
+    if (IsGta5Game(game_type)) {
+        add_prerequisite(
+            "scripthookv",
+            "ScriptHook V",
+            detect_prereq_path({L"ScriptHookV.dll"}),
+            "root",
+            "GTA V 脚本与 ASI 的基础加载器"
+        );
+        add_prerequisite(
+            "scripthookvdotnet",
+            "ScriptHookVDotNet",
+            detect_prereq_path({
+                L"ScriptHookVDotNet.asi",
+                L"scripts/ScriptHookVDotNet3.dll",
+                L"scripts/ScriptHookVDotNet2.dll"
+            }),
+            "scriptsPlugins",
+            ".NET 脚本运行时"
+        );
+        add_prerequisite(
+            "asiloader",
+            "ASI Loader",
+            DetectAsiLoaderPath(game_root),
+            "root",
+            "ASI 插件代理 DLL"
+        );
+        add_prerequisite(
+            "lml",
+            "Lenny's Mod Loader",
+            detect_prereq_path({L"lml"}),
+            "root",
+            "按模组文件夹加载的模组管理器"
+        );
+    } else if (IsUnrealDefinitiveGame(game_type)) {
+        add_prerequisite(
+            "ue4ss",
+            "UE4SS",
+            detect_prereq_path({
+                L"Gameface/Binaries/Win64/ue4ss/UE4SS.dll",
+                L"Gameface/Binaries/Win64/dwmapi.dll"
+            }),
+            "root",
+            "UE4 / UE5 Lua 与蓝图模组加载器"
+        );
+    } else if (family == "gtaiv") {
+        add_prerequisite(
+            "asiloader",
+            "ASI Loader",
+            DetectAsiLoaderPath(game_root),
+            "root",
+            "ASI 插件代理 DLL"
+        );
+        add_prerequisite(
+            "scripthook",
+            "ScriptHook",
+            detect_prereq_path({L"ScriptHook.dll"}),
+            "root",
+            "GTA IV 脚本与插件加载器"
+        );
+    } else if (family == "gtavi_pc_for_xbox") {
+        // GTA VI 由启动器注入 XMenu，无需额外前置组件。
+    } else {
+        const bool is_iii = family == "gtaiii";
+        const bool is_vc = family == "gtavc";
+        const bool is_sa = family == "gtasa";
+        const bool is_story_port = family == "gtalcs" || family == "gtavcs";
+        add_prerequisite(
+            "asiloader",
+            "ASI Loader",
+            DetectAsiLoaderPath(game_root),
+            "root",
+            "Ultimate ASI Loader 代理 DLL"
+        );
+        add_prerequisite(
+            "modloader",
+            "ModLoader",
+            detect_prereq_path({
+                L"modloader.asi",
+                L"scripts/modloader.asi",
+                L"modloader"
+            }),
+            "scriptsPlugins",
+            "模型 / 纹理 / 数据资源加载器"
+        );
+        if (is_iii || is_vc || is_sa) {
+            add_prerequisite(
+                "cleo",
+                "CLEO",
+                detect_prereq_path({
+                    is_iii
+                        ? L"III.CLEO.asi"
+                        : (is_vc ? L"VC.CLEO.asi" : L"CLEO.asi"),
+                    L"CLEO.asi",
+                    L"cleo.asi"
+                }),
+                "root",
+                "CLEO 脚本引擎（.cs 脚本）"
+            );
+            add_prerequisite(
+                "cleo_redux",
+                "CLEO Redux",
+                detect_prereq_path({
+                    L"plugins/cleo_redux.asi",
+                    L"cleo/cleo_redux.asi",
+                    L"cleo_redux.asi"
+                }),
+                "scriptsPlugins",
+                "CLEO Redux 脚本引擎（.js / .ts）"
+            );
+            const wchar_t* silent_file = is_iii
+                ? L"SilentPatchIII.asi"
+                : (is_vc ? L"SilentPatchVC.asi" : L"SilentPatchSA.asi");
+            const char* silent_label = is_iii
+                ? "SilentPatch III"
+                : (is_vc ? "SilentPatch VC" : "SilentPatch SA");
+            const std::wstring silent_scripts =
+                std::wstring(L"scripts/") + silent_file;
+            add_prerequisite(
+                "silentpatch",
+                silent_label,
+                detect_prereq_path({silent_file, silent_scripts.c_str()}),
+                "scriptsPlugins",
+                "修复游戏已知问题的补丁（可选）"
+            );
+            add_prerequisite(
+                "d3d8to9",
+                "D3D8to9",
+                detect_prereq_path({L"d3d8.dll"}),
+                "root",
+                "将 D3D8 转为 D3D9 的渲染兼容层（可选）"
+            );
+        } else if (is_story_port) {
+            add_prerequisite(
+                "cleo",
+                "CLEO",
+                detect_prereq_path({L"CLEO.asi", L"cleo.asi"}),
+                "root",
+                "CLEO 脚本引擎（.cs 脚本）"
+            );
+        }
+    }
+
     return Json{
         {"gameRoot", ToUtf8(game_root.wstring())},
         {"gameType", game_type},
@@ -3174,11 +3380,7 @@ Json ListMods(const Json& args) {
          ToUtf8(LauncherRecordsDirectory(game_root).wstring())},
         {"modLoaderInstalled", IsModLoaderInstalled(game_root)},
         {"scriptHookInstalled", IsExistingFile(game_root / L"ScriptHookV.dll")},
-        {"asiLoaderInstalled",
-         IsExistingFile(game_root / L"dinput8.dll") ||
-         IsExistingFile(game_root / L"dsound.dll") ||
-         IsExistingFile(game_root / L"version.dll") ||
-         IsExistingFile(game_root / L"OpenIV.asi")},
+        {"asiLoaderInstalled", !DetectAsiLoaderPath(game_root).empty()},
         {"ue4ssInstalled",
          IsExistingFile(
              game_root / L"Gameface" / L"Binaries" / L"Win64" /
@@ -3187,6 +3389,7 @@ Json ListMods(const Json& args) {
              game_root / L"Gameface" / L"Binaries" / L"Win64" /
              L"dwmapi.dll")},
         {"modDirectories", std::move(mod_directories)},
+        {"prerequisites", std::move(prerequisites)},
         {"mods", std::move(mods)},
         {"plugins", std::move(plugins)}
     };

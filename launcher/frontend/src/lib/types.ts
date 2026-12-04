@@ -161,6 +161,16 @@ export interface GameModDirectory {
   hint: string
 }
 
+export interface GamePrerequisiteEntry {
+  key: string
+  label: string
+  detected: boolean
+  detectedPath: string | null
+  scanScope: "root" | "scriptsPlugins" | string
+  hint?: string
+  required?: boolean
+}
+
 export interface GameModsSnapshot {
   gameRoot: string
   gameType?: string
@@ -176,6 +186,7 @@ export interface GameModsSnapshot {
   asiLoaderInstalled?: boolean
   ue4ssInstalled?: boolean
   modDirectories?: GameModDirectory[]
+  prerequisites?: GamePrerequisiteEntry[]
   mods: GameModEntry[]
   plugins: GamePluginEntry[]
 }

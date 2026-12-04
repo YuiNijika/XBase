@@ -39,6 +39,7 @@ import type {
   GameModEntry,
   GameModsSnapshot,
   GameProfile,
+  GamePrerequisiteEntry,
   RuntimeInfo,
 } from "@/lib/types"
 
@@ -50,6 +51,16 @@ type GameModsPanelProps = {
     title: string,
     message?: string,
   ) => void
+}
+
+type ModFilter = "all" | "launcher" | "broken"
+
+type EnvState = "ok" | "warn" | "unknown"
+
+const FILTER_LABELS: Record<ModFilter, string> = {
+  all: "全部",
+  launcher: "Launcher 安装",
+  broken: "链接异常",
 }
 
 const linkModeLabels: Record<string, string> = {
@@ -89,6 +100,7 @@ export function GameModsPanel({
   const [removing, setRemoving] = useState<string | null>(null)
   const [importOpen, setImportOpen] = useState(false)
   const [query, setQuery] = useState("")
+  const [filter, setFilter] = useState<ModFilter>("all")
   const [expandedMod, setExpandedMod] = useState<string | null>(null)
   const importMenuRef = useRef<HTMLDivElement | null>(null)
   const importTriggerRef = useRef<HTMLButtonElement | null>(null)
@@ -267,12 +279,24 @@ export function GameModsPanel({
   const legacy = !gta5 && !unreal && !gta6
   const directories = snapshot?.modDirectories ?? []
   const launcherMods = mods.filter((mod) => mod.origin === "launcher")
-  const brokenMods = launcherMods.filter(
-    (mod) => mod.linkHealth === "broken",
-  )
+  const brokenMods = launcherMods.filter((mod) => mod.linkHealth === "broken")
+  const filterCounts: Record<ModFilter, number> = {
+    all: mods.length,
+    launcher: launcherMods.length,
+    broken: brokenMods.length,
+  }
+  const filteredMods = mods.filter((mod) => {
+    if (filter === "launcher" && mod.origin !== "launcher") {
+      return false
+    }
+    if (filter === "broken" && mod.linkHealth !== "broken") {
+      return false
+    }
+    return true
+  })
   const normalizedQuery = query.trim().toLocaleLowerCase("zh-CN")
   const visibleMods = normalizedQuery
-    ? mods.filter((mod) =>
+    ? filteredMods.filter((mod) =>
         [
           mod.name,
           mod.id,
@@ -285,7 +309,7 @@ export function GameModsPanel({
           .toLocaleLowerCase("zh-CN")
           .includes(normalizedQuery),
       )
-    : mods
+    : filteredMods
   const preferredDirectoryIds = gta5
     ? ["mods"]
     : unreal
@@ -316,20 +340,196 @@ export function GameModsPanel({
     Boolean(snapshot?.xbaseExists) &&
     snapshot?.modLoaderInstalled === false &&
     mods.some((mod) => mod.origin === "launcher")
+  const emptyModsText = gta5
+    ? "暂未发现 MOD。可导入 ASI、ScriptHookVDotNet 脚本、LML 文件夹或 DLC。"
+    : unreal
+      ? "暂未发现 MOD。可导入 .pak / .utoc / .ucas、UE4SS 或 Lua 脚本。"
+      : "暂未发现 MOD，点击「导入 MOD」选择文件夹、压缩包或单文件安装。"
+
+  const envChecks: Array<{ label: string; state: EnvState; detail: string }> =
+    []
+  if (snapshot) {
+    if (gta5) {
+      envChecks.push({
+        label: "ScriptHookV",
+        state: snapshot.scriptHookInstalled ? "ok" : "warn",
+        detail: snapshot.scriptHookInstalled ? "已安装" : "未检测到",
+      })
+      envChecks.push({
+        label: "ASI Loader",
+        state: snapshot.asiLoaderInstalled ? "ok" : "warn",
+        detail: snapshot.asiLoaderInstalled ? "已安装" : "未检测到",
+      })
+    } else if (unreal) {
+      envChecks.push({
+        label: "UE4SS",
+        state: snapshot.ue4ssInstalled ? "ok" : "warn",
+        detail: snapshot.ue4ssInstalled ? "已安装" : "未检测到",
+      })
+      envChecks.push({
+        label: "ASI Loader",
+        state: snapshot.asiLoaderInstalled ? "ok" : "warn",
+        detail: snapshot.asiLoaderInstalled ? "已安装" : "未检测到",
+      })
+    } else if (legacy) {
+      envChecks.push({
+        label: "ModLoader",
+        state:
+          snapshot.modLoaderInstalled === false
+            ? "warn"
+            : snapshot.modLoaderInstalled
+              ? "ok"
+              : "unknown",
+        detail:
+          snapshot.modLoaderInstalled === false
+            ? "未检测到"
+            : snapshot.modLoaderInstalled
+              ? "已安装"
+              : "未检测",
+      })
+      envChecks.push({
+        label: "ASI Loader",
+        state:
+          snapshot.asiLoaderInstalled === false
+            ? "warn"
+            : snapshot.asiLoaderInstalled
+              ? "ok"
+              : "unknown",
+        detail:
+          snapshot.asiLoaderInstalled === false
+            ? "未检测到"
+            : snapshot.asiLoaderInstalled
+              ? "已安装"
+              : "未检测",
+      })
+    }
+  }
+
+  const requiredByMap = new Map<string, string[]>()
+  const registerRequirement = (key: string, modName: string) => {
+    const list = requiredByMap.get(key)
+    if (!list) {
+      requiredByMap.set(key, [modName])
+      return
+    }
+    if (!list.includes(modName)) {
+      list.push(modName)
+    }
+  }
+  for (const mod of mods) {
+    const type = (mod.type ?? "").toLocaleLowerCase("en")
+    const keys = new Set<string>()
+    for (const requirement of mod.prerequisites ?? []) {
+      const normalized = requirement.trim().toLocaleLowerCase("en")
+      if (!normalized) {
+        continue
+      }
+      if (normalized.includes("redux")) {
+        keys.add("cleo_redux")
+      } else if (normalized.includes("cleo")) {
+        keys.add("cleo")
+      } else if (normalized.includes("modloader")) {
+        keys.add("modloader")
+      } else if (normalized.includes("silentpatch")) {
+        keys.add("silentpatch")
+      } else if (normalized.includes("d3d8to9")) {
+        keys.add("d3d8to9")
+      } else if (
+        normalized.includes("scripthookv") &&
+        normalized.includes("dotnet")
+      ) {
+        keys.add("scripthookvdotnet")
+      } else if (normalized.includes("scripthook")) {
+        keys.add("scripthookv")
+      } else if (normalized.includes("ue4ss")) {
+        keys.add("ue4ss")
+      } else if (normalized.includes("lml") || normalized.includes("lenny")) {
+        keys.add("lml")
+      } else if (normalized.includes("asi")) {
+        keys.add("asiloader")
+      }
+    }
+    if (type.includes("redux")) {
+      keys.add("cleo_redux")
+    } else if (type.includes("cleo")) {
+      keys.add("cleo")
+    }
+    if (type.includes("modloader")) {
+      keys.add("modloader")
+    }
+    if (type.includes("lml")) {
+      keys.add("lml")
+    }
+    if (type.includes("shvdn") || type.includes("scripthookvdotnet")) {
+      keys.add("scripthookvdotnet")
+    } else if (type === "scripts") {
+      keys.add("scripthookvdotnet")
+    }
+    if (type.includes("ue4ss")) {
+      keys.add("ue4ss")
+    }
+    if (type === "mixed") {
+      keys.add("modloader")
+      keys.add("asiloader")
+    }
+    if (type.includes("asi")) {
+      keys.add("asiloader")
+    }
+    if (keys.size > 0) {
+      keys.add("asiloader")
+    }
+    for (const key of keys) {
+      registerRequirement(key, mod.name)
+    }
+  }
+
+  const fallbackPrerequisites: GamePrerequisiteEntry[] = envChecks.map(
+    (item) => ({
+      key: item.label.toLocaleLowerCase("en").replace(/\s+/g, "_"),
+      label: item.label,
+      detected: item.state === "ok",
+      detectedPath: null,
+      scanScope: "root",
+      hint: undefined,
+    }),
+  )
+  const sourcePrerequisites =
+    snapshot?.prerequisites && snapshot.prerequisites.length > 0
+      ? snapshot.prerequisites
+      : fallbackPrerequisites
+  const prerequisiteItems = sourcePrerequisites.map((item) => ({
+    ...item,
+    requiredBy: requiredByMap.get(item.key) ?? [],
+  }))
+  const missingRequiredPrerequisites = prerequisiteItems.filter(
+    (item) => item.requiredBy.length > 0 && !item.detected,
+  )
+  const requiredPrerequisites = prerequisiteItems.filter(
+    (item) => item.requiredBy.length > 0,
+  )
+  const scopeLabel = (scope: string) =>
+    scope === "scriptsPlugins"
+      ? "检测位置：scripts / plugins"
+      : "检测位置：游戏根目录"
+
+  const noMatchText = normalizedQuery
+    ? `没有匹配「${query.trim()}」的 MOD。`
+    : filter === "broken"
+      ? "没有链接异常的 MOD。"
+      : filter === "launcher"
+        ? "还没有通过启动器安装的 MOD。"
+        : "没有可显示的 MOD。"
 
   return (
-    <section className="cb-panel cb-mods-panel">
-      <header className="cb-panel-head">
-        <div>
-          <h2>MOD 管理</h2>
-          <span>{supportText}</span>
-        </div>
+    <section className="cb-detail cb-mods-page">
+      <div className="cb-mods-topbar">
+        <p className="cb-mods-support">{supportText}</p>
         <div className="cb-mods-toolbar">
           <div className="cb-mods-import" ref={importMenuRef}>
             <button
               ref={importTriggerRef}
               type="button"
-              className="cb-button cb-button-ghost"
+              className="cb-button cb-button-primary"
               onClick={() => setImportOpen((value) => !value)}
               disabled={!runtime.available || importing || !hasPath}
               aria-expanded={importOpen}
@@ -412,16 +612,16 @@ export function GameModsPanel({
             在线 MOD 库
           </button>
         </div>
-      </header>
+      </div>
 
       {importing ? (
-        <p className="cb-panel-note">
+        <p className="cb-panel-note cb-mods-status">
           <LoaderCircle className="spin" size={14} /> 正在导入…
         </p>
       ) : null}
 
       {loading ? (
-        <p className="cb-panel-note">
+        <p className="cb-panel-note cb-mods-status">
           <LoaderCircle className="spin" size={14} /> 正在读取…
         </p>
       ) : null}
@@ -437,19 +637,6 @@ export function GameModsPanel({
           <AlertTriangle size={14} strokeWidth={1.9} />
           未检测到 ModLoader（scripts/modloader.asi）。依赖 modloader
           的模型、纹理等资源可能不会加载，请先安装 ModLoader。
-        </p>
-      ) : null}
-
-      {gta5 && snapshot && !snapshot.scriptHookInstalled ? (
-        <p className="cb-panel-note">
-          未检测到 ScriptHookV.dll。ASI、ScriptHookVDotNet 与 DLC 需要先安装 ScriptHookV
-          和 ASI Loader。
-        </p>
-      ) : null}
-
-      {unreal && snapshot && !snapshot.ue4ssInstalled ? (
-        <p className="cb-panel-note">
-          未检测到 UE4SS。UE4SS Lua / 蓝图模组需要先安装 UE4SS；纯 .pak 模组不受影响。
         </p>
       ) : null}
 
@@ -495,253 +682,358 @@ export function GameModsPanel({
             </p>
           ) : null}
 
-          <div className="cb-mods-section">
-            <div className="cb-mods-head">
-              <h3>
-                <Package size={14} strokeWidth={1.9} /> 已安装 MOD
-                <span>{mods.length}</span>
-              </h3>
-              <button
-                type="button"
-                className="cb-button cb-button-ghost"
-                onClick={() =>
-                  void openFolder(
-                    primaryModsDirectory || snapshot.modsDirectory,
-                  )
-                }
-              >
-                <FolderOpen size={13} strokeWidth={1.8} />
-                打开 Mods
-              </button>
-            </div>
-            {mods.length ? (
-              <label className="cb-mods-search">
-                <Search size={14} strokeWidth={1.9} aria-hidden="true" />
-                <input
-                  type="search"
-                  value={query}
-                  onChange={(event) => setQuery(event.currentTarget.value)}
-                  placeholder="搜索 MOD 名称、作者或类型"
-                  aria-label="搜索已安装 MOD"
-                />
-                {query ? (
-                  <button
-                    type="button"
-                    onClick={() => setQuery("")}
-                    aria-label="清除搜索"
+          {missingRequiredPrerequisites.length > 0 ? (
+            <p className="cb-mod-warning" role="alert">
+              <AlertTriangle size={14} strokeWidth={1.9} />
+              已安装的 MOD 缺少前置组件：
+              {missingRequiredPrerequisites.map((item) => item.label).join("、")}
+              。建议先补齐前置组件，否则相关 MOD 可能不会生效。
+            </p>
+          ) : null}
+
+          <div className="cb-detail-grid">
+            <div className="cb-panel cb-mods-panel">
+              <header className="cb-panel-head">
+                <div>
+                  <h2>
+                    已安装 MOD
+                    <span className="cb-mod-count">{mods.length}</span>
+                  </h2>
+                  <span>
+                    原始文件存于 XBase/Launcher/Mods，游戏目录用软链接挂载。
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="cb-button cb-button-ghost"
+                  onClick={() =>
+                    void openFolder(
+                      primaryModsDirectory || snapshot.modsDirectory,
+                    )
+                  }
+                >
+                  <FolderOpen size={13} strokeWidth={1.8} />
+                  打开 Mods
+                </button>
+              </header>
+
+              {mods.length ? (
+                <div className="cb-mods-controls">
+                  <label className="cb-mods-search">
+                    <Search size={14} strokeWidth={1.9} aria-hidden="true" />
+                    <input
+                      type="search"
+                      value={query}
+                      onChange={(event) => setQuery(event.currentTarget.value)}
+                      placeholder="搜索 MOD 名称、作者或类型"
+                      aria-label="搜索已安装 MOD"
+                    />
+                    {query ? (
+                      <button
+                        type="button"
+                        onClick={() => setQuery("")}
+                        aria-label="清除搜索"
+                      >
+                        清除
+                      </button>
+                    ) : null}
+                  </label>
+                  <div
+                    className="cb-mods-filters"
+                    role="tablist"
+                    aria-label="筛选已安装 MOD"
                   >
-                    清除
-                  </button>
-                ) : null}
-              </label>
-            ) : null}
-            {mods.length === 0 ? (
-              <p className="cb-panel-note">
-                {gta5
-                  ? "暂未发现 MOD。可导入 ASI、ScriptHookVDotNet 脚本、LML 文件夹或 DLC。"
-                  : unreal
-                    ? "暂未发现 MOD。可导入 .pak / .utoc / .ucas、UE4SS 或 Lua 脚本。"
-                    : "暂未发现 MOD，点击「导入 MOD」选择文件夹、压缩包或单文件安装。"}
-              </p>
-            ) : visibleMods.length === 0 ? (
-              <p className="cb-panel-note">没有匹配「{query.trim()}」的 MOD。</p>
-            ) : (
-              <ul className="cb-mod-list">
-                {visibleMods.map((mod) => {
-                  const rowKey = `${mod.origin ?? "pkg"}:${mod.id}`
-                  const expanded = expandedMod === rowKey
-                  const installedAt = formatInstalledAt(mod.installedAt)
-                  const linkMode = mod.linkMode
-                    ? (linkModeLabels[mod.linkMode] ?? mod.linkMode)
-                    : ""
-                  const prerequisites = Array.isArray(mod.prerequisites)
-                    ? mod.prerequisites.filter(Boolean)
-                    : []
-                  return (
-                    <li
-                      key={rowKey}
-                      className="cb-mod-row"
-                      data-expanded={expanded ? "true" : "false"}
-                    >
-                      <div className="cb-mod-main">
-                        <strong>{mod.name}</strong>
-                        <span>
-                          {[
-                            mod.version && `v${mod.version}`,
-                            mod.author,
-                            mod.type,
-                            typeof mod.fileCount === "number"
-                              ? `${mod.fileCount} 个文件`
-                              : "",
-                          ]
-                            .filter(Boolean)
-                            .join(" · ") || mod.id}
-                        </span>
-                        <div className="cb-mod-badges">
-                          {linkMode ? <em>{linkMode}</em> : null}
-                          {mod.linkHealth === "broken" ? (
-                            <em data-tone="danger">
-                              缺失 {mod.missingLinks ?? 1} 个链接
-                            </em>
-                          ) : mod.origin === "launcher" ? (
-                            <em data-tone="ok">链接正常</em>
-                          ) : null}
-                          {mod.conflicts ? (
-                            <em data-tone="warn">
-                              覆盖 {mod.conflicts} 个原文件
-                            </em>
-                          ) : null}
-                          {mod.linkFallbacks ? (
-                            <em data-tone="warn">
-                              复制退化 {mod.linkFallbacks} 个
-                            </em>
-                          ) : null}
-                        </div>
-                        {mod.description ? <p>{mod.description}</p> : null}
-                        {expanded ? (
-                          <div className="cb-mod-detail">
-                            <dl>
-                              <div>
-                                <dt>安装方式</dt>
-                                <dd>{linkMode || "未知"}</dd>
-                              </div>
-                              <div>
-                                <dt>安装时间</dt>
-                                <dd>{installedAt || "未知"}</dd>
-                              </div>
-                              <div>
-                                <dt>记录路径</dt>
-                                <dd title={mod.recordPath}>
-                                  {mod.recordPath || "未记录"}
-                                </dd>
-                              </div>
-                              <div>
-                                <dt>原始文件</dt>
-                                <dd title={mod.storagePath ?? mod.path}>
-                                  {mod.storagePath || mod.path}
-                                </dd>
-                              </div>
-                              <div>
-                                <dt>来源</dt>
-                                <dd title={mod.sourcePath}>
-                                  {mod.sourcePath || "未记录"}
-                                </dd>
-                              </div>
-                              {prerequisites.length ? (
-                                <div>
-                                  <dt>前置依赖</dt>
-                                  <dd>{prerequisites.join("、")}</dd>
-                                </div>
-                              ) : null}
-                            </dl>
+                    {(["all", "launcher", "broken"] as ModFilter[]).map(
+                      (key) => (
+                        <button
+                          key={key}
+                          type="button"
+                          role="tab"
+                          data-active={filter === key ? "true" : "false"}
+                          aria-selected={filter === key}
+                          onClick={() => setFilter(key)}
+                        >
+                          {FILTER_LABELS[key]}
+                          <span>{filterCounts[key]}</span>
+                        </button>
+                      ),
+                    )}
+                  </div>
+                </div>
+              ) : null}
+
+              {mods.length === 0 ? (
+                <p className="cb-panel-note">{emptyModsText}</p>
+              ) : visibleMods.length === 0 ? (
+                <p className="cb-panel-note">{noMatchText}</p>
+              ) : (
+                <ul className="cb-mod-list">
+                  {visibleMods.map((mod) => {
+                    const rowKey = `${mod.origin ?? "pkg"}:${mod.id}`
+                    const expanded = expandedMod === rowKey
+                    const installedAt = formatInstalledAt(mod.installedAt)
+                    const linkMode = mod.linkMode
+                      ? (linkModeLabels[mod.linkMode] ?? mod.linkMode)
+                      : ""
+                    const prerequisites = Array.isArray(mod.prerequisites)
+                      ? mod.prerequisites.filter(Boolean)
+                      : []
+                    return (
+                      <li
+                        key={rowKey}
+                        className="cb-mod-row"
+                        data-expanded={expanded ? "true" : "false"}
+                      >
+                        <div className="cb-mod-main">
+                          <strong>{mod.name}</strong>
+                          <span>
+                            {[
+                              mod.version && `v${mod.version}`,
+                              mod.author,
+                              mod.type,
+                              typeof mod.fileCount === "number"
+                                ? `${mod.fileCount} 个文件`
+                                : "",
+                            ]
+                              .filter(Boolean)
+                              .join(" · ") || mod.id}
+                          </span>
+                          <div className="cb-mod-badges">
+                            {linkMode ? <em>{linkMode}</em> : null}
                             {mod.linkHealth === "broken" ? (
-                              <p className="cb-mod-detail-warning">
-                                <AlertTriangle size={13} strokeWidth={1.9} />
-                                挂载目标缺失，MOD
-                                文件可能不会在游戏中生效。请重新导入或卸载后重装。
-                              </p>
+                              <em data-tone="danger">
+                                缺失 {mod.missingLinks ?? 1} 个链接
+                              </em>
+                            ) : mod.origin === "launcher" ? (
+                              <em data-tone="ok">链接正常</em>
+                            ) : null}
+                            {mod.conflicts ? (
+                              <em data-tone="warn">
+                                覆盖 {mod.conflicts} 个原文件
+                              </em>
+                            ) : null}
+                            {mod.linkFallbacks ? (
+                              <em data-tone="warn">
+                                复制退化 {mod.linkFallbacks} 个
+                              </em>
                             ) : null}
                           </div>
-                        ) : null}
-                      </div>
-                      <div className="cb-mod-actions">
-                        <button
-                          type="button"
-                          className="cb-icon-button"
-                          onClick={() =>
-                            setExpandedMod(expanded ? null : rowKey)
-                          }
-                          aria-expanded={expanded}
-                          title={expanded ? "收起详情" : "查看详情"}
-                          aria-label={`${expanded ? "收起" : "查看"} ${mod.name} 详情`}
-                        >
-                          <ChevronDown
-                            className="cb-mod-expand"
-                            data-open={expanded ? "true" : "false"}
-                            size={14}
-                            strokeWidth={1.8}
-                          />
-                        </button>
-                        {mod.origin === "launcher" ? (
+                          {mod.description ? <p>{mod.description}</p> : null}
+                          {expanded ? (
+                            <div className="cb-mod-detail">
+                              <dl>
+                                <div>
+                                  <dt>安装方式</dt>
+                                  <dd>{linkMode || "未知"}</dd>
+                                </div>
+                                <div>
+                                  <dt>安装时间</dt>
+                                  <dd>{installedAt || "未知"}</dd>
+                                </div>
+                                <div>
+                                  <dt>记录路径</dt>
+                                  <dd title={mod.recordPath}>
+                                    {mod.recordPath || "未记录"}
+                                  </dd>
+                                </div>
+                                <div>
+                                  <dt>原始文件</dt>
+                                  <dd title={mod.storagePath ?? mod.path}>
+                                    {mod.storagePath || mod.path}
+                                  </dd>
+                                </div>
+                                <div>
+                                  <dt>来源</dt>
+                                  <dd title={mod.sourcePath}>
+                                    {mod.sourcePath || "未记录"}
+                                  </dd>
+                                </div>
+                                {prerequisites.length ? (
+                                  <div>
+                                    <dt>前置依赖</dt>
+                                    <dd>{prerequisites.join("、")}</dd>
+                                  </div>
+                                ) : null}
+                              </dl>
+                              {mod.linkHealth === "broken" ? (
+                                <p className="cb-mod-detail-warning">
+                                  <AlertTriangle
+                                    size={13}
+                                    strokeWidth={1.9}
+                                  />
+                                  挂载目标缺失，MOD
+                                  文件可能不会在游戏中生效。请重新导入或卸载后重装。
+                                </p>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </div>
+                        <div className="cb-mod-actions">
                           <button
                             type="button"
-                            className="cb-icon-button cb-icon-danger"
-                            onClick={() => void removeMod(mod)}
-                            disabled={removing === mod.id}
-                            title="卸载并删除文件"
-                            aria-label={`卸载 ${mod.name}`}
+                            className="cb-icon-button"
+                            onClick={() =>
+                              setExpandedMod(expanded ? null : rowKey)
+                            }
+                            aria-expanded={expanded}
+                            title={expanded ? "收起详情" : "查看详情"}
+                            aria-label={`${expanded ? "收起" : "查看"} ${mod.name} 详情`}
                           >
-                            <Trash2 size={14} strokeWidth={1.8} />
+                            <ChevronDown
+                              className="cb-mod-expand"
+                              data-open={expanded ? "true" : "false"}
+                              size={14}
+                              strokeWidth={1.8}
+                            />
                           </button>
+                          {mod.origin === "launcher" ? (
+                            <button
+                              type="button"
+                              className="cb-icon-button cb-icon-danger"
+                              onClick={() => void removeMod(mod)}
+                              disabled={removing === mod.id}
+                              title="卸载并删除文件"
+                              aria-label={`卸载 ${mod.name}`}
+                            >
+                              <Trash2 size={14} strokeWidth={1.8} />
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="cb-icon-button"
+                            onClick={() => void openFolder(mod.path)}
+                            aria-label={`打开 ${mod.name}`}
+                          >
+                            <FolderOpen size={14} strokeWidth={1.8} />
+                          </button>
+                        </div>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </div>
+
+            <div className="cb-panel cb-mods-side">
+              <header className="cb-panel-head">
+                <div>
+                  <h2>
+                    XPlugins
+                    <span className="cb-mod-count">{plugins.length}</span>
+                  </h2>
+                  <span>XBase 插件，可在此启用或停用。</span>
+                </div>
+                <button
+                  type="button"
+                  className="cb-button cb-button-ghost"
+                  onClick={() => void openFolder(snapshot.pluginsDirectory)}
+                >
+                  <FolderOpen size={13} strokeWidth={1.8} />
+                  打开 Plugins
+                </button>
+              </header>
+
+              {plugins.length === 0 ? (
+                <p className="cb-panel-note">暂未发现 XPlugins 插件。</p>
+              ) : (
+                <ul className="cb-mod-list">
+                  {plugins.map((plugin) => (
+                    <li key={plugin.id} className="cb-plugin-row">
+                      <div>
+                        <strong>{plugin.name}</strong>
+                        <span>
+                          {[plugin.version && `v${plugin.version}`, plugin.id]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
+                        {plugin.description ? (
+                          <p>{plugin.description}</p>
                         ) : null}
-                        <button
-                          type="button"
-                          className="cb-icon-button"
-                          onClick={() => void openFolder(mod.path)}
-                          aria-label={`打开 ${mod.name}`}
-                        >
-                          <FolderOpen size={14} strokeWidth={1.8} />
-                        </button>
                       </div>
+                      <label className="cb-switch">
+                        <input
+                          type="checkbox"
+                          checked={plugin.enabled}
+                          disabled={toggling === plugin.id}
+                          onChange={(event) =>
+                            void togglePlugin(
+                              plugin.id,
+                              event.currentTarget.checked,
+                              plugin.name,
+                            )
+                          }
+                        />
+                        <span>{plugin.enabled ? "已启用" : "已停用"}</span>
+                      </label>
                     </li>
-                  )
-                })}
-              </ul>
-            )}
+                  ))}
+                </ul>
+              )}
+            </div>
           </div>
 
-          <div className="cb-mods-section">
-            <div className="cb-mods-head">
-              <h3>
-                <Puzzle size={14} strokeWidth={1.9} /> XPlugins
-                <span>{plugins.length}</span>
-              </h3>
-              <button
-                type="button"
-                className="cb-button cb-button-ghost"
-                onClick={() => void openFolder(snapshot.pluginsDirectory)}
-              >
-                <FolderOpen size={13} strokeWidth={1.8} />
-                打开 Plugins
-              </button>
-            </div>
-            {plugins.length === 0 ? (
-              <p className="cb-panel-note">暂未发现 XPlugins 插件。</p>
-            ) : (
-              <ul className="cb-mod-list">
-                {plugins.map((plugin) => (
-                  <li key={plugin.id} className="cb-plugin-row">
-                    <div>
-                      <strong>{plugin.name}</strong>
-                      <span>
-                        {[plugin.version && `v${plugin.version}`, plugin.id]
-                          .filter(Boolean)
-                          .join(" · ")}
+          {requiredPrerequisites.length > 0 ? (
+            <div className="cb-panel cb-prereq-panel">
+              <header className="cb-panel-head">
+                <div>
+                  <h2>
+                    前置组件
+                    <span className="cb-mod-count">
+                      {requiredPrerequisites.length}
+                    </span>
+                  </h2>
+                  <span>
+                    仅为已安装 MOD 所需的前置组件，缺失时相关 MOD 可能不会生效。
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="cb-button cb-button-ghost"
+                  onClick={() => void refresh()}
+                  disabled={loading}
+                >
+                  <RefreshCw
+                    className={loading ? "spin" : ""}
+                    size={13}
+                    strokeWidth={1.9}
+                  />
+                  重新检测
+                </button>
+              </header>
+              <ul className="cb-prereq-grid">
+                {requiredPrerequisites.map((item) => (
+                  <li
+                    key={item.key}
+                    className="cb-prereq-item"
+                    data-state={item.detected ? "ok" : "missing"}
+                  >
+                    <div className="cb-prereq-main">
+                      <div className="cb-prereq-title">
+                        <i aria-hidden="true" />
+                        <strong>{item.label}</strong>
+                      </div>
+                      <span
+                        className="cb-prereq-path"
+                        title={item.detectedPath ?? undefined}
+                      >
+                        {item.detected
+                          ? item.detectedPath
+                            ? item.detectedPath.split(/[\\/]/).pop()
+                            : "已检测到"
+                          : item.hint || scopeLabel(item.scanScope)}
                       </span>
-                      {plugin.description ? (
-                        <p>{plugin.description}</p>
-                      ) : null}
+                      <span className="cb-prereq-by">
+                        关联 MOD：{item.requiredBy.join("、")}
+                      </span>
                     </div>
-                    <label className="cb-switch">
-                      <input
-                        type="checkbox"
-                        checked={plugin.enabled}
-                        disabled={toggling === plugin.id}
-                        onChange={(event) =>
-                          void togglePlugin(
-                            plugin.id,
-                            event.currentTarget.checked,
-                            plugin.name,
-                          )
-                        }
-                      />
-                      <span>{plugin.enabled ? "已启用" : "已停用"}</span>
-                    </label>
+                    <span className="cb-prereq-state">
+                      {item.detected ? "已检测" : "丢失"}
+                    </span>
                   </li>
                 ))}
               </ul>
-            )}
-          </div>
+            </div>
+          ) : null}
         </>
       ) : null}
     </section>

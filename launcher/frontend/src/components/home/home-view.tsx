@@ -456,7 +456,7 @@ export function HomeView({
                   <span className="cb-mod-body">
                     <strong>{item.title}</strong>
                     <span className="cb-mod-meta">{meta}</span>
-                    <span className="cb-mod-stats">
+                    <span className="cb-mod-downloads">
                       <Download size={11} strokeWidth={1.9} aria-hidden="true" />
                       {formatModCount(item.downloads)}
                     </span>
