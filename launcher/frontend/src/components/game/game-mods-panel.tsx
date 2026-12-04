@@ -6,10 +6,13 @@ import {
   FileCode2,
   FolderOpen,
   FolderPlus,
+  Link2,
   LoaderCircle,
   Package,
   Puzzle,
   RefreshCw,
+  Search,
+  ShieldCheck,
   Trash2,
 } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
@@ -49,6 +52,30 @@ type GameModsPanelProps = {
   ) => void
 }
 
+const linkModeLabels: Record<string, string> = {
+  symlink: "软链接",
+  hardlink: "硬链接",
+  copy: "复制",
+  mixed: "混合链接",
+}
+
+function formatInstalledAt(value?: number) {
+  if (!value) {
+    return ""
+  }
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) {
+    return ""
+  }
+  return new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date)
+}
+
 export function GameModsPanel({
   game,
   runtime,
@@ -61,6 +88,8 @@ export function GameModsPanel({
   const [importing, setImporting] = useState(false)
   const [removing, setRemoving] = useState<string | null>(null)
   const [importOpen, setImportOpen] = useState(false)
+  const [query, setQuery] = useState("")
+  const [expandedMod, setExpandedMod] = useState<string | null>(null)
   const importMenuRef = useRef<HTMLDivElement | null>(null)
   const importTriggerRef = useRef<HTMLButtonElement | null>(null)
 
@@ -233,21 +262,47 @@ export function GameModsPanel({
   const mods = snapshot?.mods ?? []
   const plugins = snapshot?.plugins ?? []
   const gta5 = isGta5Type(game.type)
+  const gta6 = isGta6Type(game.type)
   const unreal = isUnrealDefinitiveType(game.type)
-  const legacy = !gta5 && !unreal && !isGta6Type(game.type)
+  const legacy = !gta5 && !unreal && !gta6
   const directories = snapshot?.modDirectories ?? []
+  const launcherMods = mods.filter((mod) => mod.origin === "launcher")
+  const brokenMods = launcherMods.filter(
+    (mod) => mod.linkHealth === "broken",
+  )
+  const normalizedQuery = query.trim().toLocaleLowerCase("zh-CN")
+  const visibleMods = normalizedQuery
+    ? mods.filter((mod) =>
+        [
+          mod.name,
+          mod.id,
+          mod.author,
+          mod.description,
+          mod.type,
+          mod.version,
+        ]
+          .join(" ")
+          .toLocaleLowerCase("zh-CN")
+          .includes(normalizedQuery),
+      )
+    : mods
+  const preferredDirectoryIds = gta5
+    ? ["mods"]
+    : unreal
+      ? ["paks"]
+      : gta6
+        ? ["launcherMods", "xbaseMods"]
+        : ["modloader"]
   const primaryModsDirectory =
-    (gta5
-      ? directories.find((directory) => directory.id === "mods" && directory.exists)
-      : unreal
-        ? directories.find(
-            (directory) => directory.id === "paks" && directory.exists,
-          )
-        : directories.find(
-            (directory) =>
-              directory.id === "modloader" && directory.exists,
-          )
-    )?.path ??
+    preferredDirectoryIds.reduce<string | undefined>(
+      (match, id) =>
+        match ??
+        directories.find(
+          (directory) => directory.id === id && directory.exists,
+        )?.path,
+      undefined,
+    ) ??
+    snapshot?.launcherModsDirectory ??
     snapshot?.gameRoot ??
     snapshot?.modsDirectory ??
     ""
@@ -406,6 +461,40 @@ export function GameModsPanel({
 
       {snapshot && snapshot.xbaseExists ? (
         <>
+          <div className="cb-mod-stats" role="list" aria-label="MOD 概览">
+            <div role="listitem">
+              <Package size={14} strokeWidth={1.9} />
+              <span>已安装 MOD</span>
+              <strong>{mods.length}</strong>
+            </div>
+            <div role="listitem">
+              <Link2 size={14} strokeWidth={1.9} />
+              <span>Launcher 安装</span>
+              <strong>{launcherMods.length}</strong>
+            </div>
+            <div role="listitem">
+              <Puzzle size={14} strokeWidth={1.9} />
+              <span>XPlugins</span>
+              <strong>{plugins.length}</strong>
+            </div>
+            <div
+              role="listitem"
+              data-state={brokenMods.length ? "warning" : "ok"}
+            >
+              <ShieldCheck size={14} strokeWidth={1.9} />
+              <span>链接异常</span>
+              <strong>{brokenMods.length}</strong>
+            </div>
+          </div>
+
+          {brokenMods.length ? (
+            <p className="cb-mod-warning" role="alert">
+              <AlertTriangle size={14} strokeWidth={1.9} />
+              {brokenMods.length} 个 MOD
+              的挂载链接已失效。游戏更新、手动移动文件或清理目录后可能出现，建议重新导入或卸载后重装。
+            </p>
+          ) : null}
+
           <div className="cb-mods-section">
             <div className="cb-mods-head">
               <h3>
@@ -425,6 +514,27 @@ export function GameModsPanel({
                 打开 Mods
               </button>
             </div>
+            {mods.length ? (
+              <label className="cb-mods-search">
+                <Search size={14} strokeWidth={1.9} aria-hidden="true" />
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(event) => setQuery(event.currentTarget.value)}
+                  placeholder="搜索 MOD 名称、作者或类型"
+                  aria-label="搜索已安装 MOD"
+                />
+                {query ? (
+                  <button
+                    type="button"
+                    onClick={() => setQuery("")}
+                    aria-label="清除搜索"
+                  >
+                    清除
+                  </button>
+                ) : null}
+              </label>
+            ) : null}
             {mods.length === 0 ? (
               <p className="cb-panel-note">
                 {gta5
@@ -433,50 +543,149 @@ export function GameModsPanel({
                     ? "暂未发现 MOD。可导入 .pak / .utoc / .ucas、UE4SS 或 Lua 脚本。"
                     : "暂未发现 MOD，点击「导入 MOD」选择文件夹、压缩包或单文件安装。"}
               </p>
+            ) : visibleMods.length === 0 ? (
+              <p className="cb-panel-note">没有匹配「{query.trim()}」的 MOD。</p>
             ) : (
               <ul className="cb-mod-list">
-                {mods.map((mod) => (
-                  <li key={`${mod.origin ?? "pkg"}:${mod.id}`} className="cb-mod-row">
-                    <div>
-                      <strong>{mod.name}</strong>
-                      <span>
-                        {[
-                          mod.version && `v${mod.version}`,
-                          mod.author,
-                          mod.type,
-                          typeof mod.fileCount === "number"
-                            ? `${mod.fileCount} 个文件`
-                            : "",
-                        ]
-                          .filter(Boolean)
-                          .join(" · ") || mod.id}
-                      </span>
-                      {mod.description ? <p>{mod.description}</p> : null}
-                    </div>
-                    <div className="cb-mod-actions">
-                      {mod.origin === "launcher" ? (
+                {visibleMods.map((mod) => {
+                  const rowKey = `${mod.origin ?? "pkg"}:${mod.id}`
+                  const expanded = expandedMod === rowKey
+                  const installedAt = formatInstalledAt(mod.installedAt)
+                  const linkMode = mod.linkMode
+                    ? (linkModeLabels[mod.linkMode] ?? mod.linkMode)
+                    : ""
+                  const prerequisites = Array.isArray(mod.prerequisites)
+                    ? mod.prerequisites.filter(Boolean)
+                    : []
+                  return (
+                    <li
+                      key={rowKey}
+                      className="cb-mod-row"
+                      data-expanded={expanded ? "true" : "false"}
+                    >
+                      <div className="cb-mod-main">
+                        <strong>{mod.name}</strong>
+                        <span>
+                          {[
+                            mod.version && `v${mod.version}`,
+                            mod.author,
+                            mod.type,
+                            typeof mod.fileCount === "number"
+                              ? `${mod.fileCount} 个文件`
+                              : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ") || mod.id}
+                        </span>
+                        <div className="cb-mod-badges">
+                          {linkMode ? <em>{linkMode}</em> : null}
+                          {mod.linkHealth === "broken" ? (
+                            <em data-tone="danger">
+                              缺失 {mod.missingLinks ?? 1} 个链接
+                            </em>
+                          ) : mod.origin === "launcher" ? (
+                            <em data-tone="ok">链接正常</em>
+                          ) : null}
+                          {mod.conflicts ? (
+                            <em data-tone="warn">
+                              覆盖 {mod.conflicts} 个原文件
+                            </em>
+                          ) : null}
+                          {mod.linkFallbacks ? (
+                            <em data-tone="warn">
+                              复制退化 {mod.linkFallbacks} 个
+                            </em>
+                          ) : null}
+                        </div>
+                        {mod.description ? <p>{mod.description}</p> : null}
+                        {expanded ? (
+                          <div className="cb-mod-detail">
+                            <dl>
+                              <div>
+                                <dt>安装方式</dt>
+                                <dd>{linkMode || "未知"}</dd>
+                              </div>
+                              <div>
+                                <dt>安装时间</dt>
+                                <dd>{installedAt || "未知"}</dd>
+                              </div>
+                              <div>
+                                <dt>记录路径</dt>
+                                <dd title={mod.recordPath}>
+                                  {mod.recordPath || "未记录"}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt>原始文件</dt>
+                                <dd title={mod.storagePath ?? mod.path}>
+                                  {mod.storagePath || mod.path}
+                                </dd>
+                              </div>
+                              <div>
+                                <dt>来源</dt>
+                                <dd title={mod.sourcePath}>
+                                  {mod.sourcePath || "未记录"}
+                                </dd>
+                              </div>
+                              {prerequisites.length ? (
+                                <div>
+                                  <dt>前置依赖</dt>
+                                  <dd>{prerequisites.join("、")}</dd>
+                                </div>
+                              ) : null}
+                            </dl>
+                            {mod.linkHealth === "broken" ? (
+                              <p className="cb-mod-detail-warning">
+                                <AlertTriangle size={13} strokeWidth={1.9} />
+                                挂载目标缺失，MOD
+                                文件可能不会在游戏中生效。请重新导入或卸载后重装。
+                              </p>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                      <div className="cb-mod-actions">
                         <button
                           type="button"
-                          className="cb-icon-button cb-icon-danger"
-                          onClick={() => void removeMod(mod)}
-                          disabled={removing === mod.id}
-                          title="卸载并删除文件"
-                          aria-label={`卸载 ${mod.name}`}
+                          className="cb-icon-button"
+                          onClick={() =>
+                            setExpandedMod(expanded ? null : rowKey)
+                          }
+                          aria-expanded={expanded}
+                          title={expanded ? "收起详情" : "查看详情"}
+                          aria-label={`${expanded ? "收起" : "查看"} ${mod.name} 详情`}
                         >
-                          <Trash2 size={14} strokeWidth={1.8} />
+                          <ChevronDown
+                            className="cb-mod-expand"
+                            data-open={expanded ? "true" : "false"}
+                            size={14}
+                            strokeWidth={1.8}
+                          />
                         </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="cb-icon-button"
-                        onClick={() => void openFolder(mod.path)}
-                        aria-label={`打开 ${mod.name}`}
-                      >
-                        <FolderOpen size={14} strokeWidth={1.8} />
-                      </button>
-                    </div>
-                  </li>
-                ))}
+                        {mod.origin === "launcher" ? (
+                          <button
+                            type="button"
+                            className="cb-icon-button cb-icon-danger"
+                            onClick={() => void removeMod(mod)}
+                            disabled={removing === mod.id}
+                            title="卸载并删除文件"
+                            aria-label={`卸载 ${mod.name}`}
+                          >
+                            <Trash2 size={14} strokeWidth={1.8} />
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="cb-icon-button"
+                          onClick={() => void openFolder(mod.path)}
+                          aria-label={`打开 ${mod.name}`}
+                        >
+                          <FolderOpen size={14} strokeWidth={1.8} />
+                        </button>
+                      </div>
+                    </li>
+                  )
+                })}
               </ul>
             )}
           </div>

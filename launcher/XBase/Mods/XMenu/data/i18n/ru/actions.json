@@ -1,0 +1,20 @@
+{
+  "action.teleport.marker": "Телепорт к маркеру",
+  "action.teleport.quickMap": "Открыть быструю карту",
+  "action.teleport.forward": "Телепорт вперёд",
+  "action.player.freeFly.toggle": "Переключить свободный полёт",
+  "action.player.autoFlight.hold": "Удерживать свободный полёт",
+  "action.command.toggle": "Переключить окно команд",
+  "action.overlay.toggle": "Переключить Overlay",
+  "action.player.heal": "Вылечить игрока",
+  "action.player.armour": "Пополнить броню",
+  "action.player.clearWanted": "Снять розыск",
+  "action.player.aimSkinChanger": "Смена скина при прицеле",
+  "action.player.neverWanted.toggle": "Переключить «без розыска»",
+  "action.vehicle.repair": "Починить транспорт",
+  "action.vehicle.unflip": "Перевернуть транспорт",
+  "action.vehicle.stop": "Остановить транспорт",
+  "action.weapon.giveAll": "Выдать всё оружие",
+  "action.window.toggleMode": "Переключить режим окна",
+  "action.world.toggleFreezeTime": "Заморозить/возобновить время"
+}

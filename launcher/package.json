@@ -33,6 +33,8 @@
     "build:all": "ksm build --all",
     "package": "ksm package",
     "typecheck": "tsc -b frontend/tsconfig.json",
+    "test:assets": "node --test tests/launcher-assets.test.mjs",
+    "test": "pnpm run typecheck && pnpm run test:assets",
     "frontend:build": "tsc -b frontend/tsconfig.json && vite build --config frontend/vite.config.ts"
   }
 }

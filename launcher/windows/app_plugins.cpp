@@ -27,6 +27,8 @@ namespace {
 
 using Json = nlohmann::json;
 
+int InstallGta6MenuAssets(const std::filesystem::path& game_root);
+
 constexpr char kInspectCommand[] = "app.xbase.inspectGta6";
 constexpr char kLaunchCommand[] = "app.xbase.launchGta6";
 constexpr char kLaunchGameCommand[] = "app.xbase.launchGame";
@@ -1132,7 +1134,7 @@ Json LaunchGta6(const Json& args) {
         throw KSMHostException(
             "NOT_FOUND",
             selection.builtin
-                ? "启动器目录中缺少内置的 victory.exe。"
+                ? "启动器 runtime 目录或根目录中缺少内置的 victory.exe。"
                 : "自定义的 victory.exe 不存在。"
         );
     }
@@ -1148,6 +1150,8 @@ Json LaunchGta6(const Json& args) {
             "游戏工作目录不存在。"
         );
     }
+
+    InstallGta6MenuAssets(game.parent_path());
 
     const std::string profile_value = OptionalStringField(args, "profile");
     const std::string profile = LowerAscii(
@@ -1343,12 +1347,115 @@ std::filesystem::path LauncherDirectory() {
     return std::filesystem::path(std::wstring(buffer, length)).parent_path();
 }
 
-std::filesystem::path BuiltinVictoryPath() {
+std::filesystem::path LauncherRuntimeDirectory() {
     const auto directory = LauncherDirectory();
     if (directory.empty()) {
         return {};
     }
-    return directory / L"victory.exe";
+    return directory / L"runtime";
+}
+
+std::filesystem::path LauncherMenuDirectory() {
+    const auto directory = LauncherDirectory();
+    if (directory.empty()) {
+        return {};
+    }
+    return directory / L"XBase" / L"Mods" / L"XMenu";
+}
+
+int InstallGta6MenuAssets(const std::filesystem::path& game_root) {
+    if (game_root.empty() || !IsExistingDirectory(game_root)) {
+        return 0;
+    }
+    const auto source = LauncherMenuDirectory();
+    if (!IsExistingFile(source / L"ui.html")) {
+        return 0;
+    }
+    const auto destination =
+        game_root / L"XBase" / L"Mods" / L"XMenu";
+
+    std::error_code compare_error;
+    const auto canonical_source =
+        std::filesystem::weakly_canonical(source, compare_error);
+    compare_error.clear();
+    const auto canonical_destination =
+        std::filesystem::weakly_canonical(destination, compare_error);
+    if (
+        !compare_error &&
+        _wcsicmp(
+            canonical_source.wstring().c_str(),
+            canonical_destination.wstring().c_str()
+        ) == 0
+    ) {
+        return 0;
+    }
+
+    EnsureDirectory(destination);
+    int copied = 0;
+    std::error_code iterator_error;
+    std::filesystem::recursive_directory_iterator iterator(
+        source,
+        std::filesystem::directory_options::skip_permission_denied,
+        iterator_error
+    );
+    const std::filesystem::recursive_directory_iterator end;
+    while (!iterator_error && iterator != end) {
+        const auto relative = std::filesystem::relative(
+            iterator->path(),
+            source,
+            iterator_error
+        );
+        if (iterator_error) {
+            break;
+        }
+        const auto target = destination / relative;
+        std::error_code status_error;
+        if (iterator->is_directory(status_error)) {
+            EnsureDirectory(target);
+        } else if (iterator->is_regular_file(status_error)) {
+            EnsureDirectory(target.parent_path());
+            std::error_code copy_error;
+            std::filesystem::copy_file(
+                iterator->path(),
+                target,
+                std::filesystem::copy_options::overwrite_existing,
+                copy_error
+            );
+            if (copy_error) {
+                throw KSMHostException(
+                    "IO_ERROR",
+                    "无法更新 GTA6 XMenu 资源：" +
+                        ToUtf8(target.wstring()) + " (" +
+                        copy_error.message() + ")"
+                );
+            }
+            ++copied;
+        }
+        iterator.increment(iterator_error);
+    }
+    if (iterator_error) {
+        throw KSMHostException(
+            "IO_ERROR",
+            "无法读取启动器内置的 GTA6 XMenu 资源："
+            + ToUtf8(source.wstring())
+        );
+    }
+    return copied;
+}
+
+std::filesystem::path BuiltinVictoryPath() {
+    const auto runtime = LauncherRuntimeDirectory();
+    if (!runtime.empty()) {
+        const auto candidate = runtime / L"victory.exe";
+        if (IsExistingFile(candidate)) {
+            return candidate;
+        }
+    }
+    const auto launcher = LauncherDirectory();
+    if (launcher.empty()) {
+        return {};
+    }
+    return launcher / L"victory.exe";
 }
 
 std::vector<std::filesystem::path> MenuSearchDirectories(const Json& args) {
@@ -1364,6 +1471,7 @@ std::vector<std::filesystem::path> MenuSearchDirectories(const Json& args) {
     add("gamePath", true);
     add("victoryPath", true);
     add("workingDirectory", false);
+    AddSearchDirectory(directories, LauncherRuntimeDirectory());
     AddSearchDirectory(directories, LauncherDirectory());
 
     std::error_code error;
@@ -1372,6 +1480,19 @@ std::vector<std::filesystem::path> MenuSearchDirectories(const Json& args) {
         AddSearchDirectory(directories, current);
     }
     return directories;
+}
+
+std::filesystem::path ResolveMenuGameRoot(const Json& args) {
+    const std::string game_value = OptionalStringField(args, "gamePath");
+    if (!game_value.empty()) {
+        return PathFromString(game_value).parent_path();
+    }
+    const std::string working_value =
+        OptionalStringField(args, "workingDirectory");
+    if (!working_value.empty()) {
+        return PathFromString(working_value);
+    }
+    return {};
 }
 
 std::filesystem::path ResolveMenuFile(
@@ -1918,7 +2039,7 @@ Json LoadMenu(const Json& args) {
         args,
         "dllPath",
         L"XMenuVI.dll",
-        L"未找到 XMenuVI.dll。请确认它与启动器或游戏主程序位于同一目录。",
+        L"未找到 XMenuVI.dll。请确认它位于启动器的 runtime 目录、根目录或游戏主程序目录。",
         directories
     );
 
@@ -1933,6 +2054,21 @@ Json LoadMenu(const Json& args) {
         }
     }
 
+    const auto game_root = ResolveMenuGameRoot(args);
+    if (!game_root.empty()) {
+        const auto bundled_ui = LauncherMenuDirectory() / L"ui.html";
+        const auto installed_ui =
+            game_root / L"XBase" / L"Mods" / L"XMenu" / L"ui.html";
+        if (IsExistingFile(bundled_ui)) {
+            InstallGta6MenuAssets(game_root);
+        } else if (!IsExistingFile(installed_ui)) {
+            throw KSMHostException(
+                "NOT_FOUND",
+                "启动器缺少 GTA6 的 XMenu React 资源，游戏目录中也没有 "
+                "XBase/Mods/XMenu/ui.html。"
+            );
+        }
+    }
     bool discovered = false;
     const DWORD pid = ResolveGamePid(preferred, directories, discovered);
     Json result = RunMenuInjection(dll, pid, timeout_ms);
@@ -2304,11 +2440,19 @@ void AppendLauncherMods(const std::filesystem::path& game_root, Json& mods) {
         const std::string author = JsonStringField(*parsed, "author");
         const std::string description = JsonStringField(*parsed, "description");
         const std::string type = JsonStringField(*parsed, "type");
+        const std::string recorded_link_mode =
+            JsonStringField(*parsed, "linkMode");
+        const std::string source_path =
+            JsonStringField(*parsed, "sourcePath");
         bool enabled = true;
         if (parsed->contains("enabled") && parsed->at("enabled").is_boolean()) {
             enabled = parsed->at("enabled").get<bool>();
         }
         int file_count = 0;
+        int conflicts = 0;
+        int copy_fallbacks = 0;
+        int missing_links = 0;
+        std::set<std::string> file_link_modes;
         std::string mod_path = ToUtf8(game_root.wstring());
         const std::string storage_value =
             JsonStringField(*parsed, "storagePath");
@@ -2336,6 +2480,22 @@ void AppendLauncherMods(const std::filesystem::path& game_root, Json& mods) {
                 }
                 const std::string target =
                     JsonStringField(file, "targetPath");
+                const std::string file_link_mode =
+                    JsonStringField(file, "linkMode");
+                if (!file_link_mode.empty()) {
+                    file_link_modes.insert(file_link_mode);
+                }
+                if (file_link_mode == "copy") {
+                    ++copy_fallbacks;
+                }
+                if (!JsonStringField(file, "backupPath").empty()) {
+                    ++conflicts;
+                }
+                if (target.empty() ||
+                    target.find("..") != std::string::npos ||
+                    !PathEntryExists(JoinGamePath(game_root, target))) {
+                    ++missing_links;
+                }
                 if (target.rfind("XBase/Mods/", 0) != 0) {
                     continue;
                 }
@@ -2355,7 +2515,22 @@ void AppendLauncherMods(const std::filesystem::path& game_root, Json& mods) {
                 break;
             }
         }
-        mods.push_back(Json{
+        if (parsed->contains("conflicts") &&
+            parsed->at("conflicts").is_number_integer()) {
+            conflicts = parsed->at("conflicts").get<int>();
+        }
+        if (parsed->contains("linkFallbacks") &&
+            parsed->at("linkFallbacks").is_number_integer()) {
+            copy_fallbacks = parsed->at("linkFallbacks").get<int>();
+        }
+        std::string link_mode = recorded_link_mode;
+        if (link_mode.empty()) {
+            link_mode = file_link_modes.size() == 1
+                ? *file_link_modes.begin()
+                : file_link_modes.empty() ? "" : "mixed";
+        }
+
+        Json entry{
             {"id", id},
             {"name", name},
             {"version", version},
@@ -2368,8 +2543,25 @@ void AppendLauncherMods(const std::filesystem::path& game_root, Json& mods) {
             {"recordPath", ToUtf8(record_path.wstring())},
             {"path", mod_path},
             {"storagePath", storage_value},
+            {"sourcePath", source_path},
+            {"linkMode", link_mode},
+            {"linkFallbacks", copy_fallbacks},
+            {"conflicts", conflicts},
+            {"missingLinks", missing_links},
+            {"linkHealth", missing_links == 0 ? "ok" : "broken"},
             {"hasManifest", true}
-        });
+        };
+        if (parsed->contains("installedAt") &&
+            parsed->at("installedAt").is_number_integer()) {
+            entry["installedAt"] = parsed->at("installedAt").get<std::int64_t>();
+        }
+        if (parsed->contains("prerequisites")) {
+            entry["prerequisites"] = parsed->at("prerequisites");
+        }
+        if (parsed->contains("update")) {
+            entry["update"] = parsed->at("update");
+        }
+        mods.push_back(std::move(entry));
     }
 }
 
@@ -4263,12 +4455,11 @@ Json ImportMod(const Json& args) {
         {"installedAt", NowMilliseconds()},
         {"storagePath", ToUtf8(storage_root.wstring())},
         {"linkMode", link_mode},
+        {"conflicts", conflicts},
+        {"linkFallbacks", copy_fallbacks},
         {"links", std::move(links)},
         {"files", file_records}
     };
-    if (copy_fallbacks > 0) {
-        record["linkFallbacks"] = copy_fallbacks;
-    }
     if (manifest.raw.is_object()) {
         for (const char* key : {"prerequisites", "readmePath", "iconBase64", "update"}) {
             if (manifest.raw.contains(key)) {

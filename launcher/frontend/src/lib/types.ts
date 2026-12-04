@@ -122,6 +122,19 @@ export interface GameModEntry {
   origin?: "launcher" | "package"
   recordPath?: string
   storagePath?: string
+  sourcePath?: string
+  installedAt?: number
+  linkMode?: "symlink" | "hardlink" | "copy" | "mixed" | string
+  linkFallbacks?: number
+  conflicts?: number
+  missingLinks?: number
+  linkHealth?: "ok" | "broken"
+  prerequisites?: string[]
+  update?: {
+    version?: string
+    url?: string
+    notes?: string
+  }
 }
 
 export interface GamePluginEntry {

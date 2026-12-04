@@ -50,7 +50,7 @@ React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能
 - XMenu 加载：GTA VI 自动探测游戏进程 PID 并注入 `XMenuVI.dll`。
 - 配置持久化：通过 Kasumi `store` 保存，加载时兼容旧版 G2M 配置键。
 - 账号登录：侧边栏登录入口点击后展开账号卡片，卡片内按钮直接跳转系统浏览器完成 PKCE 授权；30 秒内没有收到 `xbase://` 回调时自动打开手动登录窗口，可重新授权或粘贴回调地址。优先读取 `GET /xbase/oauth` 的客户端标识与端点，失败时使用内置公开配置；账号名称优先展示公开昵称而不是登录名。
-- 开发资源：`windows.resources` 会把 `victory.exe`、`XMenuVI.dll` 复制到开发、构建与打包输出目录；这两个文件不入库。
+- 开发资源：`windows.resources` 会把 `runtime/` 与 `XBase/` 整体复制到开发、构建与打包输出目录。`runtime/` 存放 `victory.exe` 与 `XMenuVI.dll`，`XBase/Mods/XMenu/` 只携带 GTA6 的 React 构建资源；三部曲资源由 XMenu 自己的安装器维护。
 - 自绘窗口：无原生标题栏，支持拖动、双击最大化、还原与关闭。
 - 浏览器降级：普通浏览器中不调用原生命令，只保留界面与本地存储。
 
@@ -108,16 +108,21 @@ Windows 构建产物位于：
 内置运行时的发布目录需要整体解压，不能只复制启动器：
 
 ```text
-victory.exe
 xbase-launcher.exe
-XMenuVI.dll
-XBase\Library\WebView2Loader64.dll
+runtime\victory.exe
+runtime\XMenuVI.dll
 XBase\Mods\XMenu\ui.html
-XBase\Mods\XMenu\data\...
+XBase\Mods\XMenu\package.json
+XBase\Mods\XMenu\data\app.js
+XBase\Mods\XMenu\data\app.css
+XBase\Mods\XMenu\data\ui-schema.json
+XBase\Mods\XMenu\data\i18n\...
 ```
 
-内置模式会从 `victory.exe` 旁边的 `XBase` 目录加载 React 页面与 WebView2
-Loader；如果该目录缺失，菜单会提示页面或运行时不可用。
+启动器只携带 GTA6 的 React 菜单资源，不包含 III / VC / SA 的菜单定义。
+启动游戏或加载修改器时，会把内置的 `XBase\Mods\XMenu` 同步到所选游戏根目录；
+如果启动器本身就解压在游戏根目录，则直接复用，不重复复制。
+`runtime` 目录只存放 VIctory 与 `XMenuVI.dll`，两者职责分离。
 
 构建需要 CMake、Visual Studio C++ 工具链、vcpkg 与 Evergreen WebView2 Runtime。
 首次开发会在 `.ksm/vcpkg/` 初始化依赖，之后复用缓存。
@@ -127,7 +132,7 @@ Loader；如果该目录缺失，菜单会提示页面或运行时不可用。
 | 项 | 默认值 |
 | --- | --- |
 | 游戏本体 | 未设置，自动识别 `game_scarlett_master.exe` |
-| VIctory 运行时 | 启动器目录内置 `victory.exe`，可切换自定义 |
+| VIctory 运行时 | 启动器 `runtime\victory.exe` 内置，可切换自定义 |
 | 数据目录 | 游戏目录下的 `data`，可选择旧的 `victory-fg\data` 或其它目录 |
 | 缓存目录 | 游戏目录下的 `cache`，可选择旧的 `victory-fg\cache` 或其它目录 |
 | 渲染档位 | FSR3 · 均衡升频 |
@@ -221,9 +226,13 @@ interface GameLibrary {
 `XMenuVI.dll` 直接注入目标进程，不再依赖 `XMenuVILoader.exe`。游戏内按 `M`
 打开 XMenu，按 `Esc` 关闭。
 
+注入前会检查游戏目录的 `XBase\Mods\XMenu\ui.html`，并把启动器内置的 GTA6
+React 资源同步过去，避免只更新 DLL 却保留旧版菜单页面。
+
 DLL 按以下顺序查找：显式参数、游戏主程序目录、`victory.exe` 目录、工作目录、
-启动器目录、当前工作目录。外部启动游戏时也可以直接点击按钮，启动器会在 15 秒内
-等待可注入的游戏窗口。
+启动器 `runtime` 目录、启动器目录、当前工作目录。内置 `victory.exe` 优先从
+启动器 `runtime` 目录读取，找不到时回退到启动器根目录以兼容旧安装。
+外部启动游戏时也可以直接点击按钮，启动器会在 15 秒内等待可注入的游戏窗口。
 
 失败时会显示注入阶段、菜单初始化的真实结果；如果游戏尚未启动，会提示先进入主界面。
 

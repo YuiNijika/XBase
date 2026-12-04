@@ -13,4 +13,6 @@ local.properties
 *.apk
 *.exe
 *.zip
+# Local VIctory runtime payload (victory.exe / XMenuVI.dll), staged from runtime/.
+runtime/
 .DS_Store
