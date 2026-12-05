@@ -13,6 +13,11 @@ local.properties
 *.apk
 *.exe
 *.zip
-# Local VIctory runtime payload (victory.exe / XMenuVI.dll), staged from runtime/.
-runtime/
+# Local runtime payload (victory.exe / XMenuVI.dll) staged from runtime/.
+# GTA6 XMenu React build resources under runtime/XMenu stay versioned so the
+# packaged launcher always ships a matching menu; only binaries are ignored.
+runtime/*
+!runtime/XMenu/
+runtime/XMenu/*.dll
+runtime/XMenu/*.exe
 .DS_Store

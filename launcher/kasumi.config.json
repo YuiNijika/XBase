@@ -10,8 +10,7 @@
     "packageName": "xbase-launcher",
     "version": "0.1.2-rc",
     "resources": [
-      "runtime",
-      "XBase"
+      "runtime"
     ],
     "frameworkPlugins": [
       "core",

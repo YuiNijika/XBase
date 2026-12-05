@@ -50,7 +50,7 @@ React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能
 - XMenu 加载：GTA VI 自动探测游戏进程 PID 并注入 `XMenuVI.dll`。
 - 配置持久化：通过 Kasumi `store` 保存，加载时兼容旧版 G2M 配置键。
 - 账号登录：侧边栏登录入口点击后展开账号卡片，卡片内按钮直接跳转系统浏览器完成 PKCE 授权；30 秒内没有收到 `xbase://` 回调时自动打开手动登录窗口，可重新授权或粘贴回调地址。优先读取 `GET /xbase/oauth` 的客户端标识与端点，失败时使用内置公开配置；账号名称优先展示公开昵称而不是登录名。
-- 开发资源：`windows.resources` 会把 `runtime/` 与 `XBase/` 整体复制到开发、构建与打包输出目录。`runtime/` 下 `GTAVI_Launcher/` 存放各 GTA6 启动器（`victory.exe`、`darner_*.exe`、`Foxhound-*/`、`mandy/`），`XMenu/` 存放 `XMenuVI.dll`；`XBase/Mods/XMenu/` 只携带 GTA6 的 React 构建资源，三部曲资源由 XMenu 自己的安装器维护。
+- 开发资源：`windows.resources` 会把 `runtime/` 整体复制到开发、构建与打包输出目录。`runtime/` 下 `GTAVI_Launcher/` 存放各 GTA6 启动器（`victory.exe`、`darner_*.exe`、`Foxhound-*/`、`mandy/`），`XMenu/` 同时存放 `XMenuVI.dll` 与 GTA6 的 React 构建资源（`ui.html`、`package.json`、`data/`）；注入与安装直接从 `runtime/XMenu` 读取并同步到游戏目录，`XBase/Mods/XMenu/` 仅作为兼容旧布局的回退位置，三部曲资源由 XMenu 自己的安装器维护。游戏目录中的 `XBase/` 由启动器在运行或安装 MOD 时自动创建，无需随包发布。
 - 自绘窗口：无原生标题栏，支持拖动、双击最大化、还原与关闭。
 - 浏览器降级：普通浏览器中不调用原生命令，只保留界面与本地存储。
 
@@ -114,18 +114,19 @@ runtime\GTAVI_Launcher\darner_v2026.12.03.02.exe
 runtime\GTAVI_Launcher\Foxhound-0.8.2\
 runtime\GTAVI_Launcher\mandy\
 runtime\XMenu\XMenuVI.dll
-XBase\Mods\XMenu\ui.html
-XBase\Mods\XMenu\package.json
-XBase\Mods\XMenu\data\app.js
-XBase\Mods\XMenu\data\app.css
-XBase\Mods\XMenu\data\ui-schema.json
-XBase\Mods\XMenu\data\i18n\...
+runtime\XMenu\ui.html
+runtime\XMenu\package.json
+runtime\XMenu\data\app.js
+runtime\XMenu\data\app.css
+runtime\XMenu\data\ui-schema.json
+runtime\XMenu\data\i18n\...
 ```
 
 启动器只携带 GTA6 的 React 菜单资源，不包含 III / VC / SA 的菜单定义。
-启动游戏或加载修改器时，会把内置的 `XBase\Mods\XMenu` 同步到所选游戏根目录；
-如果启动器本身就解压在游戏根目录，则直接复用，不重复复制。
-`runtime\GTAVI_Launcher` 只存放启动器，`runtime\XMenu` 只存放 `XMenuVI.dll`，两者职责分离。
+启动游戏或加载修改器时，会把 `runtime\XMenu` 中的 React 资源同步到所选游戏根目录的
+`XBase\Mods\XMenu`；`runtime\XMenu` 与注入用的 `XMenuVI.dll` 同目录，同步时只复制
+React 资源、不会把 DLL 带入游戏菜单目录。如果启动器本身就解压在游戏根目录，则直接复用，
+不重复复制。
 
 ### GTA6 启动器来源
 
@@ -273,8 +274,8 @@ interface GameLibrary {
 `leonida.exe` 与 `darner*.exe`；Foxhound 与 Mandy 先经自己的启动器拉起游戏，
 启动器的 GUI/PowerShell 进程不会被误注入。
 
-注入前会检查游戏目录的 `XBase\Mods\XMenu\ui.html`，并把启动器内置的 GTA6
-React 资源同步过去，避免只更新 DLL 却保留旧版菜单页面。
+注入前会检查游戏目录的 `XBase\Mods\XMenu\ui.html`，并把启动器 `runtime\XMenu`
+中的 GTA6 React 资源同步过去（跳过 `XMenuVI.dll`），避免只更新 DLL 却保留旧版菜单页面。
 
 DLL 按以下顺序查找：显式参数、游戏主程序目录、`victory.exe` 目录、工作目录、
 启动器 `runtime` 目录、启动器目录、当前工作目录。内置 `victory.exe` 优先从

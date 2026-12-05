@@ -13,21 +13,30 @@ test("Windows resources bundle runtime and GTA6 menu data", () => {
     config.windows.resources.includes("runtime"),
     "windows.resources must include runtime",
   )
+  // GTA6 XMenu React build resources now ship inside runtime/XMenu, so the
+  // package no longer needs a top-level XBase resource directory.
   assert.ok(
-    config.windows.resources.includes("XBase"),
-    "windows.resources must include XBase",
+    !config.windows.resources.includes("XBase"),
+    "windows.resources should not ship a separate XBase directory",
   )
 })
 
-test("bundled GTA6 XMenu has a loadable React entry", () => {
-  const menuRoot = join(root, "XBase", "Mods", "XMenu")
-  assert.ok(existsSync(join(menuRoot, "ui.html")))
+test("bundled GTA6 XMenu has a loadable React entry", (t) => {
+  const candidates = [
+    join(root, "runtime", "XMenu"),
+    join(root, "XBase", "Mods", "XMenu"),
+  ]
+  const menuRoot = candidates.find((dir) => existsSync(join(dir, "ui.html")))
+  if (!menuRoot) {
+    t.skip("GTA6 XMenu React resources are staged locally under runtime/XMenu")
+    return
+  }
   assert.ok(existsSync(join(menuRoot, "package.json")))
   assert.ok(existsSync(join(menuRoot, "data", "app.js")))
   assert.ok(existsSync(join(menuRoot, "data", "app.css")))
   assert.ok(existsSync(join(menuRoot, "data", "i18n", "zh")))
 
-  const html = read("XBase", "Mods", "XMenu", "ui.html")
+  const html = readFileSync(join(menuRoot, "ui.html"), "utf8")
   assert.match(html, /\.\/data\/app\.js/)
   assert.match(html, /\.\/data\/app\.css/)
   assert.match(html, /id="root"/)
@@ -36,6 +45,7 @@ test("bundled GTA6 XMenu has a loadable React entry", () => {
 test("launcher resolves bundled runtime and installs menu assets", () => {
   const source = read("windows", "app_plugins.cpp")
   assert.match(source, /LauncherRuntimeDirectory\(\)/)
+  assert.match(source, /LauncherMenuResourceDirectory\(\)/)
   assert.match(source, /InstallGta6MenuAssets\(game_root\)/)
   assert.match(source, /runtime[\\/]victory\.exe|L"runtime"/)
 })

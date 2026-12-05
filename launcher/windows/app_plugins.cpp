@@ -1623,12 +1623,26 @@ std::filesystem::path LauncherMenuDirectory() {
     return directory / L"XBase" / L"Mods" / L"XMenu";
 }
 
+// GTA6 的 XMenu React 构建资源统一放在 runtime/XMenu，与 XMenuVI.dll 位于同一
+// 目录。优先读取该目录；旧安装布局（XBase/Mods/XMenu）缺失时作为兼容回退。
+std::filesystem::path LauncherMenuResourceDirectory() {
+    const auto runtime_menu = LauncherMenuRuntimeDirectory();
+    if (!runtime_menu.empty() && IsExistingFile(runtime_menu / L"ui.html")) {
+        return runtime_menu;
+    }
+    const auto legacy = LauncherMenuDirectory();
+    if (!legacy.empty() && IsExistingFile(legacy / L"ui.html")) {
+        return legacy;
+    }
+    return runtime_menu;
+}
+
 int InstallGta6MenuAssets(const std::filesystem::path& game_root) {
     if (game_root.empty() || !IsExistingDirectory(game_root)) {
         return 0;
     }
-    const auto source = LauncherMenuDirectory();
-    if (!IsExistingFile(source / L"ui.html")) {
+    const auto source = LauncherMenuResourceDirectory();
+    if (source.empty() || !IsExistingFile(source / L"ui.html")) {
         return 0;
     }
     const auto destination =
@@ -1673,6 +1687,14 @@ int InstallGta6MenuAssets(const std::filesystem::path& game_root) {
         if (iterator->is_directory(status_error)) {
             EnsureDirectory(target);
         } else if (iterator->is_regular_file(status_error)) {
+            const auto extension =
+                LowerWide(iterator->path().extension().wstring());
+            if (extension == L".dll" || extension == L".exe") {
+                // runtime/XMenu 与注入用的 XMenuVI.dll 同目录，不要把二进制复制进
+                // 游戏的菜单资源目录。
+                iterator.increment(iterator_error);
+                continue;
+            }
             EnsureDirectory(target.parent_path());
             std::error_code copy_error;
             std::filesystem::copy_file(
@@ -2441,7 +2463,8 @@ Json LoadMenu(const Json& args) {
 
     const auto game_root = ResolveMenuGameRoot(args);
     if (!game_root.empty()) {
-        const auto bundled_ui = LauncherMenuDirectory() / L"ui.html";
+        const auto bundled_ui =
+            LauncherMenuResourceDirectory() / L"ui.html";
         const auto installed_ui =
             game_root / L"XBase" / L"Mods" / L"XMenu" / L"ui.html";
         if (IsExistingFile(bundled_ui)) {
@@ -2449,8 +2472,8 @@ Json LoadMenu(const Json& args) {
         } else if (!IsExistingFile(installed_ui)) {
             throw KSMHostException(
                 "NOT_FOUND",
-                "启动器缺少 GTA6 的 XMenu React 资源，游戏目录中也没有 "
-                "XBase/Mods/XMenu/ui.html。"
+                "启动器缺少 GTA6 的 XMenu React 资源（runtime/XMenu），"
+                "游戏目录中也没有 XBase/Mods/XMenu/ui.html。"
             );
         }
     }
