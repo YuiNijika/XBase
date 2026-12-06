@@ -2,8 +2,8 @@ import { KSM } from "kasumi-bridge"
 
 import { initializeKasumiBridge } from "@/lib/runtime"
 
-const GTAMODX_API_URL = "https://api.miomoe.cn/modx/mod/xbase_launcher"
-const GTAMODX_PREVIEW_URL = "/modx/mod/xbase_launcher"
+const GTAMODX_API_URL = "https://api.miomoe.cn/modx/mods/xbase_launcher"
+const GTAMODX_PREVIEW_URL = "/modx/mods/xbase_launcher"
 const GITHUB_RELEASES_API =
   "https://api.github.com/repos/YuiNijika/XBase/releases?per_page=10"
 const GITHUB_PREVIEW_URL = "/github/repos/YuiNijika/XBase/releases?per_page=10"

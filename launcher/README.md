@@ -50,7 +50,7 @@ React + TypeScript + Vite，Windows 宿主为 Win32 + WebView2。所有原生能
 - XMenu 加载：GTA VI 自动探测游戏进程 PID 并注入 `XMenuVI.dll`。
 - 配置持久化：通过 Kasumi `store` 保存，加载时兼容旧版 G2M 配置键。
 - 账号登录：侧边栏登录入口点击后展开账号卡片，卡片内按钮直接跳转系统浏览器完成 PKCE 授权；30 秒内没有收到 `xbase://` 回调时自动打开手动登录窗口，可重新授权或粘贴回调地址。优先读取 `GET /xbase/oauth` 的客户端标识与端点，失败时使用内置公开配置；账号名称优先展示公开昵称而不是登录名。
-- 开发资源：`windows.resources` 会把 `runtime/` 整体复制到开发、构建与打包输出目录。`runtime/` 下 `GTAVI_Launcher/` 存放各 GTA6 启动器（`victory.exe`、`darner_*.exe`、`Foxhound-*/`、`mandy/`），`XMenu/` 同时存放 `XMenuVI.dll` 与 GTA6 的 React 构建资源（`ui.html`、`package.json`、`data/`）；注入与安装直接从 `runtime/XMenu` 读取并同步到游戏目录，`XBase/Mods/XMenu/` 仅作为兼容旧布局的回退位置，三部曲资源由 XMenu 自己的安装器维护。游戏目录中的 `XBase/` 由启动器在运行或安装 MOD 时自动创建，无需随包发布。
+- 开发资源：`windows.resources` 会把 `runtime/` 整体复制到开发、构建与打包输出目录。`runtime/` 下 `GTAVI_Launcher/` 存放各 GTA6 启动器（`victory.exe`、`darner.exe`、`Foxhound/`、`mandy/`、`larp/`）；`XBase/` 是游戏侧 `XBase` 的完整载荷（`Library/WebView2Loader64.dll`、`Mods/XMenuVI.dll` 与 `Mods/XMenu/` 的 GTA6 React 构建资源），启动或加载修改器时整体镜像到游戏根目录的 `XBase`，保证 DLL、WebView2 加载器与菜单页面同版本。旧的 `runtime/XMenu` 与启动器 `XBase/Mods/XMenu/` 仅作为兼容回退，三部曲资源由 XMenu 自己的安装器维护。
 - 自绘窗口：无原生标题栏，支持拖动、双击最大化、还原与关闭。
 - 浏览器降级：普通浏览器中不调用原生命令，只保留界面与本地存储。
 
@@ -110,23 +110,25 @@ Windows 构建产物位于：
 ```text
 xbase-launcher.exe
 runtime\GTAVI_Launcher\victory.exe
-runtime\GTAVI_Launcher\darner_v2026.12.03.02.exe
-runtime\GTAVI_Launcher\Foxhound-0.8.2\
+runtime\GTAVI_Launcher\darner.exe
+runtime\GTAVI_Launcher\Foxhound\
 runtime\GTAVI_Launcher\mandy\
-runtime\XMenu\XMenuVI.dll
-runtime\XMenu\ui.html
-runtime\XMenu\package.json
-runtime\XMenu\data\app.js
-runtime\XMenu\data\app.css
-runtime\XMenu\data\ui-schema.json
-runtime\XMenu\data\i18n\...
+runtime\GTAVI_Launcher\larp\
+runtime\XBase\Library\WebView2Loader64.dll
+runtime\XBase\Mods\XMenuVI.dll
+runtime\XBase\Mods\XMenu\ui.html
+runtime\XBase\Mods\XMenu\package.json
+runtime\XBase\Mods\XMenu\data\app.js
+runtime\XBase\Mods\XMenu\data\app.css
+runtime\XBase\Mods\XMenu\data\ui-schema.json
+runtime\XBase\Mods\XMenu\data\i18n\...
 ```
 
 启动器只携带 GTA6 的 React 菜单资源，不包含 III / VC / SA 的菜单定义。
-启动游戏或加载修改器时，会把 `runtime\XMenu` 中的 React 资源同步到所选游戏根目录的
-`XBase\Mods\XMenu`；`runtime\XMenu` 与注入用的 `XMenuVI.dll` 同目录，同步时只复制
-React 资源、不会把 DLL 带入游戏菜单目录。如果启动器本身就解压在游戏根目录，则直接复用，
-不重复复制。
+启动游戏或加载修改器时，会把 `runtime\XBase` 整体镜像到所选游戏根目录的 `XBase`：
+`Library\WebView2Loader64.dll`、`Mods\XMenuVI.dll` 与 `Mods\XMenu` 的 React 资源一起
+同步，保证注入的 DLL 与菜单页面始终来自同一版本。如果启动器本身就解压在游戏根目录，则
+直接复用，不重复复制。
 
 ### GTA6 启动器来源
 
@@ -136,6 +138,7 @@ React 资源、不会把 DLL 带入游戏菜单目录。如果启动器本身就
 | `Darner` | `darner play <game>` | 注入 `DARNER_GAME_DIR/CACHE_DIR/DATA_DIR` |
 | `Foxhound` | `Foxhound.exe`（图形界面） | 自带 `victory.exe` 与 `D3D12\D3D12Core.dll`，由界面自行启动游戏 |
 | `Mandy` | `powershell -File mandy\scripts\play-d3d12.ps1 -Game <游戏目录>` | 终端启动，注入 `LEONIDA_*`，走 D3D12 兼容运行时 |
+| `larp` | `larp.exe run <game> --execute --console series-s 或 series-x` | 社区增强版 VIctory（Rust 重写），注入 `LARP_*`，使用独立 `Larp\bin` 运行时与专属缓存 |
 | 自定义 | 任意 `.exe` | 注入 `VICTORY_*`，按 VIctory 参数约定启动 |
 
 Foxhound 会校验同目录下存在 `victory.exe` 与 `D3D12\D3D12Core.dll` 才算完整。
@@ -148,6 +151,20 @@ Mandy 仅保留终端启动所需的精简载荷：`scripts/play-d3d12.ps1` 为�
 `<数据目录>\data`，与 VIctory 的 `cache` 完全隔离——共用同一缓存会让 D3D12
 管线缓存与 VIctory 的格式不匹配，导致加载动画后崩溃。
 
+larp 是 VIctory 的社区增强版（Rust 重写）。把 `Larp\` 目录放到
+`runtime\GTAVI_Launcher\larp\`（`larp.exe` 位于 `bin\`）即可被自动识别；也可把
+`larp.exe` 放在 `runtime\GTAVI_Launcher\larp\` 或 `runtime\` 下。XBase 在 larp 包
+根目录启动，注入 `LARP_GAME_DIR/CACHE_DIR/DATA_DIR`（以及存在时的
+`LARP_DLSS_PATH/LARP_FSR_PATH`），把缓存与存档指向 `<数据目录>\larp\cache` 与
+`<数据目录>\larp\data`，默认带 `-- -skipToIIS` 跳过开场动画。
+
+内置的 larp 运行时已精简为「终端启动 + 调试」最小集：保留 `bin\larp.exe`、
+`bin\launch.ps1`、`bin\configure.ps1`、VC 运行库、`bin\dlss\`（NVIDIA DLSS 升频/插帧/
+光线重建）、`bin\D3D12\`（含 `d3d12SDKLayers.dll` 调试层）与 `bin\shader-replace\`，
+以及根目录的 `configure.cmd`、`series-s.cmd`、`series-x.cmd`、`options.ini`。已移除
+文档/示例（`README.txt`、`controls.example.ini`）与 AMD `fsr\` 载荷；如需 FSR，把
+`fsr\` 放回 `bin\` 下即可（XBase 仅在目录存在时才注入 `LARP_FSR_PATH`）。
+
 构建需要 CMake、Visual Studio C++ 工具链、vcpkg 与 Evergreen WebView2 Runtime。
 首次开发会在 `.ksm/vcpkg/` 初始化依赖，之后复用缓存。
 
@@ -156,7 +173,7 @@ Mandy 仅保留终端启动所需的精简载荷：`scripts/play-d3d12.ps1` 为�
 | 项 | 默认值 |
 | --- | --- |
 | 游戏本体 | 未设置，自动识别 `game_scarlett_master.exe` |
-| 运行时来源 | 内置 `VIctory` / `Darner` / `Foxhound` / `Mandy`，或切换自定义 |
+| 运行时来源 | 内置 `VIctory` / `Darner` / `Foxhound` / `Mandy` / `larp`，或切换自定义 |
 | 数据目录 | 游戏目录下的 `data`，可选择旧的 `victory-fg\data` 或其它目录 |
 | 缓存目录 | 游戏目录下的 `cache`，可选择旧的 `victory-fg\cache` 或其它目录 |
 | 渲染档位 | FSR3 · 均衡升频 |
@@ -191,6 +208,9 @@ darner.exe play <game_scarlett_master.exe> ^
 powershell -NoProfile -ExecutionPolicy Bypass -File mandy\scripts\play-d3d12.ps1 ^
   -Game <游戏目录> -NoSmoothMotion -SeriesX ^
   -Dlss <quality|balanced|performance> -FrameGen 2
+
+# larp（社区增强版 VIctory，Rust 重写）
+larp.exe run <game_scarlett_master.exe> --execute --console series-s -- -skipToIIS
 ```
 
 启动前会把 `%LOCALAPPDATA%\victory\victory-settings.txt` 备份为
@@ -217,6 +237,13 @@ DARNER_DATA_DIR
 LEONIDA_GAME_DIR
 LEONIDA_CACHE_DIR
 LEONIDA_DATA_DIR
+
+# larp
+LARP_GAME_DIR
+LARP_CACHE_DIR
+LARP_DATA_DIR
+LARP_DLSS_PATH
+LARP_FSR_PATH
 ```
 
 ## 渲染参数
@@ -271,14 +298,19 @@ interface GameLibrary {
 启动游戏后点击「加载修改器」，启动器会自动查找游戏进程的 PID，并把
 `XMenuVI.dll` 直接注入目标进程，不再依赖 `XMenuVILoader.exe`。游戏内按 `M`
 打开 XMenu，按 `Esc` 关闭。进程识别覆盖 `game_scarlett_master.exe`、`victory.exe`、
-`leonida.exe` 与 `darner*.exe`；Foxhound 与 Mandy 先经自己的启动器拉起游戏，
+`leonida.exe`、`larp.exe` 与 `darner*.exe`；Foxhound 与 Mandy 先经自己的启动器拉起游戏，
 启动器的 GUI/PowerShell 进程不会被误注入。
 
-注入前会检查游戏目录的 `XBase\Mods\XMenu\ui.html`，并把启动器 `runtime\XMenu`
-中的 GTA6 React 资源同步过去（跳过 `XMenuVI.dll`），避免只更新 DLL 却保留旧版菜单页面。
+注入前会检查并在需要时把启动器 `runtime\XBase` 整体同步到游戏根目录的 `XBase`
+（`Library\WebView2Loader64.dll`、`Mods\XMenuVI.dll` 与 `Mods\XMenu` 资源）。
+由于 VIctory / Darner / Larp 都是在加载器进程内加载游戏镜像，菜单实际运行在加载器
+进程里、`XBaseDirectory()` 指向加载器自身目录，因此启动器会把同一份载荷额外同步到
+被注入进程的真实模块目录（例如 `larp\bin\XBase`），并通过 `VICTORY_GAME_DIR` 把真正的
+游戏根目录告知 XBase，避免 WebView2 后端因找不到加载器与菜单页面而初始化失败。
 
-DLL 按以下顺序查找：显式参数、游戏主程序目录、`victory.exe` 目录、工作目录、
-启动器 `runtime` 目录、启动器目录、当前工作目录。内置 `victory.exe` 优先从
+DLL 优先使用启动器内置的 `runtime\XBase\Mods\XMenuVI.dll`；若缺失，再依次查找游戏
+`XBase\Mods`、游戏主程序目录（兼容根目录旧版 DLL）、`victory.exe` 目录、工作目录、
+启动器 `runtime` 目录与启动器目录。内置 `victory.exe` 优先从
 启动器 `runtime` 目录读取，找不到时回退到启动器根目录以兼容旧安装。
 外部启动游戏时也可以直接点击按钮，启动器会在 15 秒内等待可注入的游戏窗口。
 
@@ -361,7 +393,7 @@ GTA ModX 当前提供罪恶都市、圣安地列斯与 GTA III 资源，默认�
 标题栏版本按钮会自动并行请求两个来源并取较高版本：
 
 ```text
-https://api.miomoe.cn/modx/mod/xbase_launcher      # GTAMODX，读取 data.version + data.description
+https://api.miomoe.cn/modx/mods/xbase_launcher      # GTAMODX，读取 data.version + data.description
 https://api.github.com/repos/YuiNijika/XBase/releases?per_page=10  # GitHub，取最高 semver
 ```
 

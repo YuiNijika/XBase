@@ -105,7 +105,7 @@ async function runSmokeTest(ready: boolean): Promise<void> {
     if (custom.builtinVictory !== false) {
       throw new Error('自定义 VIctory 分流失败')
     }
-    for (const source of ['darner', 'foxhound', 'mandy'] as const) {
+    for (const source of ['darner', 'foxhound', 'mandy', 'larp'] as const) {
       const result = await withTimeout(
         inspectGta6({
           ...DEFAULT_LAUNCH_CONFIG,

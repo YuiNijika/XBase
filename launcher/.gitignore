@@ -14,10 +14,12 @@ local.properties
 *.exe
 *.zip
 # Local runtime payload (victory.exe / XMenuVI.dll) staged from runtime/.
-# GTA6 XMenu React build resources under runtime/XMenu stay versioned so the
-# packaged launcher always ships a matching menu; only binaries are ignored.
+# The GTA6 game-side XBase payload (Library + Mods\XMenu React resources) under
+# runtime/XBase stays versioned so the packaged launcher always ships a matching
+# menu; only the redistributable binaries are ignored.
 runtime/*
-!runtime/XMenu/
-runtime/XMenu/*.dll
-runtime/XMenu/*.exe
+!runtime/XBase/
+runtime/XBase/Library/*.dll
+runtime/XBase/Mods/*.dll
+runtime/XBase/**/*.exe
 .DS_Store

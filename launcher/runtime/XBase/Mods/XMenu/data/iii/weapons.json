@@ -1,0 +1,126 @@
+{
+  "weapons": [
+    {
+      "category": "melee",
+      "entries": [
+        {
+          "name": "weapon.fist",
+          "id": 0,
+          "isModel": false
+        },
+        {
+          "name": "weapon.baseball_bat",
+          "id": 1,
+          "isModel": false,
+          "modelId": 172
+        }
+      ]
+    },
+    {
+      "category": "thrown",
+      "entries": [
+        {
+          "name": "weapon.grenade",
+          "id": 11,
+          "isModel": false,
+          "modelId": 170
+        },
+        {
+          "name": "weapon.molotov",
+          "id": 10,
+          "isModel": false,
+          "modelId": 174
+        }
+      ]
+    },
+    {
+      "category": "pistol",
+      "entries": [
+        {
+          "name": "weapon.colt45",
+          "id": 2,
+          "isModel": false,
+          "modelId": 173
+        }
+      ]
+    },
+    {
+      "category": "smg",
+      "entries": [
+        {
+          "name": "weapon.uzi",
+          "id": 3,
+          "isModel": false,
+          "modelId": 178
+        }
+      ]
+    },
+    {
+      "category": "shotgun",
+      "entries": [
+        {
+          "name": "weapon.shotgun_normal",
+          "id": 4,
+          "isModel": false,
+          "modelId": 176
+        }
+      ]
+    },
+    {
+      "category": "rifle",
+      "entries": [
+        {
+          "name": "weapon.ak47",
+          "id": 5,
+          "isModel": false,
+          "modelId": 171
+        },
+        {
+          "name": "weapon.m16",
+          "id": 6,
+          "isModel": false,
+          "modelId": 180
+        }
+      ]
+    },
+    {
+      "category": "sniper",
+      "entries": [
+        {
+          "name": "weapon.sniper",
+          "id": 7,
+          "isModel": false,
+          "modelId": 177
+        }
+      ]
+    },
+    {
+      "category": "heavy",
+      "entries": [
+        {
+          "name": "weapon.rocket",
+          "id": 8,
+          "isModel": false,
+          "modelId": 175
+        },
+        {
+          "name": "weapon.flamethrower",
+          "id": 9,
+          "isModel": false,
+          "modelId": 181
+        },
+        {
+          "name": "weapon.bomb",
+          "id": 12,
+          "isModel": false,
+          "modelId": 182
+        },
+        {
+          "name": "weapon.helicannon",
+          "id": 13,
+          "isModel": false
+        }
+      ]
+    }
+  ]
+}

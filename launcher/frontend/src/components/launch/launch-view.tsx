@@ -102,6 +102,7 @@ const LAUNCHER_OPTIONS: Array<{
   { value: "darner", label: "Darner", mono: "DN", short: "兼容 VIctory" },
   { value: "foxhound", label: "Foxhound", mono: "FH", short: "自带配置界面" },
   { value: "mandy", label: "Mandy", mono: "MD", short: "终端启动" },
+  { value: "larp", label: "larp", mono: "LP", short: "社区增强版" },
   { value: "custom", label: "自定义", mono: "自", short: "选择可执行文件" },
 ]
 
@@ -112,6 +113,7 @@ const MISSING_LABELS: Record<string, string> = {
   "builtin Foxhound.exe": "启动器内置 Foxhound",
   "mandy launcher script": "Mandy 终端启动脚本",
   "mandy runtime leonida.exe": "Mandy 运行时 leonida.exe",
+  "builtin larp.exe": "启动器内置 larp",
   "launcher executable": "自定义启动器",
   "game_scarlett_master.exe": "GTA6 主程序",
   "game executable": "游戏主程序",
@@ -123,6 +125,7 @@ const MISSING_LABELS: Record<string, string> = {
   "darner.exe filename": "Darner 文件名无效",
   "Foxhound.exe filename": "Foxhound 文件名无效",
   "mandy launcher script filename": "Mandy 启动脚本无效",
+  "larp.exe filename": "larp.exe 文件名无效",
   "game_scarlett_master.exe filename":
     "游戏文件名应为 game_scarlett_master.exe",
   "executable filename": "主程序文件名无效",
@@ -184,6 +187,8 @@ function launcherHint(source: VictorySource): string {
       return "Foxhound 会保留自己的配置界面，XMenu 在启动后自动注入。"
     case "mandy":
       return "Mandy 通过终端脚本启动，沿用这里的数据与缓存目录。"
+    case "larp":
+      return "larp 是社区增强版 VIctory（Rust），需放在 Larp\\bin 内并保留 dlss/fsr/D3D12 目录。"
     case "custom":
       return "选择自定义启动器可执行文件，适合自行替换运行时。"
     default:
@@ -197,6 +202,9 @@ function injectHint(source: VictorySource): string {
   }
   if (source === "mandy") {
     return "Mandy 通过终端脚本启动，XMenu 会在启动后自动注入。"
+  }
+  if (source === "larp") {
+    return "larp 通过自带运行时启动，XMenu 会在启动后自动注入。"
   }
   return "启动后启动器会自动注入 XMenu。"
 }

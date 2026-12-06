@@ -13,8 +13,9 @@ test("Windows resources bundle runtime and GTA6 menu data", () => {
     config.windows.resources.includes("runtime"),
     "windows.resources must include runtime",
   )
-  // GTA6 XMenu React build resources now ship inside runtime/XMenu, so the
-  // package no longer needs a top-level XBase resource directory.
+  // GTA6 XMenu React build resources ship inside the game-side XBase payload at
+  // runtime/XBase/Mods/XMenu, so the package no longer needs a separate
+  // top-level XBase resource directory.
   assert.ok(
     !config.windows.resources.includes("XBase"),
     "windows.resources should not ship a separate XBase directory",
@@ -23,12 +24,13 @@ test("Windows resources bundle runtime and GTA6 menu data", () => {
 
 test("bundled GTA6 XMenu has a loadable React entry", (t) => {
   const candidates = [
+    join(root, "runtime", "XBase", "Mods", "XMenu"),
     join(root, "runtime", "XMenu"),
     join(root, "XBase", "Mods", "XMenu"),
   ]
   const menuRoot = candidates.find((dir) => existsSync(join(dir, "ui.html")))
   if (!menuRoot) {
-    t.skip("GTA6 XMenu React resources are staged locally under runtime/XMenu")
+    t.skip("GTA6 XMenu React resources are staged locally under runtime/XBase/Mods/XMenu")
     return
   }
   assert.ok(existsSync(join(menuRoot, "package.json")))
@@ -46,7 +48,11 @@ test("launcher resolves bundled runtime and installs menu assets", () => {
   const source = read("windows", "app_plugins.cpp")
   assert.match(source, /LauncherRuntimeDirectory\(\)/)
   assert.match(source, /LauncherMenuResourceDirectory\(\)/)
+  assert.match(source, /LauncherMenuBinaryDirectory\(\)/)
   assert.match(source, /InstallGta6MenuAssets\(game_root\)/)
+  assert.match(source, /return runtime \/ L"XBase"/)
+  assert.match(source, /runtime \/ L"Mods"/)
+  assert.match(source, /game_root \/ L"XBase"/)
   assert.match(source, /runtime[\\/]victory\.exe|L"runtime"/)
 })
 
@@ -82,9 +88,9 @@ test("MOD workspace keeps search, health summary and detail views", () => {
   assert.match(panel, /missingLinks/)
 })
 
-test("launcher supports victory, darner, foxhound and mandy sources", () => {
+test("launcher supports victory, darner, foxhound, mandy and larp sources", () => {
   const source = read("windows", "app_plugins.cpp")
-  for (const kind of ["Victory", "Darner", "Foxhound", "Mandy", "Custom"]) {
+  for (const kind of ["Victory", "Darner", "Foxhound", "Mandy", "Larp", "Custom"]) {
     assert.match(source, new RegExp(`LauncherKind::${kind}`))
   }
   // Environment contracts each launcher reads.
@@ -100,15 +106,24 @@ test("launcher supports victory, darner, foxhound and mandy sources", () => {
   assert.match(source, /LEONIDA_CACHE_DIR/)
   // Foxhound ships its own victory.exe runtime and D3D12 core.
   assert.match(source, /FoxhoundBundleValid/)
+  // larp runs the title via `run <game> --execute --console series-s|series-x`
+  // with its own LARP_* environment and dedicated cache/data folders.
+  assert.match(source, /IsLarpExecutable/)
+  assert.match(source, /L"LARP_GAME_DIR"/)
+  assert.match(source, /L"LARP_DLSS_PATH"/)
+  assert.match(source, /L"LARP_FSR_PATH"/)
+  assert.match(source, /L"--console"/)
+  assert.match(source, /L"-skipToIIS"/)
+  assert.match(source, /L"larp\.exe"/)
 })
 
 test("frontend exposes labels for every launcher source", () => {
   const types = read("frontend", "src", "lib", "types.ts")
-  for (const value of ["builtin", "darner", "foxhound", "mandy", "custom"]) {
+  for (const value of ["builtin", "darner", "foxhound", "mandy", "larp", "custom"]) {
     assert.match(types, new RegExp(`"${value}"`))
   }
   const launchers = read("frontend", "src", "lib", "launchers.ts")
-  for (const value of ["Darner", "Foxhound", "Mandy", "VIctory"]) {
+  for (const value of ["Darner", "Foxhound", "Mandy", "larp", "VIctory"]) {
     assert.match(launchers, new RegExp(value))
   }
 })

@@ -5,6 +5,7 @@ export const LAUNCHER_LABELS: Record<VictorySource, string> = {
   darner: "Darner",
   foxhound: "Foxhound",
   mandy: "Mandy",
+  larp: "larp",
   custom: "自定义启动器",
 }
 
@@ -13,6 +14,7 @@ export const LAUNCHER_SHORT_LABELS: Record<VictorySource, string> = {
   darner: "Darner",
   foxhound: "Foxhound",
   mandy: "Mandy",
+  larp: "larp",
   custom: "自定义",
 }
 

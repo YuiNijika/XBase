@@ -60,6 +60,7 @@ function victorySource(
     value === "darner" ||
     value === "foxhound" ||
     value === "mandy" ||
+    value === "larp" ||
     value === "custom"
   ) {
     return value

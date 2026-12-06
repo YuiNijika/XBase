@@ -7,6 +7,7 @@ export type VictorySource =
   | "darner"
   | "foxhound"
   | "mandy"
+  | "larp"
   | "custom"
 
 export type { GameType } from "@/lib/game-types"
@@ -69,7 +70,13 @@ export interface XBaseInspection {
   cacheDirectory: string
   cacheDirectoryExists: boolean
   builtinVictory: boolean
-  launcherKind?: "victory" | "darner" | "foxhound" | "mandy" | "custom"
+  launcherKind?:
+    | "victory"
+    | "darner"
+    | "foxhound"
+    | "mandy"
+    | "larp"
+    | "custom"
   missing: string[]
 }
 

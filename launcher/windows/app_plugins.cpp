@@ -59,12 +59,14 @@ std::filesystem::path BuiltinMandyScriptPath();
 std::filesystem::path BuiltinMandyRuntimePath(
     const std::filesystem::path& script
 );
+std::filesystem::path BuiltinLarpPath();
 
 enum class LauncherKind {
     Victory,
     Darner,
     Foxhound,
     Mandy,
+    Larp,
     Custom
 };
 
@@ -205,6 +207,10 @@ bool IsMandyScript(const std::filesystem::path& path) {
     return LowerWide(path.extension().wstring()) == L".ps1";
 }
 
+bool IsLarpExecutable(const std::filesystem::path& path) {
+    return LowerWide(path.filename().wstring()) == L"larp.exe";
+}
+
 const char* LauncherKindValue(LauncherKind kind) {
     switch (kind) {
     case LauncherKind::Darner:
@@ -213,6 +219,8 @@ const char* LauncherKindValue(LauncherKind kind) {
         return "foxhound";
     case LauncherKind::Mandy:
         return "mandy";
+    case LauncherKind::Larp:
+        return "larp";
     case LauncherKind::Custom:
         return "custom";
     default:
@@ -255,6 +263,11 @@ LauncherSelection ResolveVictory(const Json& args) {
     if (source == "mandy") {
         return LauncherSelection{
             BuiltinMandyScriptPath(), true, LauncherKind::Mandy
+        };
+    }
+    if (source == "larp") {
+        return LauncherSelection{
+            BuiltinLarpPath(), true, LauncherKind::Larp
         };
     }
     return LauncherSelection{
@@ -301,6 +314,15 @@ std::filesystem::path ResolveWorkingDirectory(
     const std::filesystem::path& game
 ) {
     if (selection.builtin) {
+        if (selection.kind == LauncherKind::Larp) {
+            // larp's launch.ps1 runs with the working directory at the package
+            // root (parent of bin), where options.ini/game-dir.txt/logs live.
+            const auto exe_dir = selection.path.parent_path();
+            if (LowerWide(exe_dir.filename().wstring()) == L"bin") {
+                return exe_dir.parent_path();
+            }
+            return exe_dir;
+        }
         return selection.path.parent_path();
     }
     const auto custom = PathFromString(
@@ -1113,6 +1135,9 @@ Json InspectGta6(const Json& args) {
             IsMandyScript(victory) &&
             IsExistingFile(BuiltinMandyRuntimePath(victory));
         break;
+    case LauncherKind::Larp:
+        launcher_valid = victory_exists && IsLarpExecutable(victory);
+        break;
     case LauncherKind::Custom:
         launcher_valid = victory_exists && IsLauncherExecutable(victory);
         break;
@@ -1131,9 +1156,11 @@ Json InspectGta6(const Json& args) {
                     ? "builtin Foxhound.exe"
                     : selection.kind == LauncherKind::Mandy
                         ? "mandy launcher script"
-                        : selection.builtin
-                            ? "builtin victory.exe"
-                            : "launcher executable"
+                        : selection.kind == LauncherKind::Larp
+                            ? "builtin larp.exe"
+                            : selection.builtin
+                                ? "builtin victory.exe"
+                                : "launcher executable"
         );
     }
     if (
@@ -1163,9 +1190,11 @@ Json InspectGta6(const Json& args) {
                     ? "Foxhound.exe filename"
                     : selection.kind == LauncherKind::Mandy
                         ? "mandy launcher script filename"
-                        : selection.kind == LauncherKind::Custom
-                            ? "launcher executable filename"
-                            : "builtin victory.exe filename"
+                        : selection.kind == LauncherKind::Larp
+                            ? "larp.exe filename"
+                            : selection.kind == LauncherKind::Custom
+                                ? "launcher executable filename"
+                                : "builtin victory.exe filename"
         );
     }
     if (!game_name_valid) {
@@ -1282,6 +1311,10 @@ Json LaunchGta6(const Json& args) {
             IsMandyScript(victory) &&
             IsExistingFile(BuiltinMandyRuntimePath(victory));
         break;
+    case LauncherKind::Larp:
+        launcher_valid =
+            IsExistingFile(victory) && IsLarpExecutable(victory);
+        break;
     case LauncherKind::Custom:
         launcher_valid =
             IsExistingFile(victory) && IsLauncherExecutable(victory);
@@ -1300,9 +1333,11 @@ Json LaunchGta6(const Json& args) {
                     ? "启动器 runtime\\GTAVI_Launcher 中缺少 Foxhound 启动器。"
                     : selection.kind == LauncherKind::Mandy
                         ? "启动器 runtime\\GTAVI_Launcher\\mandy 中缺少终端启动脚本或 leonida.exe。"
-                        : selection.kind == LauncherKind::Custom
-                            ? "自定义启动器不存在或不是 .exe 文件。"
-                            : "启动器 runtime\\GTAVI_Launcher 中缺少内置的 victory.exe。"
+                        : selection.kind == LauncherKind::Larp
+                            ? "启动器 runtime\\GTAVI_Launcher\\larp\\bin 中缺少 larp.exe。"
+                            : selection.kind == LauncherKind::Custom
+                                ? "自定义启动器不存在或不是 .exe 文件。"
+                                : "启动器 runtime\\GTAVI_Launcher 中缺少内置的 victory.exe。"
         );
     }
     if (!IsExistingFile(game) || !IsGta6Executable(game)) {
@@ -1366,6 +1401,11 @@ Json LaunchGta6(const Json& args) {
     EnsureDirectory(data);
 
     Environment environment = CurrentEnvironment();
+    // XBase 的 WebView 与菜单资源查找在注入进程内以 VICTORY_GAME_DIR 作为游戏根
+    // 回退（见 VIWebView::LoadRuntime 与 Menu::ResolvePageDirectory）。darner / mandy /
+    // larp 等“进程内加载游戏镜像”的启动器，其进程模块目录是加载器自身目录而非游戏根，
+    // 这里统一注入，避免去 <loader>\XBase 找 WebView2Loader64.dll 与菜单页面而失败。
+    SetEnvironmentValue(environment, L"VICTORY_GAME_DIR", game.parent_path());
     if (selection.kind == LauncherKind::Darner) {
         SetEnvironmentValue(
             environment,
@@ -1389,6 +1429,30 @@ Json LaunchGta6(const Json& args) {
         );
         SetEnvironmentValue(environment, L"LEONIDA_CACHE_DIR", mandy_cache);
         SetEnvironmentValue(environment, L"LEONIDA_DATA_DIR", mandy_data);
+    } else if (selection.kind == LauncherKind::Larp) {
+        // larp is the Rust reimplementation with its own cache/data layout.
+        // Keep dedicated folders so it never reuses VIctory's D3D12 pipeline
+        // cache, which would mismatch its pipeline format and crash.
+        const auto larp_cache = data / L"larp" / L"cache";
+        const auto larp_data = data / L"larp" / L"data";
+        EnsureDirectory(larp_cache);
+        EnsureDirectory(larp_data);
+        SetEnvironmentValue(
+            environment,
+            L"LARP_GAME_DIR",
+            game.parent_path()
+        );
+        SetEnvironmentValue(environment, L"LARP_CACHE_DIR", larp_cache);
+        SetEnvironmentValue(environment, L"LARP_DATA_DIR", larp_data);
+        const auto larp_bin = victory.parent_path();
+        const auto larp_dlss = larp_bin / L"dlss";
+        const auto larp_fsr = larp_bin / L"fsr";
+        if (IsExistingDirectory(larp_dlss)) {
+            SetEnvironmentValue(environment, L"LARP_DLSS_PATH", larp_dlss);
+        }
+        if (IsExistingDirectory(larp_fsr)) {
+            SetEnvironmentValue(environment, L"LARP_FSR_PATH", larp_fsr);
+        }
     } else {
         SetEnvironmentValue(
             environment,
@@ -1449,6 +1513,16 @@ Json LaunchGta6(const Json& args) {
                 arguments.push_back(std::to_wstring(frame_gen));
             }
         }
+    } else if (selection.kind == LauncherKind::Larp) {
+        arguments = {
+            L"run",
+            game.wstring(),
+            L"--execute",
+            L"--console",
+            series_s ? L"series-s" : L"series-x",
+            L"--",
+            L"-skipToIIS"
+        };
     } else if (selection.kind != LauncherKind::Foxhound) {
         arguments = {
             L"play",
@@ -1607,12 +1681,23 @@ std::filesystem::path LauncherGta6RuntimeDirectory() {
     return runtime / L"GTAVI_Launcher";
 }
 
+// 启动器内置的 GTA6 game-side XBase 载荷根目录：与游戏根目录下的 XBase 完全
+// 对应，包含 Library（WebView2 加载器）与 Mods（XMenuVI.dll + XMenu 资源）。
 std::filesystem::path LauncherMenuRuntimeDirectory() {
     const auto runtime = LauncherRuntimeDirectory();
     if (runtime.empty()) {
         return {};
     }
-    return runtime / L"XMenu";
+    return runtime / L"XBase";
+}
+
+// game-side 布局中 XMenuVI.dll 位于 XBase\Mods。
+std::filesystem::path LauncherMenuBinaryDirectory() {
+    const auto runtime = LauncherMenuRuntimeDirectory();
+    if (runtime.empty()) {
+        return {};
+    }
+    return runtime / L"Mods";
 }
 
 std::filesystem::path LauncherMenuDirectory() {
@@ -1623,48 +1708,40 @@ std::filesystem::path LauncherMenuDirectory() {
     return directory / L"XBase" / L"Mods" / L"XMenu";
 }
 
-// GTA6 的 XMenu React 构建资源统一放在 runtime/XMenu，与 XMenuVI.dll 位于同一
-// 目录。优先读取该目录；旧安装布局（XBase/Mods/XMenu）缺失时作为兼容回退。
+// GTA6 的 XMenu React 构建资源位于 runtime\XBase\Mods\XMenu，与 XMenuVI.dll
+// 同在 game-side 的 XBase 载荷内。优先读取新布局；旧的 runtime\XMenu 与启动器
+// 自身的 XBase\Mods\XMenu 作为兼容回退。
 std::filesystem::path LauncherMenuResourceDirectory() {
-    const auto runtime_menu = LauncherMenuRuntimeDirectory();
-    if (!runtime_menu.empty() && IsExistingFile(runtime_menu / L"ui.html")) {
-        return runtime_menu;
+    const auto runtime_root = LauncherMenuRuntimeDirectory();
+    if (!runtime_root.empty()) {
+        const auto runtime_menu = runtime_root / L"Mods" / L"XMenu";
+        if (IsExistingFile(runtime_menu / L"ui.html")) {
+            return runtime_menu;
+        }
+    }
+    const auto runtime = LauncherRuntimeDirectory();
+    if (!runtime.empty()) {
+        const auto legacy_runtime_menu = runtime / L"XMenu";
+        if (IsExistingFile(legacy_runtime_menu / L"ui.html")) {
+            return legacy_runtime_menu;
+        }
     }
     const auto legacy = LauncherMenuDirectory();
     if (!legacy.empty() && IsExistingFile(legacy / L"ui.html")) {
         return legacy;
     }
-    return runtime_menu;
+    return runtime_root.empty()
+        ? std::filesystem::path{}
+        : runtime_root / L"Mods" / L"XMenu";
 }
 
-int InstallGta6MenuAssets(const std::filesystem::path& game_root) {
-    if (game_root.empty() || !IsExistingDirectory(game_root)) {
-        return 0;
-    }
-    const auto source = LauncherMenuResourceDirectory();
-    if (source.empty() || !IsExistingFile(source / L"ui.html")) {
-        return 0;
-    }
-    const auto destination =
-        game_root / L"XBase" / L"Mods" / L"XMenu";
-
-    std::error_code compare_error;
-    const auto canonical_source =
-        std::filesystem::weakly_canonical(source, compare_error);
-    compare_error.clear();
-    const auto canonical_destination =
-        std::filesystem::weakly_canonical(destination, compare_error);
-    if (
-        !compare_error &&
-        _wcsicmp(
-            canonical_source.wstring().c_str(),
-            canonical_destination.wstring().c_str()
-        ) == 0
-    ) {
-        return 0;
-    }
-
-    EnsureDirectory(destination);
+// 将 source 目录树镜像到 destination，返回复制的文件数。
+// include_binaries 为 true 时连 .dll/.exe 一起同步。
+int CopyMenuTree(
+    const std::filesystem::path& source,
+    const std::filesystem::path& destination,
+    bool include_binaries
+) {
     int copied = 0;
     std::error_code iterator_error;
     std::filesystem::recursive_directory_iterator iterator(
@@ -1687,13 +1764,13 @@ int InstallGta6MenuAssets(const std::filesystem::path& game_root) {
         if (iterator->is_directory(status_error)) {
             EnsureDirectory(target);
         } else if (iterator->is_regular_file(status_error)) {
-            const auto extension =
-                LowerWide(iterator->path().extension().wstring());
-            if (extension == L".dll" || extension == L".exe") {
-                // runtime/XMenu 与注入用的 XMenuVI.dll 同目录，不要把二进制复制进
-                // 游戏的菜单资源目录。
-                iterator.increment(iterator_error);
-                continue;
+            if (!include_binaries) {
+                const auto extension =
+                    LowerWide(iterator->path().extension().wstring());
+                if (extension == L".dll" || extension == L".exe") {
+                    iterator.increment(iterator_error);
+                    continue;
+                }
             }
             EnsureDirectory(target.parent_path());
             std::error_code copy_error;
@@ -1723,6 +1800,38 @@ int InstallGta6MenuAssets(const std::filesystem::path& game_root) {
         );
     }
     return copied;
+}
+
+int InstallGta6MenuAssets(const std::filesystem::path& game_root) {
+    if (game_root.empty() || !IsExistingDirectory(game_root)) {
+        return 0;
+    }
+
+    // 新布局：runtime\XBase 是 game-side 的完整 XBase 载荷
+    // （Library\WebView2Loader64.dll + Mods\XMenuVI.dll + Mods\XMenu\React），
+    // 启动时整体镜像到游戏根目录的 XBase，保证 DLL、WebView2 加载器与菜单页面
+    // 始终来自同一版本，避免游戏根目录残留旧的 XMenuVI.dll 被优先注入。
+    const auto payload = LauncherMenuRuntimeDirectory();
+    if (!payload.empty() && IsExistingDirectory(payload)) {
+        const auto destination = game_root / L"XBase";
+        if (SamePath(payload, destination)) {
+            return 0;
+        }
+        EnsureDirectory(destination);
+        return CopyMenuTree(payload, destination, true);
+    }
+
+    // 兼容旧布局：仅把 React 资源同步到 XBase\Mods\XMenu，跳过二进制。
+    const auto source = LauncherMenuResourceDirectory();
+    if (source.empty() || !IsExistingFile(source / L"ui.html")) {
+        return 0;
+    }
+    const auto destination = game_root / L"XBase" / L"Mods" / L"XMenu";
+    if (SamePath(source, destination)) {
+        return 0;
+    }
+    EnsureDirectory(destination);
+    return CopyMenuTree(source, destination, false);
 }
 
 std::filesystem::path BuiltinVictoryPath() {
@@ -1805,7 +1914,7 @@ std::filesystem::path BuiltinFoxhoundPath() {
             const std::wstring name =
                 LowerWide(iterator->path().filename().wstring());
             if (iterator->is_directory(status_error) &&
-                name.rfind(L"foxhound-", 0) == 0 &&
+                (name == L"foxhound" || name.rfind(L"foxhound-", 0) == 0) &&
                 (newest_directory.empty() || name >
                     LowerWide(newest_directory.filename().wstring()))) {
                 newest_directory = iterator->path();
@@ -1814,6 +1923,26 @@ std::filesystem::path BuiltinFoxhoundPath() {
         }
         if (!newest_directory.empty()) {
             const auto candidate = newest_directory / L"Foxhound.exe";
+            if (IsExistingFile(candidate)) {
+                return candidate;
+            }
+        }
+    }
+    return {};
+}
+
+std::filesystem::path BuiltinLarpPath() {
+    for (const auto& directory : {
+             LauncherGta6RuntimeDirectory(),
+             LauncherRuntimeDirectory()}) {
+        if (directory.empty() || !IsExistingDirectory(directory)) {
+            continue;
+        }
+        for (const auto& candidate : {
+                 directory / L"larp" / L"bin" / L"larp.exe",
+                 directory / L"larp" / L"larp.exe",
+                 directory / L"bin" / L"larp.exe",
+                 directory / L"larp.exe"}) {
             if (IsExistingFile(candidate)) {
                 return candidate;
             }
@@ -1850,17 +1979,26 @@ std::filesystem::path BuiltinMandyRuntimePath(
 
 std::vector<std::filesystem::path> MenuSearchDirectories(const Json& args) {
     std::vector<std::filesystem::path> directories;
+    // 启动器内置的 XMenuVI.dll 优先（runtime\XBase\Mods），确保注入的是与
+    // 菜单资源同版本的内置 DLL，而不是游戏根目录残留的旧副本。
+    AddSearchDirectory(directories, LauncherMenuBinaryDirectory());
+
     const auto add = [&](const char* name, bool parent) {
         const std::string value = OptionalStringField(args, name);
         if (value.empty()) {
             return;
         }
         const auto path = PathFromString(value);
-        AddSearchDirectory(directories, parent ? path.parent_path() : path);
+        const auto root = parent ? path.parent_path() : path;
+        // game-side 布局：XMenuVI.dll 位于 <root>\XBase\Mods，先于根目录查找，
+        // 兼容根目录残留的旧版 XMenuVI.dll。
+        AddSearchDirectory(directories, root / L"XBase" / L"Mods");
+        AddSearchDirectory(directories, root);
     };
     add("gamePath", true);
     add("victoryPath", true);
     add("workingDirectory", false);
+
     AddSearchDirectory(directories, LauncherMenuRuntimeDirectory());
     AddSearchDirectory(directories, LauncherGta6RuntimeDirectory());
     AddSearchDirectory(directories, LauncherRuntimeDirectory());
@@ -1979,6 +2117,7 @@ BOOL CALLBACK EnumGameWindows(HWND window, LPARAM parameter) {
     const bool victory =
         name == L"victory.exe" ||
         name == L"leonida.exe" ||
+        name == L"larp.exe" ||
         name.rfind(L"darner", 0) == 0;
     if (!victory && name != L"game_scarlett_master.exe") {
         return TRUE;
@@ -2434,7 +2573,7 @@ Json LoadMenu(const Json& args) {
         args,
         "dllPath",
         L"XMenuVI.dll",
-        L"未找到 XMenuVI.dll。请确认它位于启动器的 runtime 目录、根目录或游戏主程序目录。",
+        L"未找到 XMenuVI.dll。请确认它位于启动器 runtime\\XBase\\Mods 或游戏 XBase\\Mods 目录。",
         directories
     );
 
@@ -2454,6 +2593,7 @@ Json LoadMenu(const Json& args) {
                 name == L"victory.exe" ||
                 name == L"leonida.exe" ||
                 name == L"game_scarlett_master.exe" ||
+                name == L"larp.exe" ||
                 name.rfind(L"darner", 0) == 0
             ) {
                 preferred = static_cast<DWORD>(raw_pid);
@@ -2472,13 +2612,32 @@ Json LoadMenu(const Json& args) {
         } else if (!IsExistingFile(installed_ui)) {
             throw KSMHostException(
                 "NOT_FOUND",
-                "启动器缺少 GTA6 的 XMenu React 资源（runtime/XMenu），"
-                "游戏目录中也没有 XBase/Mods/XMenu/ui.html。"
+                "启动器缺少 GTA6 的 XMenu React 资源（runtime\\XBase\\Mods\\XMenu），"
+                "游戏目录中也没有 XBase\\Mods\\XMenu\\ui.html。"
             );
         }
     }
     bool discovered = false;
     const DWORD pid = ResolveGamePid(preferred, directories, discovered);
+
+    // 把 XBase 载荷补充部署到被注入进程的真实模块目录：larp / victory / darner /
+    // mandy 等进程内加载游戏镜像时，菜单运行在加载器进程里，其 XBaseDirectory()
+    // 指向 <loader>\XBase，必须保证那里也存在 Library\WebView2Loader64.dll 与
+    // Mods\XMenu，否则 WebView2 后端初始化会失败。只读目录写入失败时忽略，运行时
+    // 仍会通过 VICTORY_GAME_DIR 回退到游戏根目录。
+    if (IsExistingFile(LauncherMenuResourceDirectory() / L"ui.html")) {
+        const auto host_image = ProcessImagePath(pid);
+        if (!host_image.empty()) {
+            const auto host_root = host_image.parent_path();
+            if (game_root.empty() || !SamePath(host_root, game_root)) {
+                try {
+                    InstallGta6MenuAssets(host_root);
+                } catch (...) {
+                }
+            }
+        }
+    }
+
     Json result = RunMenuInjection(dll, pid, timeout_ms);
     result["discovered"] = discovered;
     return result;

@@ -685,7 +685,7 @@ export function BuilderView({
                   onChange={(event) =>
                     setForm({ ...form, gtamodx: event.target.value })
                   }
-                  placeholder="https://gtamodx.com/..."
+                  placeholder="https://gtamodx.com/mods/xbase_launcher"
                 />
               </label>
               <label>
@@ -698,7 +698,7 @@ export function BuilderView({
                   onChange={(event) =>
                     setForm({ ...form, github: event.target.value })
                   }
-                  placeholder="https://github.com/..."
+                  placeholder="https://github.com/YuiNijika/XBase"
                 />
               </label>
             </div>

@@ -121,6 +121,7 @@ function normalizeGta6Runtime(
     value.victorySource === "darner" ||
     value.victorySource === "foxhound" ||
     value.victorySource === "mandy" ||
+    value.victorySource === "larp" ||
     value.victorySource === "custom"
       ? value.victorySource
       : DEFAULT_GTA6_RUNTIME.victorySource
