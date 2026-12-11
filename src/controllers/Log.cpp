@@ -531,7 +531,7 @@ std::string NormalizeToUtf8(const char* message) {
 }
 
 std::string GetDefaultLogPath() {
-    return XBase::Platform::XBaseDirectory() + "debug.log";
+    return XBase::Platform::LogsDirectory() + "XBase.log";
 }
 
 bool EnsureDir(const std::string& path) {
@@ -719,8 +719,10 @@ void Init(const char* filePath) {
     WriteUnlocked(Level::Info, "XBase Log initialized");
 }
 
-void InitForMod(const char* modName) {
-    const std::string path = XBase::Platform::ModLogPath(modName);
+void InitForMod(const char* modName, const char* filePath) {
+    const std::string path = (filePath && filePath[0])
+        ? std::string(filePath)
+        : XBase::Platform::ModLogPath(modName);
     Init(path.c_str());
 }
 
@@ -816,6 +818,12 @@ std::string GetText() {
         oss << "[" << e.timestamp << "] [" << LevelName(e.level) << "] " << e.text << "\n";
     }
     return oss.str();
+}
+
+std::string GetLogDirectory() {
+    std::lock_guard<std::mutex> lock(State().mtx);
+    const std::size_t slash = State().filePath.find_last_of("\\/");
+    return slash == std::string::npos ? std::string() : State().filePath.substr(0, slash + 1);
 }
 
 std::string GetLogFilePath() {

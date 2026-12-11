@@ -170,6 +170,7 @@ CapabilitySupport GetCapabilitySupport(FeatureCapability capability) {
     case FeatureCapability::WeaponRuntimeEffects:
     case FeatureCapability::WeaponStatOverrides:
     case FeatureCapability::SceneAnimation:
+    case FeatureCapability::SceneMobilePhone:
     case FeatureCapability::SceneMission:
     case FeatureCapability::SceneMissionTimer:
     case FeatureCapability::SceneMissionPass:
@@ -239,6 +240,7 @@ CapabilitySupport GetCapabilitySupport(FeatureCapability capability) {
     case FeatureCapability::BounceVehicles:
     case FeatureCapability::BouncePeople:
     case FeatureCapability::SceneMissionTimer:
+    case FeatureCapability::SceneMobilePhone:
         return CapabilitySupport::Supported;
     case FeatureCapability::PlayerRuntimeEffects:
     case FeatureCapability::VehicleBasic:

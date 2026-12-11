@@ -24,6 +24,8 @@ bool CanStartMission() {
 }
 }
 
+bool UseMobilePhone(int) { return false; }
+
 const char* GetMissionStatus() {
     return CTheScripts::OnAMissionFlag != 0 ? "On Mission" : "No Mission";
 }

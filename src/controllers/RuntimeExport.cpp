@@ -122,6 +122,21 @@ void LogShutdown() {
     XBase::Log::Shutdown();
 }
 
+void LogInitForModWithPath(const char* modName, const char* filePath) {
+    XBase::Log::InitForMod(
+        modName ? modName : "Common",
+        (filePath && filePath[0]) ? filePath : nullptr);
+}
+
+int LogDirectory(char* buffer, std::uint32_t capacity) {
+    return CopyText(XBase::Platform::LogsDirectory(), buffer, capacity);
+}
+
+int ModLogDirectory(const char* modName, char* buffer, std::uint32_t capacity) {
+    return CopyText(
+        XBase::Platform::ModLogDirectory(modName ? modName : "Common"), buffer, capacity);
+}
+
 void ConfigInitForMod(const char* modName) {
     XBase::Config::InitForMod(modName ? modName : "Common");
 }
@@ -408,6 +423,9 @@ XBaseRuntime BuildTable() {
     table.logInitForMod = &LogInitForMod;
     table.logWrite = &LogWrite;
     table.logShutdown = &LogShutdown;
+    table.logInitForModWithPath = &LogInitForModWithPath;
+    table.logDirectory = &LogDirectory;
+    table.modLogDirectory = &ModLogDirectory;
     table.configInitForMod = &ConfigInitForMod;
     table.configGetString = &ConfigGetString;
     table.configSetString = &ConfigSetString;

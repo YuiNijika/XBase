@@ -103,7 +103,7 @@ if not exist "build\XBase.sln" (
     echo [Error] build\XBase.sln not found.
     goto fail
 )
-for %%T in (XBaseBootstrap XBasePayloadEntry XBaseRuntimeEntry XBaseModEntry XBaseSA XBaseVC XBaseIII) do (
+for %%T in (XBaseBootstrap XBasePayloadEntry XBaseRuntimeEntry XBaseModEntry XBaseSA XBaseVC XBaseIII XBaseDInputShim XBaseVorbisShim) do (
     if not exist "build\%%T.vcxproj" (
         echo [Error] build\%%T.vcxproj was not generated.
         goto fail
@@ -200,11 +200,41 @@ if /i "%CONFIG%"=="Release" (
         goto fail
     )
 
-    for %%T in (XBaseSA XBaseVC XBaseIII) do (
-        if not exist "build\bin\%CONFIG%\XBase\Library\%%T.dll" (
-            echo [Error] build\bin\%CONFIG%\XBase\Library\%%T.dll was not produced.
-            goto fail
-        )
+    "!MSBUILD_EXE!" "build\XBase.sln" /m /t:XBaseDInputShim /p:Configuration=%CONFIG% /p:Platform=Win32 /p:PlatformToolset=%PLATFORM_TOOLSET% /verbosity:minimal
+    if errorlevel 1 (
+        echo.
+        echo [Error] XBaseDInputShim build failed.
+        goto fail
+    )
+
+    "!MSBUILD_EXE!" "build\XBase.sln" /m /t:XBaseVorbisShim /p:Configuration=%CONFIG% /p:Platform=Win32 /p:PlatformToolset=%PLATFORM_TOOLSET% /verbosity:minimal
+    if errorlevel 1 (
+        echo.
+        echo [Error] XBaseVorbisShim build failed.
+        goto fail
+    )
+
+    if not exist "build\bin\%CONFIG%\XBase-SA\XBase.dll" (
+        echo [Error] build\bin\%CONFIG%\XBase-SA\XBase.dll was not produced.
+        goto fail
+    )
+    if not exist "build\bin\%CONFIG%\XBase-SA\vorbisFile.dll" (
+        echo [Error] build\bin\%CONFIG%\XBase-SA\vorbisFile.dll vorbisFile shim was not produced.
+        goto fail
+    )
+    rem VC 运行时改为单文件 XBase.dll（注入式），不再是 XBaseVC.dll
+    if not exist "build\bin\%CONFIG%\XBase\Library\XBase.dll" (
+        echo [Error] build\bin\%CONFIG%\XBase\Library\XBase.dll was not produced.
+        goto fail
+    )
+    if not exist "build\bin\%CONFIG%\XBase\Library\dinput8.dll" (
+        echo [Error] build\bin\%CONFIG%\XBase\Library\dinput8.dll auto-load shim was not produced.
+        goto fail
+    )
+    rem III 运行时改为单文件，输出到独立目录
+    if not exist "build\bin\%CONFIG%\XBase-III\XBase.dll" (
+        echo [Error] build\bin\%CONFIG%\XBase-III\XBase.dll was not produced.
+        goto fail
     )
 
 
@@ -214,6 +244,9 @@ if /i "%CONFIG%"=="Release" (
     call :stage_sdk "example"
     call :stage_symbols
     call :stage_panel
+    call :stage_package
+    call :stage_package_iii
+    call :stage_package_sa
 )
 
 rem XBase viewer 已废弃，不再随 SDK 构建或发布。
@@ -222,7 +255,10 @@ echo.
 echo Build completed successfully.
 echo Outputs: XBaseBootstrap.lib, XBasePayloadEntry.lib, XBaseSA.lib, XBaseVC.lib, XBaseIII.lib
 echo           XBaseRuntimeEntry.lib, XBaseModEntry.lib
-echo           XBase\Library\XBaseSA.dll, XBaseVC.dll, XBaseIII.dll
+echo           XBase\Library\XBaseSA.dll, XBaseIII.dll, XBase.dll (VC single-file)
+echo           Drop-in package: build\bin\%CONFIG%\XBase-VC\
+echo           Drop-in package: build\bin\%CONFIG%\XBase-III\
+echo           Drop-in package: build\bin\%CONFIG%\XBase-SA\
 goto success
 
 rem ============================================================
@@ -323,6 +359,119 @@ if errorlevel 1 (
     exit /b 0
 )
 echo [Info] Staged game symbol files to %SYMBOL_TARGET%
+exit /b 0
+
+rem ============================================================
+rem Assemble a drop-in folder for the VC single-file runtime.
+rem Copy the folder contents into <game>\ and load XBase.dll
+rem (injected at startup). Layout mirrors the game directory.
+rem ============================================================
+:stage_package
+set "PKG=build\bin\%CONFIG%\XBase-VC"
+set "LIB=build\bin\%CONFIG%\XBase\Library"
+if not exist "%LIB%\XBase.dll" (
+    echo [Warning] %LIB%\XBase.dll missing; skip drop-in package.
+    exit /b 0
+)
+if exist "%PKG%" rmdir /S /Q "%PKG%"
+mkdir "%PKG%"
+mkdir "%PKG%\XBase\Library"
+mkdir "%PKG%\XBase\Asis"
+mkdir "%PKG%\XBase\Mods"
+
+copy /Y "%LIB%\XBase.dll" "%PKG%\XBase.dll" >nul
+if exist "%LIB%\dinput8.dll" (
+    copy /Y "%LIB%\dinput8.dll" "%PKG%\dinput8.dll" >nul
+)
+if exist "%LIB%\panel\index.html" (
+    xcopy "%LIB%\panel\*" "%PKG%\XBase\Library\panel\" /Y /Q /E >nul
+)
+if exist "include\webview2\x86\WebView2Loader.dll" (
+    copy /Y "include\webview2\x86\WebView2Loader.dll" "%PKG%\XBase\Library\WebView2Loader.dll" >nul
+)
+if exist "%LIB%\symbols\gta-vc.exe.sym" (
+    if not exist "%PKG%\XBase\Library\symbols" mkdir "%PKG%\XBase\Library\symbols"
+    copy /Y "%LIB%\symbols\gta-vc.exe.sym" "%PKG%\XBase\Library\symbols\gta-vc.exe.sym" >nul
+)
+
+> "%PKG%\XBase\Asis\README.txt" echo Put .asi files here; XBase loads them on startup.
+> "%PKG%\XBase\Mods\README.txt" echo Put each mod in its own subfolder, e.g. Mods\MyMod\MyMod.asi
+
+> "%PKG%\README.txt" echo XBase - GTA Vice City single-file runtime (drop-in)
+>>"%PKG%\README.txt" echo.
+>>"%PKG%\README.txt" echo Install:
+>>"%PKG%\README.txt" echo   1. Copy everything in this folder into your GTA Vice City folder
+>>"%PKG%\README.txt" echo      (next to gta-vc.exe; keep the XBase folder as XBase\).
+>>"%PKG%\README.txt" echo   2. Launch the game normally. dinput8.dll is a tiny auto-load shim:
+>>"%PKG%\README.txt" echo      it forwards DirectInput8Create to the system dll and loads XBase.dll.
+>>"%PKG%\README.txt" echo   3. Only one dinput8.dll can sit in the game folder; if another tool already
+>>"%PKG%\README.txt" echo      needs that name, chain them instead of overwriting.
+>>"%PKG%\README.txt" echo.
+>>"%PKG%\README.txt" echo Built-in: SilentPatch (VC) and an Ultimate-ASI-Loader compatible plugin loader.
+>>"%PKG%\README.txt" echo ASI search order: loader dir, game root, scripts\, plugins\, XBase\Asis\, XBase\Mods\^<mod^>.
+
+echo [Info] Assembled drop-in package: %PKG%
+exit /b 0
+
+rem ============================================================
+rem Assemble a drop-in folder for the GTA III single-file runtime.
+rem XBase.dll is the build output in XBase-III; add XBase data dirs + shim + README.
+rem ============================================================
+:stage_package_iii
+set "PKG=build\bin\%CONFIG%\XBase-III"
+set "LIB=build\bin\%CONFIG%\XBase\Library"
+if not exist "%PKG%\XBase.dll" (
+    echo [Warning] %PKG%\XBase.dll missing; skip III package.
+    exit /b 0
+)
+mkdir "%PKG%\XBase\Library" 2>nul
+mkdir "%PKG%\XBase\Asis" 2>nul
+mkdir "%PKG%\XBase\Mods" 2>nul
+if exist "%LIB%\dinput8.dll" copy /Y "%LIB%\dinput8.dll" "%PKG%\dinput8.dll" >nul
+if exist "%LIB%\panel\index.html" xcopy "%LIB%\panel\*" "%PKG%\XBase\Library\panel\" /Y /Q /E >nul
+if exist "include\webview2\x86\WebView2Loader.dll" copy /Y "include\webview2\x86\WebView2Loader.dll" "%PKG%\XBase\Library\WebView2Loader.dll" >nul
+if exist "%LIB%\symbols\gta3.exe.sym" (
+    if not exist "%PKG%\XBase\Library\symbols" mkdir "%PKG%\XBase\Library\symbols"
+    copy /Y "%LIB%\symbols\gta3.exe.sym" "%PKG%\XBase\Library\symbols\gta3.exe.sym" >nul
+)
+> "%PKG%\XBase\Asis\README.txt" echo Put .asi files here; XBase loads them on startup.
+> "%PKG%\XBase\Mods\README.txt" echo Put each mod in its own subfolder, e.g. Mods\MyMod\MyMod.asi
+> "%PKG%\README.txt" echo XBase - GTA III single-file runtime (drop-in)
+>>"%PKG%\README.txt" echo.
+>>"%PKG%\README.txt" echo   1. Copy everything in this folder into your GTA III folder, next to gta3.exe.
+>>"%PKG%\README.txt" echo   2. Launch the game normally; dinput8.dll shim loads XBase.dll.
+>>"%PKG%\README.txt" echo   3. Built-in SilentPatch III + ASI loader. Only one dinput8.dll may sit in the folder.
+echo [Info] Assembled III drop-in package: %PKG%
+exit /b 0
+
+rem ============================================================
+rem Assemble a drop-in folder for the GTA San Andreas single-file runtime.
+rem ============================================================
+:stage_package_sa
+set "PKG=build\bin\%CONFIG%\XBase-SA"
+set "LIB=build\bin\%CONFIG%\XBase\Library"
+if not exist "%PKG%\XBase.dll" (
+    echo [Warning] %PKG%\XBase.dll missing; skip SA package.
+    exit /b 0
+)
+mkdir "%PKG%\XBase\Library" 2>nul
+mkdir "%PKG%\XBase\Asis" 2>nul
+mkdir "%PKG%\XBase\Mods" 2>nul
+if exist "%LIB%\panel\index.html" xcopy "%LIB%\panel\*" "%PKG%\XBase\Library\panel\" /Y /Q /E >nul
+if exist "include\webview2\x86\WebView2Loader.dll" copy /Y "include\webview2\x86\WebView2Loader.dll" "%PKG%\XBase\Library\WebView2Loader.dll" >nul
+if exist "%LIB%\symbols\gta_sa.exe.sym" (
+    if not exist "%PKG%\XBase\Library\symbols" mkdir "%PKG%\XBase\Library\symbols"
+    copy /Y "%LIB%\symbols\gta_sa.exe.sym" "%PKG%\XBase\Library\symbols\gta_sa.exe.sym" >nul
+)
+> "%PKG%\XBase\Asis\README.txt" echo Put .asi files here; XBase loads them on startup.
+> "%PKG%\XBase\Mods\README.txt" echo Put each mod in its own subfolder, e.g. Mods\MyMod\MyMod.asi
+> "%PKG%\README.txt" echo XBase - GTA San Andreas single-file runtime (vorbisFile.dll + XBase.dll)
+>>"%PKG%\README.txt" echo.
+>>"%PKG%\README.txt" echo   1. Back up your existing vorbisFile.dll, then rename it to vorbisHooked.dll.
+>>"%PKG%\README.txt" echo      This shim forwards all Ogg ov_* calls to vorbisHooked.dll.
+>>"%PKG%\README.txt" echo   2. Copy vorbisFile.dll (this shim) and XBase.dll next to gta_sa.exe.
+>>"%PKG%\README.txt" echo   3. Do NOT keep another ASI loader (Ultimate/Silent). dinput8.dll is untouched.
+echo [Info] Assembled SA drop-in package: %PKG%
 exit /b 0
 
 :find_premake

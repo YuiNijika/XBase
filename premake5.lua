@@ -323,19 +323,21 @@ add_portable_player_target("XBaseIII", "III", "III", "GTA3", "XBASE_BACKEND_III"
 -- 共享运行时：进程内只加载一份，mod 通过函数表接入。
 -- 产物名与静态库同名（XBaseSA.dll 对 XBaseSA.lib），所以导入库必须另起名字，
 -- 否则链接器生成的 XBaseSA.lib 会覆盖掉静态库。
-local function add_runtime_target(projectName, targetName, sdkName, gameName, gameDefine, backendDefine, portable, sdkLib)
+local function add_runtime_target(projectName, targetName, sdkName, gameName, gameDefine, backendDefine, portable, sdkLib, opts)
+    opts = opts or {}
     project(projectName)
         kind "SharedLib"
-        targetname(targetName)
+        targetname(opts.outputName or targetName)
         targetextension ".dll"
         implibname(projectName)
-        targetdir "build/bin/%{cfg.buildcfg}/XBase/Library"
+        targetdir(opts.outputDir or "build/bin/%{cfg.buildcfg}/XBase/Library")
         implibdir "build/bin/%{cfg.buildcfg}"
 
         -- 静态库不需要解析符号，动态库必须把 plugin-sdk 链进来，
         -- 也只有这里链一份，mod 侧就不再各自带一份 plugin-sdk 全局
         libdirs { path.join(pluginSdkDir, "output", "lib") }
         links { sdkLib, "QuickJS" }
+        if opts.extraLinks then links(opts.extraLinks) end
 
         if portable then
             files {
@@ -468,6 +470,8 @@ local function add_runtime_target(projectName, targetName, sdkName, gameName, ga
             }
         end
 
+        if opts.extraFiles then files(opts.extraFiles) end
+
         includedirs {
             "include",
             "src/backends",
@@ -493,6 +497,7 @@ local function add_runtime_target(projectName, targetName, sdkName, gameName, ga
             "RW",
             "IS_PLATFORM_WIN"
         }
+        if opts.extraDefines then defines(opts.extraDefines) end
 
         filter "configurations:Debug"
             defines { "DEBUG" }
@@ -505,6 +510,173 @@ local function add_runtime_target(projectName, targetName, sdkName, gameName, ga
         filter {}
 end
 
-add_runtime_target("XBaseRuntimeSA", "XBaseSA", "sa", "sa", "GTASA", "XBASE_BACKEND_SA", false, "Plugin")
-add_runtime_target("XBaseRuntimeVC", "XBaseVC", "vc", "vc", "GTAVC", "XBASE_BACKEND_VC", true, "Plugin_VC")
-add_runtime_target("XBaseRuntimeIII", "XBaseIII", "III", "III", "GTA3", "XBASE_BACKEND_III", true, "Plugin_III")
+-- SilentPatch（VC）：把上游补丁源码编成静态库，由 XBase 单文件 DLL 在 DllMain 早期调用
+project "SilentPatchVC"
+    kind "StaticLib"
+    targetname "SilentPatchVC"
+    language "C++"
+    cppdialect "C++17"
+    characterset "Unicode"
+    staticruntime "On"
+    files {
+        "third_party/silentpatch/shared/Common.cpp",
+        "third_party/silentpatch/shared/Common_ddraw.cpp",
+        "third_party/silentpatch/shared/Desktop.cpp",
+        "third_party/silentpatch/shared/ParseUtils.cpp",
+        "third_party/silentpatch/shared/RWGTA.cpp",
+        "third_party/silentpatch/shared/StoredCar.cpp",
+        "third_party/silentpatch/shared/SVF.cpp",
+        "third_party/silentpatch/shared/TheFLAUtils.cpp",
+        "third_party/silentpatch/shared/Timer.cpp",
+        "third_party/silentpatch/Utils/Patterns.cpp",
+        "third_party/silentpatch/SilentPatchVC/ModelInfoVC.cpp",
+        "third_party/silentpatch/SilentPatchVC/SilentPatchVC.cpp",
+        "third_party/silentpatch/SilentPatchVC/StdAfxVC.cpp",
+        "third_party/silentpatch/SilentPatchVC/VehicleVC.cpp"
+    }
+    includedirs {
+        "third_party/silentpatch",
+        "third_party/silentpatch/shared",
+        "third_party/silentpatch/SilentPatchVC",
+        "third_party/silentpatch/Utils",
+        path.join(pluginSdkDir, "plugin_vc"),
+        path.join(pluginSdkDir, "plugin_vc", "game_vc"),
+        path.join(pluginSdkDir, "plugin_vc", "game_vc", "rw"),
+        path.join(pluginSdkDir, "shared"),
+        path.join(pluginSdkDir, "shared", "game"),
+        path.join(pluginSdkDir, "shared", "dxsdk")
+    }
+    defines { "PATTERNS_USE_HINTS=1", "_HAS_EXCEPTIONS=0", "_GTA_VC", "GTAVC", "_GTA_", "RW", "IS_PLATFORM_WIN", "SILENTPATCH_REVISION_ID=12", "SILENTPATCH_BUILD_ID=1" }
+    filter "configurations:Debug"
+        defines { "DEBUG" }
+        optimize "Off"
+        symbols "On"
+    filter "configurations:Release"
+        defines { "NDEBUG" }
+        optimize "Speed"
+        symbols "Off"
+    filter {}
+
+-- SilentPatch（III）：编成静态库，由单文件运行时在 DllMain 早期调用
+project "SilentPatchIII"
+    kind "StaticLib"
+    targetname "SilentPatchIII"
+    language "C++"
+    cppdialect "C++17"
+    characterset "Unicode"
+    staticruntime "On"
+    files {
+        "third_party/silentpatch/shared/Common.cpp",
+        "third_party/silentpatch/shared/Common_ddraw.cpp",
+        "third_party/silentpatch/shared/Desktop.cpp",
+        "third_party/silentpatch/shared/ParseUtils.cpp",
+        "third_party/silentpatch/shared/RWGTA.cpp",
+        "third_party/silentpatch/shared/StoredCar.cpp",
+        "third_party/silentpatch/shared/SVF.cpp",
+        "third_party/silentpatch/shared/TheFLAUtils.cpp",
+        "third_party/silentpatch/shared/Timer.cpp",
+        "third_party/silentpatch/Utils/Patterns.cpp",
+        "third_party/silentpatch/SilentPatchIII/ModelInfoIII.cpp",
+        "third_party/silentpatch/SilentPatchIII/PhysicalIII.cpp",
+        "third_party/silentpatch/SilentPatchIII/SilentPatchIII.cpp",
+        "third_party/silentpatch/SilentPatchIII/StdAfxIII.cpp"
+    }
+    includedirs {
+        "third_party/silentpatch",
+        "third_party/silentpatch/shared",
+        "third_party/silentpatch/SilentPatchIII",
+        "third_party/silentpatch/Utils",
+        path.join(pluginSdkDir, "plugin_III"),
+        path.join(pluginSdkDir, "plugin_III", "game_III"),
+        path.join(pluginSdkDir, "plugin_III", "game_III", "rw"),
+        path.join(pluginSdkDir, "shared"),
+        path.join(pluginSdkDir, "shared", "game"),
+        path.join(pluginSdkDir, "shared", "dxsdk")
+    }
+    defines { "PATTERNS_USE_HINTS=1", "_HAS_EXCEPTIONS=0", "_GTA_III", "GTA3", "_GTA_", "RW", "IS_PLATFORM_WIN", "SILENTPATCH_REVISION_ID=12", "SILENTPATCH_BUILD_ID=1" }
+    filter "configurations:Debug"
+        defines { "DEBUG" }
+        optimize "Off"
+        symbols "On"
+    filter "configurations:Release"
+        defines { "NDEBUG" }
+        optimize "Speed"
+        symbols "Off"
+    filter {}
+
+-- dinput8 加载桩：转发 DirectInput8Create 到系统 dinput8，并在导入解析阶段加载同目录 XBase.dll
+project "XBaseDInputShim"
+    kind "SharedLib"
+    targetname "dinput8"
+    targetextension ".dll"
+    targetdir "build/bin/%{cfg.buildcfg}/XBase/Library"
+    files { "src/shim/dinput8_shim.cpp", "src/shim/dinput8.def" }
+    defines { "WIN32_LEAN_AND_MEAN", "NOMINMAX" }
+    filter "configurations:Debug"
+        defines { "DEBUG" }
+        optimize "Off"
+        symbols "On"
+    filter "configurations:Release"
+        defines { "NDEBUG" }
+        optimize "Speed"
+        symbols "Off"
+    filter {}
+
+-- vorbisFile 加载桩（SA）：把 ov_* 转发到 vorbisHooked.dll，并在 DllMain 加载 XBase.dll
+project "XBaseVorbisShim"
+    kind "SharedLib"
+    targetname "vorbisFile"
+    targetextension ".dll"
+    targetdir "build/bin/%{cfg.buildcfg}/XBase-SA"
+    files { "src/shim/vorbisfile_shim.cpp" }
+    defines { "WIN32_LEAN_AND_MEAN", "NOMINMAX" }
+    filter "configurations:Debug"
+        defines { "DEBUG" }
+        optimize "Off"
+        symbols "On"
+    filter "configurations:Release"
+        defines { "NDEBUG" }
+        optimize "Speed"
+        symbols "Off"
+    filter {}
+
+add_runtime_target("XBaseRuntimeSA", "XBaseSA", "sa", "sa", "GTASA", "XBASE_BACKEND_SA", false, "Plugin", {
+    outputName = "XBase",
+    outputDir = "build/bin/%{cfg.buildcfg}/XBase-SA",
+    extraDefines = { "XBASE_SINGLE_DLL" },
+    extraFiles = {
+        "src/loader/AsiLoader.h",
+        "src/loader/AsiLoader.cpp",
+        "src/loader/SingleDll.h",
+        "src/loader/SingleDll.cpp",
+        "src/loader/BootLog.h",
+        "src/loader/BootLog.cpp"
+    }
+})
+add_runtime_target("XBaseRuntimeVC", "XBaseVC", "vc", "vc", "GTAVC", "XBASE_BACKEND_VC", true, "Plugin_VC", {
+    outputName = "XBase",
+    extraDefines = { "XBASE_SINGLE_DLL", "XBASE_SILENTPATCH" },
+    extraLinks = { "SilentPatchVC" },
+    extraFiles = {
+        "src/loader/AsiLoader.h",
+        "src/loader/AsiLoader.cpp",
+        "src/loader/SingleDll.h",
+        "src/loader/SingleDll.cpp",
+        "src/loader/BootLog.h",
+        "src/loader/BootLog.cpp"
+    }
+})
+add_runtime_target("XBaseRuntimeIII", "XBaseIII", "III", "III", "GTA3", "XBASE_BACKEND_III", true, "Plugin_III", {
+    outputName = "XBase",
+    outputDir = "build/bin/%{cfg.buildcfg}/XBase-III",
+    extraDefines = { "XBASE_SINGLE_DLL", "XBASE_SILENTPATCH" },
+    extraLinks = { "SilentPatchIII" },
+    extraFiles = {
+        "src/loader/AsiLoader.h",
+        "src/loader/AsiLoader.cpp",
+        "src/loader/SingleDll.h",
+        "src/loader/SingleDll.cpp",
+        "src/loader/BootLog.h",
+        "src/loader/BootLog.cpp"
+    }
+})

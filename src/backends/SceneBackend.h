@@ -4,6 +4,7 @@
 
 namespace XBase::Detail::SceneBackend {
 
+bool UseMobilePhone(int durationMs);
 const char* GetMissionStatus();
 bool FailMission();
 bool StartMission(int missionId);

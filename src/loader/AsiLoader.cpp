@@ -1,0 +1,264 @@
+#include "AsiLoader.h"
+
+#include <XBase/Platform.h>
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cwchar>
+#include <cwctype>
+#include <fstream>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace XBase::Loader {
+namespace {
+
+// 各根目录的递归层数（0 = 只看本目录）。UAL 的 scripts/plugins 只展开一层，
+// 新增的 XBase\Asis 同样一层；Mods 下的 mod 子目录允许更深，方便按 mod 组织资源。
+constexpr int kScriptsDepth = 1;
+constexpr int kPluginsDepth = 1;
+constexpr int kAsisDepth = 1;
+constexpr int kModsDepth = 3;
+
+std::mutex g_mutex;
+bool g_installed = false;
+std::vector<HMODULE> g_modules;
+
+std::wstring Utf8ToWide(const std::string& value) {
+    if (value.empty()) return {};
+    const int size = MultiByteToWideChar(
+        CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), nullptr, 0);
+    if (size <= 0) return {};
+    std::wstring wide(static_cast<std::size_t>(size), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), wide.data(), size);
+    return wide;
+}
+
+std::string WideToUtf8(const std::wstring& value) {
+    if (value.empty()) return {};
+    const int size = WideCharToMultiByte(
+        CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
+    if (size <= 0) return {};
+    std::string utf8(static_cast<std::size_t>(size), '\0');
+    WideCharToMultiByte(
+        CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), utf8.data(), size, nullptr, nullptr);
+    return utf8;
+}
+
+std::wstring EnsureSlash(std::wstring value) {
+    if (!value.empty() && value.back() != L'\\' && value.back() != L'/') value += L'\\';
+    return value;
+}
+
+std::wstring FileDirectory(const std::wstring& path) {
+    const std::size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? std::wstring() : path.substr(0, slash + 1);
+}
+
+bool EndsWithAsi(const std::wstring& path) {
+    constexpr const wchar_t* kExt = L".asi";
+    const std::size_t extLen = 4;
+    if (path.size() <= extLen) return false;
+    const std::size_t offset = path.size() - extLen;
+    for (std::size_t i = 0; i < extLen; ++i) {
+        if (std::towlower(path[offset + i]) != kExt[i]) return false;
+    }
+    return true;
+}
+
+bool IsDotDir(const wchar_t* name) {
+    return wcscmp(name, L".") == 0 || wcscmp(name, L"..") == 0;
+}
+
+// XBase.dll 自身所在目录，对应 UAL 的 "loader 目录"。
+std::wstring LoaderDirectory() {
+    const HMODULE self = GetModuleHandleW(L"XBase.dll");
+    if (!self) return {};
+    std::wstring path(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD size = GetModuleFileNameW(self, path.data(), static_cast<DWORD>(path.size()));
+        if (size == 0) return {};
+        if (size < path.size() - 1) {
+            path.resize(size);
+            break;
+        }
+        path.resize(path.size() * 2);
+    }
+    return FileDirectory(path);
+}
+
+// 收集一个目录下的 asi：先展开子目录（受 remainingDepth 限制），再收本目录，
+// 与 UAL ForEachFolder 的"子目录先于本目录"顺序一致。dir 必须带结尾反斜杠。
+void CollectFolder(const std::wstring& dir, int remainingDepth, std::vector<std::wstring>& out) {
+    if (dir.empty()) return;
+
+    std::vector<std::wstring> subfolders;
+    WIN32_FIND_DATAW entry{};
+    HANDLE dirs = FindFirstFileW((dir + L"*").c_str(), &entry);
+    if (dirs != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            if (IsDotDir(entry.cFileName)) continue;
+            if (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue; // 跳过 junction/symlink 防止环
+            subfolders.push_back(dir + entry.cFileName + L"\\");
+        } while (FindNextFileW(dirs, &entry));
+        FindClose(dirs);
+    }
+
+    if (remainingDepth > 0) {
+        for (const std::wstring& sub : subfolders) {
+            CollectFolder(sub, remainingDepth - 1, out);
+        }
+    }
+
+    WIN32_FIND_DATAW file{};
+    HANDLE files = FindFirstFileW((dir + L"*.asi").c_str(), &file);
+    if (files != INVALID_HANDLE_VALUE) {
+        do {
+            if (file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            if (!EndsWithAsi(file.cFileName)) continue; // "*.asi" 在 8.3 下可能匹配 *.asix
+            out.push_back(dir + file.cFileName);
+        } while (FindNextFileW(files, &file));
+        FindClose(files);
+    }
+}
+
+std::vector<std::wstring> CollectCandidates(
+    const std::string& gameDirectoryUtf8,
+    const std::string& xbaseDirectoryUtf8,
+    const std::wstring& loaderDirectory) {
+    const std::wstring game = EnsureSlash(Utf8ToWide(gameDirectoryUtf8));
+    const std::wstring xbase = EnsureSlash(Utf8ToWide(xbaseDirectoryUtf8));
+
+    std::vector<std::wstring> files;
+
+    // 1. UAL loader 目录（不递归）
+    if (!loaderDirectory.empty()) CollectFolder(EnsureSlash(loaderDirectory), 0, files);
+    // 2. 游戏根目录（不递归）——XBase.dll 不在根目录时也保证根目录的 asi 被扫到
+    CollectFolder(game, 0, files);
+    // 3. UAL scripts / plugins，各一层子目录
+    CollectFolder(game + L"scripts\\", kScriptsDepth, files);
+    CollectFolder(game + L"plugins\\", kPluginsDepth, files);
+    // 4. 新增：XBase\Asis，一层子目录
+    CollectFolder(xbase + L"Asis\\", kAsisDepth, files);
+    // 5. 新增：XBase\Mods\<mod>\**，每个 mod 子目录向下 kModsDepth 层
+    {
+        std::vector<std::wstring> modFolders;
+        WIN32_FIND_DATAW entry{};
+        HANDLE dirs = FindFirstFileW((xbase + L"Mods\\*").c_str(), &entry);
+        if (dirs != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                if (IsDotDir(entry.cFileName)) continue;
+                if (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
+                modFolders.push_back(xbase + L"Mods\\" + entry.cFileName + L"\\");
+            } while (FindNextFileW(dirs, &entry));
+            FindClose(dirs);
+        }
+        for (const std::wstring& mod : modFolders) {
+            CollectFolder(mod, kModsDepth, files);
+        }
+    }
+
+    // 大小写不敏感去重，保留首次出现的路径
+    std::vector<std::wstring> unique;
+    unique.reserve(files.size());
+    for (const std::wstring& file : files) {
+        const bool exists = std::any_of(unique.begin(), unique.end(), [&](const std::wstring& other) {
+            return _wcsicmp(other.c_str(), file.c_str()) == 0;
+        });
+        if (!exists) unique.push_back(file);
+    }
+    return unique;
+}
+
+// 加载器自身的日志。不依赖 XBase::Log 初始化，写到 <game>\XBase\Logs\XBaseLoader.log。
+// 保证即使 Log 域尚未初始化也能留下加载痕迹，方便排查为什么某个 asi 没进来。
+class LoaderLog {
+public:
+    explicit LoaderLog(const std::string& xbaseDirectory) {
+        const std::string logsDirectory = xbaseDirectory + "Logs\\";
+        XBase::Platform::EnsureDirectory(logsDirectory);
+        stream_.open(Utf8ToWide(logsDirectory + "XBase_ASI_Loader.log"), std::ios::out | std::ios::trunc);
+    }
+    void Write(const std::string& line) {
+        if (!stream_.is_open()) return;
+        stream_ << line << '\n';
+        stream_.flush();
+    }
+
+private:
+    std::ofstream stream_;
+};
+
+} // namespace
+
+void Install() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_installed) return;
+    g_installed = true;
+
+    const std::string gameDirectory = XBase::Platform::GameDirectory();
+    const std::string xbaseDirectory = XBase::Platform::XBaseDirectory();
+    const std::wstring loaderDirectory = LoaderDirectory();
+    LoaderLog log(xbaseDirectory);
+
+    const std::vector<std::wstring> candidates = CollectCandidates(gameDirectory, xbaseDirectory, loaderDirectory);
+    log.Write("[XBase.Loader] game=" + gameDirectory);
+    log.Write("[XBase.Loader] loaderDir=" + WideToUtf8(loaderDirectory));
+    log.Write("[XBase.Loader] candidate asi count=" + std::to_string(candidates.size()));
+
+    // 保存并恢复工作目录：部分 asi 依赖同目录资源，加载时切到各自目录
+    std::wstring previousDirectory;
+    {
+        DWORD needed = GetCurrentDirectoryW(0, nullptr);
+        if (needed) {
+            previousDirectory.resize(needed);
+            const DWORD written = GetCurrentDirectoryW(needed, previousDirectory.data());
+            previousDirectory.resize(written);
+        }
+    }
+
+    const HMODULE self = GetModuleHandleW(L"XBase.dll");
+    for (const std::wstring& file : candidates) {
+        const std::string display = WideToUtf8(file);
+        if (GetModuleHandleW(file.c_str()) != nullptr) {
+            // 已经被别的加载器 / 上一轮加载过，跳过，避免重复初始化
+            log.Write("[XBase.Loader] SKIP(loaded) " + display);
+            continue;
+        }
+
+        const std::wstring directory = FileDirectory(file);
+        if (!directory.empty()) SetCurrentDirectoryW(directory.c_str());
+
+        log.Write("[XBase.Loader] TRY " + display);
+        const HMODULE module = LoadLibraryW(file.c_str());
+        if (!module) {
+            log.Write("[XBase.Loader] FAIL(" + std::to_string(GetLastError()) + ") " + display);
+            continue;
+        }
+        if (module == self) {
+            // 万一扫到自己（XBase.dll 被改名为 xxx.asi 的极端情况），跳过
+            log.Write("[XBase.Loader] SKIP(self) " + display);
+            continue;
+        }
+        g_modules.push_back(module);
+        log.Write("[XBase.Loader] OK " + display);
+    }
+
+    if (!previousDirectory.empty()) SetCurrentDirectoryW(previousDirectory.c_str());
+    log.Write("[XBase.Loader] done, loaded=" + std::to_string(g_modules.size()));
+}
+
+void Shutdown() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    // 逆序卸载。仅在进程正常退出时调用；强制终止时不走到这里。
+    for (auto it = g_modules.rbegin(); it != g_modules.rend(); ++it) {
+        if (*it) FreeLibrary(*it);
+    }
+    g_modules.clear();
+}
+
+} // namespace XBase::Loader

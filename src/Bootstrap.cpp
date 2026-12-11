@@ -222,6 +222,15 @@ void ShowError(const std::string& hostName, const char* message) {
 bool EnsureRuntime(HMODULE module, DetectedGame game, const std::string& hostName) {
     if (runtimeTable) return true;
 
+    // 单文件形态：XBase.dll 已被注入进程且导出运行时表，mod 直接复用它，
+    // 不再去 XBase\Library 找 XBaseXX.dll。旧的多文件形态没有 XBase.dll，走下面的回退逻辑。
+    if (!runtimeModule) {
+        HMODULE inlineModule = GetModuleHandleW(L"XBase.dll");
+        if (inlineModule && GetProcAddress(inlineModule, XBASE_GET_RUNTIME_NAME)) {
+            runtimeModule = inlineModule;
+        }
+    }
+
     const char* fileName = RuntimeFileName(game);
     if (!fileName) return false;
 

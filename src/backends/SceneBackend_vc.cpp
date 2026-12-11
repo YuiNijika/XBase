@@ -2,9 +2,11 @@
 
 #include "CCutsceneMgr.h"
 #include "CGame.h"
+#include "CPools.h"
 #include "CPlayerPed.h"
 #include "CTheScripts.h"
 #include "CUserDisplay.h"
+#include "eWeaponType.h"
 #include "extensions/ScriptCommands.h"
 #include "plugin.h"
 
@@ -20,6 +22,19 @@ bool CanStartMission() {
     if (CGame::currArea != 0) return false;
     return !CCutsceneMgr::ms_running;
 }
+}
+
+bool UseMobilePhone(int durationMs) {
+    CPlayerPed* player = FindPlayerPed();
+    if (!player || durationMs <= 0) return false;
+
+    // VC 没有 SA 的手机任务；引爆器是手持设备，其模型由 modloader 替换
+    const int handle = CPools::GetPedRef(player);
+    plugin::Command<plugin::Commands::GIVE_WEAPON_TO_CHAR>(
+        handle, WEAPONTYPE_DETONATOR, 1);
+    plugin::Command<plugin::Commands::SET_CURRENT_CHAR_WEAPON>(
+        handle, WEAPONTYPE_DETONATOR);
+    return true;
 }
 
 const char* GetMissionStatus() {

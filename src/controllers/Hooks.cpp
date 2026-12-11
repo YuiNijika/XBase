@@ -1,4 +1,5 @@
 #include <XBase/Hooks.h>
+#include <XBase/Host.h>
 #include <XBase/Log.h>
 #include <XBase/Platform.h>
 #include <XBase/Theme.h>
@@ -9,6 +10,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -43,6 +45,8 @@ std::mutex g_drawCallbacksMutex;
 std::vector<DrawCallbackEntry> g_drawCallbacks;
 std::uint64_t g_nextDrawCallbackId = 1;
 bool g_menuVisible = false;
+// 外部组件已接管窗口过程时，XBase 只保留绘制，不套第二层 WndProc
+bool g_externalWindowManager = false;
 bool g_backgroundInputActive = false;
 bool g_backgroundRenderActive = false;
 std::atomic<bool> g_notificationRenderActive{false};
@@ -54,6 +58,16 @@ HWND g_window = nullptr;
 WNDPROC g_originalWndProc = nullptr;
 EndSceneFn g_originalEndScene = nullptr;
 ResetFn g_originalReset = nullptr;
+// RTX Remix 环境走轻量钩子：不建临时设备，等游戏真实 CreateDevice 时再挂绘制钩子
+bool g_useLightweightHooks = false;
+void** g_lightDeviceVtable = nullptr;
+void** g_lightInterfaceVtable = nullptr;
+using LightCreateDevice9Fn = HRESULT(STDMETHODCALLTYPE*)(
+    IDirect3D9*, UINT, D3DDEVTYPE, HWND, DWORD, D3DPRESENT_PARAMETERS*, IDirect3DDevice9**);
+LightCreateDevice9Fn g_lightOriginalCreateDevice = nullptr;
+
+HRESULT __stdcall EndScene(LPDIRECT3DDEVICE9 device);
+HRESULT __stdcall Reset(LPDIRECT3DDEVICE9 device, D3DPRESENT_PARAMETERS* parameters);
 #if defined(GTAVC)
 using UpdateMouseFn = void(__cdecl*)();
 #else
@@ -558,12 +572,94 @@ bool ReplaceVTableEntry(void** vtable, int index, void* replacement, void** orig
     return true;
 }
 
+// 轻量路径：游戏自己创建设备时，从真实设备的 vtable 挂 EndScene/Reset。
+// 不创建临时窗口或 NULLREF 设备，避免触发 RTX 的 WndProc set/unset 抖动。
+HRESULT STDMETHODCALLTYPE LightCreateDevice9Hook(
+    IDirect3D9* self, UINT adapter, D3DDEVTYPE deviceType, HWND focusWindow,
+    DWORD behaviorFlags, D3DPRESENT_PARAMETERS* parameters, IDirect3DDevice9** device) {
+    const HRESULT result = g_lightOriginalCreateDevice(
+        self, adapter, deviceType, focusWindow, behaviorFlags, parameters, device);
+    if (SUCCEEDED(result) && device && *device) {
+        void** vtable = *reinterpret_cast<void***>(*device);
+        ReplaceVTableEntry(vtable, 42, reinterpret_cast<void*>(&EndScene),
+            reinterpret_cast<void**>(&g_originalEndScene));
+        ReplaceVTableEntry(vtable, 16, reinterpret_cast<void*>(&Reset),
+            reinterpret_cast<void**>(&g_originalReset));
+        g_lightDeviceVtable = vtable;
+    }
+    return result;
+}
+
+// 同一批呈现参数地址若已被别的窗口模式插件接管，XBase 再替换一次 vtable 会让
+// 两边的备份/恢复互相覆盖；RTX 的 D3D9 代理层还会在这中间换掉 vtable。
+// ASI 加载顺序不保证，所以模块表和游戏目录里的冲突文件都要看。
+const char* DetectWindowModeConflict() {
+    if (GetModuleHandleW(L"iii.vc.sa.windowedmode.asi")) return "iii.vc.sa.windowedmode.asi";
+    if (GetModuleHandleW(L"RemixCoreVC.asi")) return "RTX Remix (VC)";
+    if (GetModuleHandleW(L"RemixCoreSA.asi")) return "RTX Remix (SA)";
+    if (GetModuleHandleW(L"RemixCoreIII.asi")) return "RTX Remix (III)";
+
+    const std::string gameDirectory = XBase::Platform::GameDirectory();
+    if (gameDirectory.empty()) return nullptr;
+    const char* separator = (gameDirectory.back() == '\\' || gameDirectory.back() == '/') ? "" : "\\";
+    const std::string gamePrefix = gameDirectory + separator;
+
+    if (XBase::Platform::FileExists(gamePrefix
+            + "modloader\\scripts\\iii.vc.sa.windowedmode\\iii.vc.sa.windowedmode.asi")) {
+        return "iii.vc.sa.windowedmode.asi";
+    }
+    if (XBase::Platform::FileExists(gamePrefix + "rtx.conf")
+        || XBase::Platform::FileExists(gamePrefix + "RemixCoreVC.asi")
+        || XBase::Platform::FileExists(gamePrefix + "RemixCoreSA.asi")
+        || XBase::Platform::FileExists(gamePrefix + "RemixCoreIII.asi")) {
+        return "RTX Remix";
+    }
+    return nullptr;
+}
+
+// 运行期确认窗口过程是否已被外部组件接管。RTX Remix 在设备重建时会 set/unset 自己的
+// WndProc，发现不是自己挂的那层就崩；因此只要当前过程不在游戏模块内就让位。
+const char* DetectExternalWindowProc(HWND window) {
+    if (!window || !IsWindow(window)) return nullptr;
+    const LONG_PTR current = GetWindowLongPtrW(window, GWLP_WNDPROC);
+    if (!current) return nullptr;
+
+    HMODULE owner = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(current), &owner)) {
+        return nullptr;
+    }
+    if (owner == GetModuleHandleW(nullptr)) return nullptr;
+
+    wchar_t modulePath[MAX_PATH]{};
+    if (!GetModuleFileNameW(owner, modulePath, MAX_PATH)) return nullptr;
+    const wchar_t* base = std::wcsrchr(modulePath, L'\\');
+    base = base ? base + 1 : modulePath;
+    if (std::wcsstr(base, L"remix") || std::wcsstr(base, L"d3d9")) return "RTX Remix";
+
+    static char moduleName[260]{};
+    std::snprintf(moduleName, sizeof(moduleName), "外部 WndProc (%ls)", base);
+    return moduleName;
+}
+
 // 在游戏创建设备之前调用，让设备直接以窗口模式创建。
 // 独占全屏无法在运行中转为窗口期交换链，这就是模式需要重启生效的原因。
 bool PrepareStartupWindowModeInternal(XBase::Hooks::WindowMode mode) {
 #if defined(XBASE_WITH_KIERO)
     if (mode == XBase::Hooks::WindowMode::Fullscreen) return true;
     if (g_startupWindowModePrepared) return true;
+
+    if (const char* conflict = DetectWindowModeConflict()) {
+        char message[384]{};
+        std::snprintf(message, sizeof(message),
+            "Hooks: 检测到 %s 已接管窗口模式，跳过 XBase 启动期设备钩子", conflict);
+        XBase::Log::Warn(message);
+        XBase::Host::QueueMessage(
+            "检测到窗口模式插件冲突，已跳过 XBase 窗口设置；窗口效果由已有插件控制");
+        g_windowMode = XBase::Hooks::WindowMode::Fullscreen;
+        return false;
+    }
 
     g_windowMode = mode;
 
@@ -804,6 +900,7 @@ void MaintainCursorClip() {
 // 窗口或呈现参数被游戏改回时纠偏，设备重建只可能在启动阶段被游戏自己触发，
 // 运行中修改显示模式需要重启游戏才生效。未启用窗口模式时不做任何干预
 void MaintainWindowMode() {
+    if (g_externalWindowManager) return;
     if (!g_window || !IsWindow(g_window)) return;
     if (g_windowMode == XBase::Hooks::WindowMode::Fullscreen && !g_windowModeHasSavedState) return;
 
@@ -1125,13 +1222,27 @@ bool InitRenderRuntime(LPDIRECT3DDEVICE9 device) {
     g_device = device;
     // 启动阶段允许用尺寸变化促成游戏自己的设备重建，之后不再尝试
     g_windowModeStartupGraceUntil = XBase::Platform::MonotonicMilliseconds() + 30000;
-    g_originalWndProc = reinterpret_cast<WNDPROC>(
-        SetWindowLongPtr(g_window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(WndProc)));
-    if (!g_originalWndProc) {
-        g_state = XBase::Hooks::RuntimeState::Failed;
-        g_statusText = "D3D9 hook failed: WndProc installation failed";
-        XBase::Log::Error("Hooks: WndProc installation failed");
-        return false;
+
+    const char* windowOwner = DetectWindowModeConflict();
+    if (!windowOwner) windowOwner = DetectExternalWindowProc(g_window);
+    if (windowOwner) {
+        g_externalWindowManager = true;
+        g_windowMode = XBase::Hooks::WindowMode::Fullscreen;
+        char message[384]{};
+        std::snprintf(message, sizeof(message),
+            "Hooks: 检测到 %s 已接管窗口过程，跳过 XBase WndProc 与窗口模式逻辑", windowOwner);
+        XBase::Log::Warn(message);
+        XBase::Host::QueueMessage(
+            "检测到其他窗口管理组件，XBase 仅保留绘制与热键，不再接管窗口");
+    } else {
+        g_originalWndProc = reinterpret_cast<WNDPROC>(
+            SetWindowLongPtr(g_window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(WndProc)));
+        if (!g_originalWndProc) {
+            g_state = XBase::Hooks::RuntimeState::Failed;
+            g_statusText = "D3D9 hook failed: WndProc installation failed";
+            XBase::Log::Error("Hooks: WndProc installation failed");
+            return false;
+        }
     }
 
     IMGUI_CHECKVERSION();
@@ -1144,7 +1255,9 @@ bool InitRenderRuntime(LPDIRECT3DDEVICE9 device) {
     if (!win32Initialized || !dx9Initialized) {
         if (dx9Initialized) ImGui_ImplDX9_Shutdown();
         if (win32Initialized) ImGui_ImplWin32_Shutdown();
-        SetWindowLongPtr(g_window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_originalWndProc));
+        if (g_originalWndProc) {
+            SetWindowLongPtr(g_window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_originalWndProc));
+        }
         g_originalWndProc = nullptr;
         g_window = nullptr;
         ImGui::DestroyContext();
@@ -1170,6 +1283,10 @@ HRESULT __stdcall EndScene(LPDIRECT3DDEVICE9 device) {
     }
     if (g_state == XBase::Hooks::RuntimeState::Hooked && !InitRenderRuntime(device)) {
         return g_originalEndScene ? g_originalEndScene(device) : S_OK;
+    }
+    if (g_externalWindowManager) {
+        // 外部窗口过程不会把按键转给 XBase，用系统键态补齐 I/M 等热键
+        XBase::Detail::Input::PollFromSystem();
     }
 
     if (g_state == XBase::Hooks::RuntimeState::RenderReady && WantsRender()) {
@@ -1243,6 +1360,84 @@ bool Init() {
     ConfigureInputPatches();
     g_state = RuntimeState::Uninitialized;
     g_statusText = "initializing";
+
+    // kiero 初始化会建临时窗口 + NULLREF 设备再销毁；RTX Remix 的 WndProc 管理会
+    // 把这次外部 subclass/撤销当成冲突。改用轻量路径：只取 IDirect3D9 接口对象，
+    // hook 它的 CreateDevice，等游戏创建真实设备时再从那张 vtable 挂绘制钩子。
+    // 用已加载模块做运行时判断，不依赖启动期可能还没就绪的文件目录查询。
+    // VC 原生就加载 d3d8.dll，不能只看模块名；要看它的文件描述是不是 d3d8to9。
+    // d3d8to9 的描述以 UTF-16LE 明文存在 DLL 里，扫文件字节，避免链接 Version.lib
+    auto isD3D8To9 = []() -> bool {
+        HMODULE module = GetModuleHandleW(L"d3d8.dll");
+        if (!module) return false;
+        wchar_t path[MAX_PATH]{};
+        if (!GetModuleFileNameW(module, path, MAX_PATH)) return false;
+        HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ,
+            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return false;
+        const DWORD size = GetFileSize(file, nullptr);
+        if (size == INVALID_FILE_SIZE || size == 0) {
+            CloseHandle(file);
+            return false;
+        }
+        std::vector<unsigned char> bytes(size);
+        DWORD read = 0;
+        const bool ok = ReadFile(file, bytes.data(), size, &read, nullptr) && read > 0;
+        CloseHandle(file);
+        if (!ok) return false;
+        static const std::wstring marker = L"d3d8to9";
+        const wchar_t* text = reinterpret_cast<const wchar_t*>(bytes.data());
+        const std::size_t words = read / sizeof(wchar_t);
+        for (std::size_t i = 0; i + marker.size() <= words; ++i) {
+            if (std::wcsncmp(text + i, marker.c_str(), marker.size()) == 0) return true;
+        }
+        return false;
+    };
+    const bool layeredRenderer = GetModuleHandleW(L"RemixCoreVC.asi") != nullptr
+        || GetModuleHandleW(L"nvngx_dlss.dll") != nullptr
+        || isD3D8To9();
+    Log::Info(layeredRenderer
+        ? "Hooks: 检测到分层渲染器，采用轻量 D3D9 钩子"
+        : "Hooks: 采用标准 kiero D3D9 钩子");
+    if (layeredRenderer) {
+        HMODULE module9 = GetModuleHandleW(L"d3d9.dll");
+        if (!module9) module9 = LoadLibraryW(L"d3d9.dll");
+        auto create9 = module9
+            ? reinterpret_cast<IDirect3D9*(WINAPI*)(UINT)>(GetProcAddress(module9, "Direct3DCreate9"))
+            : nullptr;
+        IDirect3D9* direct3D9 = create9 ? create9(D3D_SDK_VERSION) : nullptr;
+        if (!direct3D9) {
+            g_state = RuntimeState::Failed;
+            g_statusText = "D3D9 lightweight hook failed: no IDirect3D9";
+            Log::Error("Hooks: 轻量钩子取 IDirect3D9 失败");
+            return false;
+        }
+        void** vtable = *reinterpret_cast<void***>(direct3D9);
+        const bool hooked = ReplaceVTableEntry(vtable, 16,
+            reinterpret_cast<void*>(&LightCreateDevice9Hook),
+            reinterpret_cast<void**>(&g_lightOriginalCreateDevice));
+        direct3D9->Release();
+        if (!hooked || !g_lightOriginalCreateDevice) {
+            g_state = RuntimeState::Failed;
+            g_statusText = "D3D9 lightweight hook failed: CreateDevice bind failed";
+            Log::Error("Hooks: 轻量钩子绑定 CreateDevice 失败");
+            return false;
+        }
+        g_lightInterfaceVtable = vtable;
+        g_useLightweightHooks = true;
+        MH_Initialize();
+        if (!InstallMouseInputHook()) {
+            g_state = RuntimeState::Failed;
+            g_statusText = "mouse input hook failed";
+            Log::Error("Hooks: mouse input hook failed");
+            return false;
+        }
+        g_state = RuntimeState::Hooked;
+        g_statusText = "D3D9 lightweight hooks installed";
+        Log::Info("Hooks: 已安装轻量 D3D9 钩子（未创建临时设备）");
+        return true;
+    }
+
     if (kiero::init(kiero::RenderType::D3D9) != kiero::Status::Success) {
         g_state = RuntimeState::Failed;
         g_statusText = "D3D9 hook initialization failed";
@@ -1310,7 +1505,24 @@ void Shutdown() {
     if (g_window && g_originalWndProc) {
         SetWindowLongPtr(g_window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_originalWndProc));
     }
-    kiero::shutdown();
+    if (g_useLightweightHooks) {
+        if (g_lightDeviceVtable) {
+            ReplaceVTableEntry(g_lightDeviceVtable, 42,
+                reinterpret_cast<void*>(g_originalEndScene), nullptr);
+            ReplaceVTableEntry(g_lightDeviceVtable, 16,
+                reinterpret_cast<void*>(g_originalReset), nullptr);
+            g_lightDeviceVtable = nullptr;
+        }
+        if (g_lightInterfaceVtable) {
+            ReplaceVTableEntry(g_lightInterfaceVtable, 16,
+                reinterpret_cast<void*>(g_lightOriginalCreateDevice), nullptr);
+            g_lightInterfaceVtable = nullptr;
+        }
+        g_lightOriginalCreateDevice = nullptr;
+        g_useLightweightHooks = false;
+    } else {
+        kiero::shutdown();
+    }
     WaitForRenderCallbacks();
     if (g_updateMouseTarget) {
         MH_RemoveHook(g_updateMouseTarget);
@@ -1334,6 +1546,7 @@ void Shutdown() {
     g_originalEndScene = nullptr;
     g_originalReset = nullptr;
     g_originalWndProc = nullptr;
+    g_externalWindowManager = false;
     g_window = nullptr;
     g_device = nullptr;
     g_wheelDelta = 0.0f;

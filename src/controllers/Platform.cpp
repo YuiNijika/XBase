@@ -178,8 +178,19 @@ std::string RuntimeConfigPath(const char* modName) {
     return RuntimeDirectory(modName) + "config.json";
 }
 
+std::string LogsDirectory() {
+    return XBaseDirectory() + "Logs\\";
+}
+
+std::string ModLogDirectory(const char* modName) {
+    const std::string name = (modName && modName[0]) ? modName : "Common";
+    const std::string directory = LogsDirectory() + "Mods\\" + name + "\\";
+    EnsureDirectory(directory);
+    return directory;
+}
+
 std::string RuntimeLogPath(const char* modName) {
-    return RuntimeDirectory(modName) + "debug.log";
+    return ModLogDirectory(modName) + "debug.log";
 }
 
 std::string ModDirectory(const char* modName) { return RuntimeDirectory(modName); }

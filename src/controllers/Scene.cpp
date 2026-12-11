@@ -195,6 +195,14 @@ bool StopAnimation() {
     return true;
 }
 
+bool UseMobilePhone(int durationMs) {
+    CPlayerPed* player = FindPlayerPed();
+    if (!player || durationMs <= 0) return false;
+    const int handle = CPools::GetPedRef(player);
+    plugin::Command<0x0729>(handle, durationMs);
+    return true;
+}
+
 bool PlayParticle(const char* name) {
     CPlayerPed* player = FindPlayerPed();
     if (!player || !name) return false;

@@ -1,0 +1,579 @@
+#pragma once
+
+#define _USE_MATH_DEFINES
+#include <math.h>
+#include <cmath>
+
+#include <rwcore.h>
+
+constexpr double RAD_TO_DEG (180.0/M_PI);
+constexpr double DEG_TO_RAD (M_PI/180.0);
+
+class CRGBA
+{
+public:
+	uint8_t r, g, b, a;
+
+	inline CRGBA() {}
+
+	inline constexpr CRGBA(const CRGBA& in)
+		: r(in.r), g(in.g), b(in.b), a(in.a)
+	{}
+
+	inline constexpr CRGBA(const CRGBA& in, uint8_t alpha)
+		: r(in.r), g(in.g), b(in.b), a(alpha)
+	{}
+
+
+	inline constexpr CRGBA(uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha = 255)
+		: r(red), g(green), b(blue), a(alpha)
+	{}
+
+	friend constexpr CRGBA Blend(const CRGBA& From, const CRGBA& To, double BlendVal)
+		{	const double InvBlendVal = 1.0 - BlendVal;
+			return CRGBA( uint8_t(To.r * BlendVal + From.r * InvBlendVal),
+			uint8_t(To.g * BlendVal + From.g * InvBlendVal),
+			uint8_t(To.b * BlendVal + From.b * InvBlendVal),
+			uint8_t(To.a * BlendVal + From.a * InvBlendVal)); }
+
+	friend constexpr CRGBA BlendSqr(const CRGBA& From, const CRGBA& To, double BlendVal)
+		{	const double InvBlendVal = 1.0 - BlendVal;
+			return CRGBA( uint8_t(sqrt((To.r * To.r) * BlendVal + (From.r * From.r) * InvBlendVal)),
+			uint8_t(sqrt((To.g * To.g) * BlendVal + (From.g * From.g) * InvBlendVal)),
+			uint8_t(sqrt((To.b * To.b) * BlendVal + (From.b * From.b) * InvBlendVal)),
+			uint8_t(sqrt((To.a * To.a) * BlendVal + (From.a * From.a) * InvBlendVal))); }
+};
+
+class CRect
+{
+public:
+	float x1, y1;
+	float x2, y2;
+
+	inline CRect() {}
+	inline constexpr CRect(float a, float b, float c, float d)
+		: x1(a), y1(b), x2(c), y2(d)
+	{}
+};
+
+class CVector
+{
+public:
+	float	x, y, z;
+
+	CVector()
+	{}
+
+	constexpr CVector(float fX, float fY, float fZ=0.0f)
+		: x(fX), y(fY), z(fZ)
+	{}
+
+	constexpr CVector(const RwV3d& rwVec)
+		: x(rwVec.x), y(rwVec.y), z(rwVec.z)
+	{}
+
+	CVector&		operator+=(const CVector& vec)
+			{ x += vec.x; y += vec.y; z += vec.z;
+			return *this; }
+	CVector&		operator+=(const RwV3d& vec)
+			{ x += vec.x; y += vec.y; z += vec.z;
+			return *this; }
+	CVector&		operator-=(const CVector& vec)
+			{ x -= vec.x; y -= vec.y; z -= vec.z;
+			return *this; }
+	CVector&		operator-=(const RwV3d& vec)
+			{ x -= vec.x; y -= vec.y; z -= vec.z;
+			return *this; }
+
+	inline float	Magnitude() const
+		{ return sqrt(x * x + y * y + z * z); }
+	inline constexpr float	MagnitudeSqr() const
+		{ return x * x + y * y + z * z; }
+	inline CVector&	Normalize()
+		{ float	fInvLen = 1.0f / Magnitude(); x *= fInvLen; y *= fInvLen; z *= fInvLen; return *this; }
+
+	friend inline float DotProduct(const CVector& vec1, const CVector& vec2)
+		{ return vec1.x * vec2.x + vec1.x * vec2.y + vec1.z * vec2.z; }
+	friend inline CVector CrossProduct(const CVector& vec1, const CVector& vec2)
+		{ return CVector(	vec1.y * vec2.z - vec1.z * vec2.y,
+							vec1.z * vec2.x - vec1.x * vec2.z,
+							vec1.x * vec2.y - vec1.y * vec2.x); }
+
+	friend inline CVector operator*(const CVector& in, float fMul)
+		{ return CVector(in.x * fMul, in.y * fMul, in.z * fMul); }
+	friend inline CVector operator*(float fMul, const CVector& in)
+	{ return CVector(fMul * in.x, fMul * in.y, fMul * in.z); }
+	friend inline CVector operator+(const CVector& vec1, const CVector& vec2)
+		{ return CVector(vec1.x + vec2.x, vec1.y + vec2.y, vec1.z + vec2.z); }
+	friend inline CVector operator+(const CVector& vec1, const RwV3d& vec2)
+		{ return CVector(vec1.x + vec2.x, vec1.y + vec2.y, vec1.z + vec2.z); }
+	friend inline CVector operator-(const CVector& vec1, const CVector& vec2)
+		{ return CVector(vec1.x - vec2.x, vec1.y - vec2.y, vec1.z - vec2.z); }
+	friend inline CVector operator-(const CVector& vec1, const RwV3d& vec2)
+		{ return CVector(vec1.x - vec2.x, vec1.y - vec2.y, vec1.z - vec2.z); }
+	friend inline CVector operator-(const CVector& vec)
+		{ return CVector(-vec.x, -vec.y, -vec.z); }
+
+	inline CVector& FromMultiply(const class XBaseSpCMatrix& mat, const CVector& vec);
+	inline CVector& FromMultiply3X3(const class XBaseSpCMatrix& mat, const CVector& vec);
+};
+
+class CVector2D
+{
+public:
+	float	x, y;
+
+	CVector2D()
+	{}
+
+	constexpr CVector2D(float fX, float fY)
+		: x(fX), y(fY)
+	{}
+
+	CVector2D&		operator+=(const CVector2D& vec)
+			{ x += vec.x; y += vec.y;
+			return *this; }
+	CVector2D&		operator-=(const CVector2D& vec)
+			{ x -= vec.x; y -= vec.y;
+			return *this; }
+
+	inline float	Magnitude() const
+		{ return sqrt(x * x + y * y); }
+	inline constexpr float	MagnitudeSqr() const
+		{ return x * x + y * y; }
+	inline CVector2D&	Normalize()
+		{ float	fInvLen = 1.0f / Magnitude(); x *= fInvLen; y *= fInvLen; return *this; }
+
+	friend inline float DotProduct(const CVector2D& vec1, const CVector2D& vec2)
+		{ return vec1.x * vec2.x + vec1.x * vec2.y; }
+
+	friend inline CVector2D operator*(const CVector2D& in, float fMul)
+		{ return CVector2D(in.x * fMul, in.y * fMul); }
+	friend inline CVector2D operator+(const CVector2D& vec1, const CVector2D& vec2)
+		{ return CVector2D(vec1.x + vec2.x, vec1.y + vec2.y); }
+	friend inline CVector2D operator-(const CVector2D& vec1, const CVector2D& vec2)
+		{ return CVector2D(vec1.x - vec2.x, vec1.y - vec2.y); }
+	friend inline CVector2D operator-(const CVector2D& vec)
+		{ return CVector2D(-vec.x, -vec.y); }
+};
+
+class CSphere
+{
+public:
+	RwSphere	sphere;
+
+public:
+	void		Set(float fRadius, const CVector& vecCenter)
+	{
+		sphere.center.x = vecCenter.x;
+		sphere.center.y = vecCenter.y;
+		sphere.center.z = vecCenter.z;
+		sphere.radius = fRadius;
+	}
+};
+
+class XBaseSpCMatrix
+{
+private:
+	RwMatrix	m_matrix;
+	RwMatrix*	m_pMatrix = nullptr;
+	RwBool		m_haveRwMatrix = FALSE;
+
+public:
+	inline XBaseSpCMatrix() = default;
+
+	inline XBaseSpCMatrix(RwMatrix* pMatrix, bool bHasMatrix=false)
+	{ Attach(pMatrix, bHasMatrix); }
+
+	inline XBaseSpCMatrix(const XBaseSpCMatrix& theMatrix)
+		: m_matrix(theMatrix.m_matrix)
+	{}
+
+	inline XBaseSpCMatrix(const CVector& vecRight, const CVector& vecUp, const CVector& vecAt, const CVector& vecPos)
+	{
+		GetRight() = vecRight;
+		GetForward() = vecUp;
+		GetUp() = vecAt;
+		GetTranslate() = vecPos;
+	}
+
+	inline ~XBaseSpCMatrix()
+		{	if ( m_haveRwMatrix && m_pMatrix ) 
+				RwMatrixDestroy(m_pMatrix); }
+
+	inline XBaseSpCMatrix& operator*=(const XBaseSpCMatrix& right)
+	{
+		CVector vright(this->m_matrix.right.x * right.m_matrix.right.x + this->m_matrix.right.y * right.m_matrix.up.x + this->m_matrix.right.z * right.m_matrix.at.x + right.m_matrix.pos.x,
+			this->m_matrix.right.x * right.m_matrix.right.y + this->m_matrix.right.y * right.m_matrix.up.y + this->m_matrix.right.z * right.m_matrix.at.y + right.m_matrix.pos.y,
+			this->m_matrix.right.x * right.m_matrix.right.z + this->m_matrix.right.y * right.m_matrix.up.z + this->m_matrix.right.z * right.m_matrix.at.z + right.m_matrix.pos.z);
+		CVector vup(this->m_matrix.up.x * right.m_matrix.right.x + this->m_matrix.up.y * right.m_matrix.up.x + this->m_matrix.up.z * right.m_matrix.at.x + right.m_matrix.pos.x,
+			this->m_matrix.up.x * right.m_matrix.right.y + this->m_matrix.up.y * right.m_matrix.up.y + this->m_matrix.up.z * right.m_matrix.at.y + right.m_matrix.pos.y,
+			this->m_matrix.up.x * right.m_matrix.right.z + this->m_matrix.up.y * right.m_matrix.up.z + this->m_matrix.up.z * right.m_matrix.at.z + right.m_matrix.pos.z);
+		CVector vat(this->m_matrix.at.x * right.m_matrix.right.x + this->m_matrix.at.y * right.m_matrix.up.x + this->m_matrix.at.z * right.m_matrix.at.x + right.m_matrix.pos.x,
+			this->m_matrix.at.x * right.m_matrix.right.y + this->m_matrix.at.y * right.m_matrix.up.y + this->m_matrix.at.z * right.m_matrix.at.y + right.m_matrix.pos.y,
+			this->m_matrix.at.x * right.m_matrix.right.z + this->m_matrix.at.y * right.m_matrix.up.z + this->m_matrix.at.z * right.m_matrix.at.z + right.m_matrix.pos.z);
+		CVector vpos(this->m_matrix.pos.x * right.m_matrix.right.x + this->m_matrix.pos.y * right.m_matrix.up.x + this->m_matrix.pos.z * right.m_matrix.at.x + right.m_matrix.pos.x,
+			this->m_matrix.pos.x * right.m_matrix.right.y + this->m_matrix.pos.y * right.m_matrix.up.y + this->m_matrix.pos.z * right.m_matrix.at.y + right.m_matrix.pos.y,
+			this->m_matrix.pos.x * right.m_matrix.right.z + this->m_matrix.pos.y * right.m_matrix.up.z + this->m_matrix.pos.z * right.m_matrix.at.z + right.m_matrix.pos.z);
+
+		GetRight() = vright;
+		GetForward() = vup;
+		GetUp() = vat;
+		GetTranslate() = vpos;
+
+		return *this;
+	}
+
+	friend inline XBaseSpCMatrix operator*(const XBaseSpCMatrix& Rot1, const XBaseSpCMatrix& Rot2)
+		{ return XBaseSpCMatrix(	CVector(Rot1.m_matrix.right.x * Rot2.m_matrix.right.x + Rot1.m_matrix.right.y * Rot2.m_matrix.up.x + Rot1.m_matrix.right.z * Rot2.m_matrix.at.x + Rot2.m_matrix.pos.x,
+								Rot1.m_matrix.right.x * Rot2.m_matrix.right.y + Rot1.m_matrix.right.y * Rot2.m_matrix.up.y + Rot1.m_matrix.right.z * Rot2.m_matrix.at.y + Rot2.m_matrix.pos.y,
+								Rot1.m_matrix.right.x * Rot2.m_matrix.right.z + Rot1.m_matrix.right.y * Rot2.m_matrix.up.z + Rot1.m_matrix.right.z * Rot2.m_matrix.at.z + Rot2.m_matrix.pos.z),
+						CVector(Rot1.m_matrix.up.x * Rot2.m_matrix.right.x + Rot1.m_matrix.up.y * Rot2.m_matrix.up.x + Rot1.m_matrix.up.z * Rot2.m_matrix.at.x + Rot2.m_matrix.pos.x,
+								Rot1.m_matrix.up.x * Rot2.m_matrix.right.y + Rot1.m_matrix.up.y * Rot2.m_matrix.up.y + Rot1.m_matrix.up.z * Rot2.m_matrix.at.y + Rot2.m_matrix.pos.y,
+								Rot1.m_matrix.up.x * Rot2.m_matrix.right.z + Rot1.m_matrix.up.y * Rot2.m_matrix.up.z + Rot1.m_matrix.up.z * Rot2.m_matrix.at.z + Rot2.m_matrix.pos.z),
+						CVector(Rot1.m_matrix.at.x * Rot2.m_matrix.right.x + Rot1.m_matrix.at.y * Rot2.m_matrix.up.x + Rot1.m_matrix.at.z * Rot2.m_matrix.at.x + Rot2.m_matrix.pos.x,
+								Rot1.m_matrix.at.x * Rot2.m_matrix.right.y + Rot1.m_matrix.at.y * Rot2.m_matrix.up.y + Rot1.m_matrix.at.z * Rot2.m_matrix.at.y + Rot2.m_matrix.pos.y,
+								Rot1.m_matrix.at.x * Rot2.m_matrix.right.z + Rot1.m_matrix.at.y * Rot2.m_matrix.up.z + Rot1.m_matrix.at.z * Rot2.m_matrix.at.z + Rot2.m_matrix.pos.z),
+						CVector(Rot1.m_matrix.pos.x * Rot2.m_matrix.right.x + Rot1.m_matrix.pos.y * Rot2.m_matrix.up.x + Rot1.m_matrix.pos.z * Rot2.m_matrix.at.x + Rot2.m_matrix.pos.x,
+								Rot1.m_matrix.pos.x * Rot2.m_matrix.right.y + Rot1.m_matrix.pos.y * Rot2.m_matrix.up.y + Rot1.m_matrix.pos.z * Rot2.m_matrix.at.y + Rot2.m_matrix.pos.y,
+								Rot1.m_matrix.pos.x * Rot2.m_matrix.right.z + Rot1.m_matrix.pos.y * Rot2.m_matrix.up.z + Rot1.m_matrix.pos.z * Rot2.m_matrix.at.z + Rot2.m_matrix.pos.z)); };
+
+	friend inline CVector operator*(const XBaseSpCMatrix& m_matrix, const CVector& vec)
+			{ return CVector(m_matrix.m_matrix.up.x * vec.y + m_matrix.m_matrix.right.x * vec.x + m_matrix.m_matrix.at.x * vec.z + m_matrix.m_matrix.pos.x,
+								m_matrix.m_matrix.up.y * vec.y + m_matrix.m_matrix.right.y * vec.x + m_matrix.m_matrix.at.y * vec.z + m_matrix.m_matrix.pos.y,
+								m_matrix.m_matrix.up.z * vec.y + m_matrix.m_matrix.right.z * vec.x + m_matrix.m_matrix.at.z * vec.z + m_matrix.m_matrix.pos.z); };
+
+	friend inline XBaseSpCMatrix operator+(const XBaseSpCMatrix& Rot1, const XBaseSpCMatrix& Rot2)
+			{ return XBaseSpCMatrix( Rot1.GetRight() + Rot2.GetRight(), Rot1.GetForward() + Rot2.GetForward(), Rot1.GetUp() + Rot2.GetUp(), Rot1.GetTranslate() + Rot2.GetTranslate() ); }
+
+	inline XBaseSpCMatrix& operator=(const XBaseSpCMatrix& mat)
+	{
+		m_matrix = mat.m_matrix;
+		if ( m_pMatrix != nullptr )
+			UpdateRwMatrix(m_pMatrix);
+		return *this;
+	}
+
+	inline XBaseSpCMatrix& operator+=(const XBaseSpCMatrix& mat)
+	{
+		GetRight() += mat.GetRight();
+		GetForward() += mat.GetForward();
+		GetUp() += mat.GetUp();
+		GetTranslate() += mat.GetTranslate();
+
+		return *this;
+	}
+
+	friend inline XBaseSpCMatrix& Invert(const XBaseSpCMatrix& src, XBaseSpCMatrix& dst)
+	{
+		dst.GetRight() = CVector(src.m_matrix.right.x, src.m_matrix.up.x, src.m_matrix.at.x);
+		dst.GetForward() = CVector(src.m_matrix.right.y, src.m_matrix.up.y, src.m_matrix.at.y);
+		dst.GetUp() = CVector(src.m_matrix.right.z, src.m_matrix.up.z, src.m_matrix.at.z);
+
+		dst.GetTranslate() = -(dst.GetRight() * src.GetTranslate().x + dst.GetForward() * src.GetTranslate().y + dst.GetUp() * src.GetTranslate().z);
+
+		return dst;
+	}
+
+	friend inline XBaseSpCMatrix Invert(const XBaseSpCMatrix& src)
+	{
+		XBaseSpCMatrix NewMatrix;
+		Invert(src, NewMatrix);
+		return NewMatrix;
+	}
+
+	friend inline CVector Multiply3x3(const XBaseSpCMatrix& m_matrix, const CVector& vec)
+			{ return CVector(m_matrix.m_matrix.up.x * vec.y + m_matrix.m_matrix.right.x * vec.x + m_matrix.m_matrix.at.x * vec.z,
+								m_matrix.m_matrix.up.y * vec.y + m_matrix.m_matrix.right.y * vec.x + m_matrix.m_matrix.at.y * vec.z,
+								m_matrix.m_matrix.up.z * vec.y + m_matrix.m_matrix.right.z * vec.x + m_matrix.m_matrix.at.z * vec.z); };
+
+	friend inline CVector Multiply3x3(const CVector& vec, const XBaseSpCMatrix& m_matrix)
+			{ return CVector(DotProduct(m_matrix.GetRight(), vec), DotProduct(m_matrix.GetForward(), vec), DotProduct(m_matrix.GetUp(), vec)); }
+
+	inline CVector&	GetRight()
+		{ return *reinterpret_cast<CVector*>(&m_matrix.right); }
+	inline CVector&	GetForward()
+		{ return *reinterpret_cast<CVector*>(&m_matrix.up); }
+	inline CVector&	GetUp()
+		{ return *reinterpret_cast<CVector*>(&m_matrix.at); }
+	inline CVector& GetTranslate()
+		{ return *reinterpret_cast<CVector*>(&m_matrix.pos); }
+
+	inline const CVector&	GetRight() const
+	{ return *reinterpret_cast<const CVector*>(&m_matrix.right); }
+	inline const CVector&	GetForward() const
+	{ return *reinterpret_cast<const CVector*>(&m_matrix.up); }
+	inline const CVector&	GetUp() const
+	{ return *reinterpret_cast<const CVector*>(&m_matrix.at); }
+	inline const CVector& GetTranslate() const
+	{ return *reinterpret_cast<const CVector*>(&m_matrix.pos); }
+
+	inline void		SetTranslateOnly(float fX, float fY, float fZ)
+		{ m_matrix.pos.x = fX; m_matrix.pos.y = fY; m_matrix.pos.z = fZ; }
+	
+	inline void		SetRotateX(float fAngle)
+		{ SetRotateXOnly(fAngle); m_matrix.pos.x = 0.0f; m_matrix.pos.y = 0.0f; m_matrix.pos.z = 0.0f; }
+	inline void		SetRotateY(float fAngle)
+		{ SetRotateYOnly(fAngle); m_matrix.pos.x = 0.0f; m_matrix.pos.y = 0.0f; m_matrix.pos.z = 0.0f; }
+	inline void		SetRotateZ(float fAngle)
+		{ SetRotateZOnly(fAngle); m_matrix.pos.x = 0.0f; m_matrix.pos.y = 0.0f; m_matrix.pos.z = 0.0f; }
+	inline void		SetRotate(float fAngleX, float fAngleY, float fAngleZ)
+		{ SetRotateOnly(fAngleX, fAngleY, fAngleZ); m_matrix.pos.x = 0.0f; m_matrix.pos.y = 0.0f; m_matrix.pos.z = 0.0f; }
+	inline void		SetTranslate(float fX, float fY, float fZ)	
+		{	m_matrix.right.x = 1.0f; m_matrix.right.y = 0.0f; m_matrix.right.z = 0.0f;
+			m_matrix.up.x = 0.0f; m_matrix.up.y = 1.0f; m_matrix.up.z = 0.0f;
+			m_matrix.at.x = 0.0f; m_matrix.at.y = 0.0f; m_matrix.at.z = 1.0f;
+			SetTranslateOnly(fX, fY, fZ); }
+
+	inline void		ResetOrientation()
+	{	
+		m_matrix.right.x = 1.0f; m_matrix.right.y = 0.0f; m_matrix.right.z = 0.0f;
+		m_matrix.up.x = 0.0f; m_matrix.up.y = 1.0f; m_matrix.up.z = 0.0f;
+		m_matrix.at.x = 0.0f; m_matrix.at.y = 0.0f; m_matrix.at.z = 1.0f;
+	}
+
+	inline void		SetUnity()
+	{	
+		ResetOrientation();
+		m_matrix.pos.x = 0.0f; m_matrix.pos.y = 0.0f; m_matrix.pos.z = 0.0f;
+	}
+
+	inline void		SetScale(float fScale)
+	{	
+		m_matrix.right.x = fScale; m_matrix.right.y = 0.0f; m_matrix.right.z = 0.0f;
+		m_matrix.up.x = 0.0f; m_matrix.up.y = fScale; m_matrix.up.z = 0.0f;
+		m_matrix.at.x = 0.0f; m_matrix.at.y = 0.0f; m_matrix.at.z = fScale;
+		m_matrix.pos.x = 0.0f; m_matrix.pos.y = 0.0f; m_matrix.pos.z = 0.0f;
+	}
+
+	inline void		RotateX(float fAngle)
+	{
+		XBaseSpCMatrix		RotationMatrix;
+		RotationMatrix.SetRotateX(fAngle);
+		*this *= RotationMatrix;
+	}
+
+	inline void		RotateY(float fAngle)
+	{
+		XBaseSpCMatrix		RotationMatrix;
+		RotationMatrix.SetRotateY(fAngle);
+		*this *= RotationMatrix;
+	}
+
+	inline void		RotateZ(float fAngle)
+	{
+		XBaseSpCMatrix		RotationMatrix;
+		RotationMatrix.SetRotateZ(fAngle);
+		*this *= RotationMatrix;
+	}
+
+	inline void		Rotate(float fAngleX, float fAngleY, float fAngleZ)
+	{
+		XBaseSpCMatrix		RotationMatrix;
+		RotationMatrix.SetRotate(fAngleX, fAngleY, fAngleZ);
+		*this *= RotationMatrix;
+	}
+
+	inline void		SetRotateXOnly(float fAngle)
+	{
+		m_matrix.right.x = 1.0f;
+		m_matrix.right.y = 0.0f;
+		m_matrix.right.z = 0.0f;
+
+		m_matrix.up.x = 0.0f;
+		m_matrix.up.y = cos(fAngle);
+		m_matrix.up.z = sin(fAngle);
+
+		m_matrix.at.x = 0.0f;
+		m_matrix.at.y = -sin(fAngle);
+		m_matrix.at.z = cos(fAngle);
+	}
+
+	inline void		SetRotateYOnly(float fAngle)
+	{
+		m_matrix.right.x = cos(fAngle);
+		m_matrix.right.y = 0.0f;
+		m_matrix.right.z = sin(fAngle);
+
+		m_matrix.up.x = 0.0f;
+		m_matrix.up.y = 1.0f;
+		m_matrix.up.z = 0.0f;
+
+		m_matrix.at.x = -sin(fAngle);
+		m_matrix.at.y = 0.0f;
+		m_matrix.at.z = cos(fAngle);
+	}
+
+	inline void		SetRotateZOnly(float fAngle)
+	{
+		m_matrix.at.x = 0.0f;
+		m_matrix.at.y = 0.0f;
+		m_matrix.at.z = 1.0f;
+
+		m_matrix.up.x = -sin(fAngle);
+		m_matrix.up.y = cos(fAngle);
+		m_matrix.up.z = 0.0f;
+
+		m_matrix.right.x = cos(fAngle);
+		m_matrix.right.y = sin(fAngle);
+		m_matrix.right.z = 0.0f;
+	}
+
+	inline void		SetRotateOnly(float fAngleX, float fAngleY, float fAngleZ)
+	{
+		m_matrix.right.x = cos(fAngleZ) * cos(fAngleY) - sin(fAngleZ) * sin(fAngleX) * sin(fAngleY);
+		m_matrix.right.y = cos(fAngleZ) * sin(fAngleX) * sin(fAngleY) + sin(fAngleZ) * cos(fAngleY);
+		m_matrix.right.z = -cos(fAngleX) * sin(fAngleY);
+
+		m_matrix.up.x = -sin(fAngleZ) * cos(fAngleX);
+		m_matrix.up.y = cos(fAngleZ) * cos(fAngleX);
+		m_matrix.up.z = sin(fAngleX);
+
+		m_matrix.at.x = sin(fAngleZ) * sin(fAngleX) * cos(fAngleY) + cos(fAngleZ) * sin(fAngleY);
+		m_matrix.at.y = sin(fAngleZ) * sin(fAngleY) - cos(fAngleZ) * sin(fAngleX) * cos(fAngleY);
+		m_matrix.at.z = cos(fAngleX) * cos(fAngleY);
+	}
+
+	inline void		Attach(RwMatrix* pMatrix, bool bHasMatrix)
+	{
+		if ( m_pMatrix && m_haveRwMatrix )
+			RwMatrixDestroy(m_pMatrix);
+
+		m_pMatrix = pMatrix;
+		m_haveRwMatrix = bHasMatrix;
+
+		Update();
+	}
+
+	inline void		AttachRw(RwMatrix* pMatrix, bool bHasMatrix)
+	{
+		if ( m_pMatrix && m_haveRwMatrix )
+			RwMatrixDestroy(m_pMatrix);
+
+		m_pMatrix = pMatrix;
+		m_haveRwMatrix = bHasMatrix;
+
+		UpdateRW();
+	}
+
+	inline void		Detach()
+	{
+		if ( m_pMatrix )
+		{
+			if ( m_haveRwMatrix )
+				RwMatrixDestroy(m_pMatrix);
+			m_pMatrix = nullptr;
+		}
+	}
+
+	inline void		UpdateRW() const
+	{
+		if ( m_pMatrix )
+			UpdateRwMatrix(m_pMatrix);
+	}
+
+	inline void		Update()
+	{
+		UpdateMatrix(m_pMatrix);
+	}
+
+	inline void		UpdateMatrix(RwMatrix* pMatrix)
+	{
+		m_matrix.right = pMatrix->right;
+		m_matrix.up = pMatrix->up;
+		m_matrix.at = pMatrix->at;
+		m_matrix.pos = pMatrix->pos;
+	}
+
+	inline void		UpdateRwMatrix(RwMatrix* pMatrix) const
+	{
+		pMatrix->right = m_matrix.right;
+		pMatrix->up = m_matrix.up;
+		pMatrix->at = m_matrix.at;
+		pMatrix->pos = m_matrix.pos;
+		RwMatrixUpdate(pMatrix);
+	}
+
+	inline void		CopyToRwMatrix(RwMatrix* pMatrix) const
+	{
+		pMatrix->right = m_pMatrix->right;
+		pMatrix->up = m_pMatrix->up;
+		pMatrix->at = m_pMatrix->at;
+		pMatrix->pos = m_pMatrix->pos;
+		RwMatrixUpdate(pMatrix);
+	}
+
+	inline void		CopyOnlyMatrix(const XBaseSpCMatrix& from)
+	{
+		m_matrix = from.m_matrix;
+	}
+};
+
+// SilentPatch 内部仍用 CMatrix 名称；为防止与 plugin-sdk 同名类在链接期撞符号改名为
+// XBaseSpCMatrix，这里用别名把内部引用接回去（布局不变，static_assert 尺寸保持一致）。
+using CMatrix = XBaseSpCMatrix;
+
+// These need to land here
+inline CVector& CVector::FromMultiply(const XBaseSpCMatrix& mat, const CVector& vec)
+{
+	return *this = mat * vec;
+}
+
+inline CVector& CVector::FromMultiply3X3(const XBaseSpCMatrix& mat, const CVector& vec)
+{
+	return *this = Multiply3x3(mat, vec);
+}
+
+class CGeneral
+{
+public:
+	static float GetRadianAngleBetweenPoints(float x1, float y1, float x2, float y2)
+	{
+		float x = x2 - x1;
+		float y = y2 - y1;
+
+		if (y == 0.0f)
+		{
+			y = 0.0001f;
+		}
+
+		if (x > 0.0f)
+		{
+			if (y > 0.0f)
+			{
+				return static_cast<float>(M_PI - std::atan2(x / y, 1.0f));
+			}
+			else
+			{
+				return -std::atan2(x / y, 1.0f);
+			}
+		}
+		else
+		{
+			if (y > 0.0f)
+			{
+				return -static_cast<float>(M_PI + std::atan2(x / y, 1.0f));
+			}
+			else
+			{
+				return -std::atan2(x / y, 1.0f);
+			}
+		}
+	}
+
+	static float LimitRadianAngle(float angle)
+	{
+		while (angle >= M_PI)
+		{
+			angle -= static_cast<float>(2.0f * M_PI);
+		}
+
+		while (angle < -M_PI)
+		{
+			angle += static_cast<float>(2.0f * M_PI);
+		}
+
+		return angle;
+	}
+
+};

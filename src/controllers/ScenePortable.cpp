@@ -8,6 +8,9 @@ namespace XBase::Scene {
 bool PlayAnimation(const char*, const char*, bool) { return false; }
 bool PlayAnimation(const char*, const char*, const AnimationOptions&) { return false; }
 bool StopAnimation() { return false; }
+bool UseMobilePhone(int durationMs) {
+    return Detail::SceneBackend::UseMobilePhone(durationMs);
+}
 bool PlayParticle(const char*) { return false; }
 bool RemoveAllParticles() { return false; }
 bool RemoveLatestParticle() { return false; }
