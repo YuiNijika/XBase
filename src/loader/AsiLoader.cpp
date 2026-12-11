@@ -15,12 +15,12 @@
 namespace XBase::Loader {
 namespace {
 
-// 各根目录的递归层数（0 = 只看本目录）。UAL 的 scripts/plugins 只展开一层，
-// 新增的 XBase\Asis 同样一层；Mods 下的 mod 子目录允许更深，方便按 mod 组织资源。
-constexpr int kScriptsDepth = 1;
-constexpr int kPluginsDepth = 1;
-constexpr int kAsisDepth = 1;
-constexpr int kModsDepth = 3;
+// 各根目录的递归层数（0 = 只看本目录）。scripts / plugins / XBase\Asis / Mods\<mod> 均无限递归，
+// 方便按任意深的目录组织 asi 与 mod 资源（64 层实际等同无限，同时防病态深目录栈溢出）。
+constexpr int kScriptsDepth = 64;
+constexpr int kPluginsDepth = 64;
+constexpr int kAsisDepth = 64;
+constexpr int kModsDepth = 64;
 
 std::mutex g_mutex;
 bool g_installed = false;
