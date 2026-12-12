@@ -381,7 +381,10 @@ bool TexturePresentationRequested() {
 }
 
 bool UseTexturePresentation() {
-    return TexturePresentationRequested() || IsExclusiveFullscreen();
+    // 仅在独占全屏、或该环境的原生 HWND 覆盖层无法合成（检测到外部窗口过程接管）时，
+    // 才改用抓帧回显。d3d8to9 等呈现层下原生覆盖层会空白，必须走回显。
+    return TexturePresentationRequested() || IsExclusiveFullscreen()
+        || XBase::Detail::Hooks::IsExternalWindowManagerActive();
 }
 
 // 最小化或窗口过小时不能按缩略尺寸摆放宿主，否则恢复后网页面板会缩成一个小块
@@ -440,28 +443,15 @@ void ApplyBoundsLocked() {
     if (height <= 0) height = 1;
 
     const bool capture = ActiveState().captureMode;
-    int screenLeft = 0;
-    int screenTop = 0;
-    if (capture) {
-        // 全屏回显时原生窗口不参与显示，挪到屏幕外可避免遮挡；窗口仍保持 WS_VISIBLE，
-        // 浏览器才会继续离屏渲染供抓帧使用
-        screenLeft = -20000;
-        screenTop = -20000;
-    } else {
-        if (left < 0) left = 0;
-        if (top < 0) top = 0;
-        if (left + width > clientWidth) width = clientWidth - left;
-        if (top + height > clientHeight) height = clientHeight - top;
-        if (width <= 0) width = 1;
-        if (height <= 0) height = 1;
-        POINT origin{0, 0};
-        if (!ClientToScreen(ActiveState().gameWindow, &origin)) {
-            origin.x = 0;
-            origin.y = 0;
-        }
-        screenLeft = origin.x + left;
-        screenTop = origin.y + top;
-    }
+    // WS_CHILD 子窗口：坐标相对游戏客户区，无需 ClientToScreen / 挪到屏幕外
+    if (left < 0) left = 0;
+    if (top < 0) top = 0;
+    if (left + width > clientWidth) width = clientWidth - left;
+    if (top + height > clientHeight) height = clientHeight - top;
+    if (width <= 0) width = 1;
+    if (height <= 0) height = 1;
+    const int screenLeft = left;
+    const int screenTop = top;
 
     const bool geometryUnchanged =
         ActiveState().boundsApplied
@@ -476,15 +466,32 @@ void ApplyBoundsLocked() {
         return;
     }
 
-    // 顶层窗口会参与 DWM 合成，能稳定压在游戏的交换链之上
+    // 抓帧模式下宿主窗只用于离屏渲染：设鼠标穿透(WS_EX_TRANSPARENT)，避免它在游戏窗口里
+    // “吃掉”点击；这样点击走 游戏 WndProc → ImGui → ForwardPanelInput 正常进入网页
+    LONG_PTR exStyle = GetWindowLongPtrW(ActiveState().hostWindow, GWL_EXSTYLE);
+    if (capture) exStyle |= (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+    else exStyle &= ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT);
+    SetWindowLongPtrW(ActiveState().hostWindow, GWL_EXSTYLE, exStyle);
+
+    // 子窗口随父窗口一起合成
     SetWindowPos(
-        ActiveState().hostWindow, HWND_TOPMOST,
+        ActiveState().hostWindow, HWND_TOP,
         screenLeft, screenTop, width, height,
-        SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
 
     if (ActiveState().controller) {
         RECT bounds{0, 0, width, height};
         ActiveState().controller->put_Bounds(bounds);
+        RECT actual{};
+        if (SUCCEEDED(ActiveState().controller->get_Bounds(&actual))) {
+            char diag[160]{};
+            std::snprintf(diag, sizeof(diag),
+                "WebView: 控制器实际 bounds=%ldx%ld (期望 %dx%d) dpi=%u capture=%d",
+                actual.right - actual.left, actual.bottom - actual.top, width, height,
+                static_cast<unsigned>(GetDpiForWindow(ActiveState().gameWindow)),
+                capture ? 1 : 0);
+            XBase::Log::Info(diag);
+        }
     }
     ActiveState().boundsApplied = true;
     ActiveState().appliedLeft = screenLeft;
@@ -510,7 +517,12 @@ void ApplyVisibleLocked() {
         ActiveState().controller->put_IsVisible(ActiveState().visible ? TRUE : FALSE);
     }
     const bool canShow = ActiveState().visible && GameWindowCanHost();
+    const bool wasVisible = IsWindowVisible(ActiveState().hostWindow) != FALSE;
     ShowWindow(ActiveState().hostWindow, canShow ? SW_SHOWNOACTIVATE : SW_HIDE);
+    if (canShow != wasVisible) {
+        XBase::Log::Info(canShow ? "WebView: 宿主窗口显示（原生覆盖层）"
+                                 : "WebView: 宿主窗口隐藏");
+    }
     if (canShow) {
         SetWindowPos(
             ActiveState().hostWindow, HWND_TOPMOST,
@@ -519,10 +531,7 @@ void ApplyVisibleLocked() {
     }
     if (ActiveState().visible) {
         if (!captureMode) {
-            // 顶层宿主需要成为前台窗口，网页才能拿到键盘与输入法
-            if (GetForegroundWindow() != ActiveState().hostWindow) {
-                SetForegroundWindow(ActiveState().hostWindow);
-            }
+            // 子窗口宿主：焦点仍在游戏窗口，直接给子窗口 SetFocus 即可拿到键鼠
             SetFocus(ActiveState().hostWindow);
             if (ActiveState().controller) {
                 ActiveState().controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -531,9 +540,6 @@ void ApplyVisibleLocked() {
             SetFocus(ActiveState().gameWindow);
         }
     } else if (ActiveState().gameWindow) {
-        if (GetForegroundWindow() == ActiveState().hostWindow) {
-            SetForegroundWindow(ActiveState().gameWindow);
-        }
         SetFocus(ActiveState().gameWindow);
     }
 }
@@ -1384,12 +1390,11 @@ bool EnsureHostWindow() {
         classRegistered = true;
     }
 
-    // 游戏窗口的交换链会盖住 GDI 子窗口，宿主必须是独立顶层窗口；
-    // 用工具窗口样式避开任务栏，并以游戏窗口为 owner 随其最小化
+    // 与 v0.1.0-rc 一致：以游戏窗口为父的 WS_CHILD 子窗口做宿主（原生网页直接叠在游戏窗口客户区内）
     ActiveState().hostWindow = CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+        0,
         HostWindowClassName().c_str(), L"",
-        WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+        WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
         0, 0, 1, 1,
         ActiveState().gameWindow, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!ActiveState().hostWindow) {
@@ -1449,8 +1454,12 @@ LRESULT CALLBACK HostWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM
         XBase::Detail::Input::HandleVirtualKey(static_cast<std::uint32_t>(wParam), false, false);
         break;
     case WM_SIZE:
+        // 不再用窗口 lParam(客户区) 覆盖控制器尺寸：网页尺寸统一由面板 ApplyBounds 决定，
+        // 否则 WebView2 会按窗口客户区渲染，导致网页尺寸/比例和面板不一致（被拉伸或缩小）
         if (ActiveState().controller) {
-            RECT bounds{0, 0, LOWORD(lParam), HIWORD(lParam)};
+            RECT bounds{0, 0,
+                static_cast<LONG>(ActiveState().bounds.right - ActiveState().bounds.left),
+                static_cast<LONG>(ActiveState().bounds.bottom - ActiveState().bounds.top)};
             ActiveState().controller->put_Bounds(bounds);
         }
         return 0;
@@ -2007,6 +2016,10 @@ void SetVisible(bool visible) {
         }
         ActiveState().initRequested = true;
         ActiveState().createRequested = true;
+        // 打开时丢弃上一轮/预热阶段的旧帧，并立刻强制重新抓帧，
+        // 避免先显示 WebView2 尚未按面板尺寸重排前的“老样式”画面
+        ActiveState().previewReady = false;
+        ActiveState().lastCaptureAt = 0;
         if (!ActiveState().boundsApplied) {
             ApplyBoundsLocked();
         }
@@ -2185,6 +2198,24 @@ void ForwardCaptureKeyboard() {
     }
 }
 
+// 按纹理真实像素比例等比贴合到面板矩形内（居中），避免把网页画面非等比拉伸
+XBase::Rect FitContentRect(const Rect& bounds, float contentWidth, float contentHeight) {
+    const float width = bounds.right - bounds.left;
+    const float height = bounds.bottom - bounds.top;
+    if (width <= 0.0f || height <= 0.0f || contentWidth <= 0.0f || contentHeight <= 0.0f) {
+        return bounds;
+    }
+    const float scale = (std::min)(width / contentWidth, height / contentHeight);
+    const float drawWidth = contentWidth * scale;
+    const float drawHeight = contentHeight * scale;
+    XBase::Rect rect{};
+    rect.left = bounds.left + (width - drawWidth) * 0.5f;
+    rect.top = bounds.top + (height - drawHeight) * 0.5f;
+    rect.right = rect.left + drawWidth;
+    rect.bottom = rect.top + drawHeight;
+    return rect;
+}
+
 void DrawPanel(const Rect& bounds) {
     const float width = bounds.right - bounds.left;
     const float height = bounds.bottom - bounds.top;
@@ -2193,18 +2224,36 @@ void DrawPanel(const Rect& bounds) {
     bool hasPreview = false;
     {
         std::lock_guard<std::mutex> lock(ActiveState().mutex);
-        ImGui::SetCursorScreenPos(ImVec2(bounds.left, bounds.top));
         if (ActiveState().texture && ActiveState().previewReady) {
-            ImGui::Image(reinterpret_cast<ImTextureID>(ActiveState().texture), ImVec2(width, height));
+            const XBase::Rect content = FitContentRect(
+                bounds,
+                static_cast<float>(ActiveState().textureWidth),
+                static_cast<float>(ActiveState().textureHeight));
+            ImGui::SetCursorScreenPos(ImVec2(content.left, content.top));
+            ImGui::Image(
+                reinterpret_cast<ImTextureID>(ActiveState().texture),
+                ImVec2(content.right - content.left, content.bottom - content.top));
             hasPreview = true;
         }
     }
     if (!hasPreview) {
+        // 尚未抓到第一帧（WebView2 冷启动/首帧重排）时，用 ImGui 画居中“等待初始化”占位，
+        // 避免先显示旧样式或空洞
+        ImGui::SetCursorScreenPos(ImVec2(bounds.left, bounds.top));
         ImDrawList* drawList = ImGui::GetWindowDrawList();
         const ImVec2 minimum(bounds.left, bounds.top);
         const ImVec2 maximum(bounds.left + width, bounds.top + height);
         drawList->AddRectFilled(minimum, maximum, IM_COL32(18, 20, 26, 235));
-        drawList->AddText(ImVec2(minimum.x + 14.0f, minimum.y + 14.0f), IM_COL32(190, 196, 210, 255), "...");
+        const char* title = "WebView2 正在初始化…";
+        const char* hint = "首次加载需要几秒，请稍候";
+        const ImVec2 titleSize = ImGui::CalcTextSize(title);
+        const ImVec2 hintSize = ImGui::CalcTextSize(hint);
+        const float centerX = (minimum.x + maximum.x) * 0.5f;
+        const float centerY = (minimum.y + maximum.y) * 0.5f;
+        drawList->AddText(ImVec2(centerX - titleSize.x * 0.5f, centerY - titleSize.y),
+            IM_COL32(230, 234, 240, 255), title);
+        drawList->AddText(ImVec2(centerX - hintSize.x * 0.5f, centerY + 6.0f),
+            IM_COL32(150, 156, 168, 255), hint);
         ImGui::Dummy(ImVec2(width, height));
     }
     ForwardCaptureKeyboard();
@@ -2224,8 +2273,17 @@ void ForwardPanelInput(const Rect& bounds, Vec2 mouse, bool mouseDown, float whe
     }
     if (pageWidth <= 0 || pageHeight <= 0) return;
 
-    const float x = std::clamp((mouse.x - bounds.left) * pageWidth / width, 0.0f, pageWidth - 1.0f);
-    const float y = std::clamp((mouse.y - bounds.top) * pageHeight / height, 0.0f, pageHeight - 1.0f);
+    // 与 DrawPanel 使用同一等比贴合矩形，保证点击/滚轮坐标和画面一致
+    const XBase::Rect content = FitContentRect(
+        bounds, static_cast<float>(pageWidth), static_cast<float>(pageHeight));
+    const float contentWidth = content.right - content.left;
+    const float contentHeight = content.bottom - content.top;
+    if (contentWidth <= 0.0f || contentHeight <= 0.0f) return;
+
+    const float x = std::clamp(
+        (mouse.x - content.left) * pageWidth / contentWidth, 0.0f, pageWidth - 1.0f);
+    const float y = std::clamp(
+        (mouse.y - content.top) * pageHeight / contentHeight, 0.0f, pageHeight - 1.0f);
 
     const bool clickEdge = mouseDown && !ActiveState().previousMouseDown;
     const bool releaseEdge = !mouseDown && ActiveState().previousMouseDown;
@@ -2274,17 +2332,19 @@ void ForwardPanelInput(const Rect& bounds, Vec2 mouse, bool mouseDown, float whe
         if (releaseEdge) {
             DispatchMouseToPage("mouseReleased", x, y, "left", 0, 1);
         }
-        if (wheelDelta != 0.0f) {
-            char parameters[192]{};
-            std::snprintf(parameters, sizeof(parameters),
-                "{\"type\":\"mouseWheel\",\"x\":%.2f,\"y\":%.2f,\"deltaX\":0,\"deltaY\":%.2f}",
-                static_cast<double>(x), static_cast<double>(y),
-                static_cast<double>(-wheelDelta * 120.0f));
-            CallDevToolsProtocol("Input.dispatchMouseEvent", parameters);
-        }
-    } else if (wheelDelta != 0.0f) {
-        char script[128]{};
-        std::snprintf(script, sizeof(script), "window.scrollBy(0,%.0f);", static_cast<double>(-wheelDelta * 120.0f));
+    }
+    if (wheelDelta != 0.0f) {
+        // 直接滚动光标下最近的可滚动祖先：XMenu 的滚动容器是内层 main，
+        // 仅靠 window.scrollBy 或 CDP 滚轮事件在部分环境下滚不动
+        char script[640]{};
+        std::snprintf(script, sizeof(script),
+            "(function(){var x=%.1f,y=%.1f,d=%.0f;var e=document.elementFromPoint(x,y);"
+            "while(e){var s=getComputedStyle(e);"
+            "if((s.overflowY==='auto'||s.overflowY==='scroll')&&e.scrollHeight>e.clientHeight+1){"
+            "e.scrollTop+=d;return;}e=e.parentElement;}"
+            "window.scrollBy(0,d);})()",
+            static_cast<double>(x), static_cast<double>(y),
+            static_cast<double>(-wheelDelta * 120.0f));
         ExecuteScript(script);
     }
 

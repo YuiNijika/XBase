@@ -14,6 +14,8 @@
 #include <XBase/WebBridge.h>
 #include <XBase/WebView.h>
 
+#include "imgui.h"
+
 #if defined(XBASE_RUNTIME_DLL)
 #include "../plugins/PluginEngine.h"
 #endif
@@ -638,10 +640,44 @@ Rect EnsureBounds() {
     return g_bounds;
 }
 
+void DrawWebViewLoadingOverlay(const Rect& bounds, const WebView::State& state) {
+    const float width = bounds.right - bounds.left;
+    const float height = bounds.bottom - bounds.top;
+    if (width <= 0.0f || height <= 0.0f) return;
+
+    UI::SetNextWindowPosition({bounds.left, bounds.top}, true);
+    UI::SetNextWindowSize({width, height}, true);
+    bool open = true;
+    UI::Window(
+        "XBasePanelWebViewLoading",
+        "XBase Panel",
+        [&] {
+            const ImVec2 minimum(bounds.left, bounds.top);
+            const ImVec2 maximum(bounds.right, bounds.bottom);
+            ImDrawList* drawList = ImGui::GetWindowDrawList();
+            drawList->AddRectFilled(minimum, maximum, IM_COL32(18, 20, 26, 242));
+
+            const char* message = state.lastError != 0
+                ? "XBase WebView2 初始化失败"
+                : "XBase WebView2 正在初始化中";
+            const ImVec2 textSize = ImGui::CalcTextSize(message);
+            const ImVec2 textPosition(
+                bounds.left + (width - textSize.x) * 0.5f,
+                bounds.top + (height - textSize.y) * 0.5f);
+            drawList->AddText(textPosition, IM_COL32(222, 226, 236, 255), message);
+            ImGui::Dummy(ImVec2(width, height));
+        },
+        &open,
+        UI::Flag(UI::WindowFlag::NoTitleBar)
+            | UI::Flag(UI::WindowFlag::NoResize)
+            | UI::Flag(UI::WindowFlag::NoMove)
+            | UI::Flag(UI::WindowFlag::NoScrollbar)
+            | UI::Flag(UI::WindowFlag::NoBackground));
+}
+
 void DrawCapturePanel() {
     if (g_webViewId == WebView::DefaultInstance
-        || !WebView::IsVisible(g_webViewId)
-        || !WebView::UsesCaptureMode(g_webViewId)) {
+        || !WebView::IsVisible(g_webViewId)) {
         return;
     }
 
@@ -650,6 +686,13 @@ void DrawCapturePanel() {
     const float height = bounds.bottom - bounds.top;
     if (width <= 0.0f || height <= 0.0f) return;
     WebView::SetBounds(g_webViewId, bounds);
+
+    const WebView::State state = WebView::GetState(g_webViewId);
+    if (!state.initialized) {
+        DrawWebViewLoadingOverlay(bounds, state);
+        return;
+    }
+    if (!WebView::UsesCaptureMode(g_webViewId)) return;
 
     UI::SetNextWindowPosition({bounds.left, bounds.top}, true);
     UI::SetNextWindowSize({width, height}, true);

@@ -5,7 +5,52 @@
  */
 #include <stdinc.hpp>
 #include "loader.hpp"
+#include <fstream>
+#include <iterator>
+#include <map>
 using namespace modloader;
+
+namespace {
+// Read boolean entries from the XBase central config <game>\XBase\Library\config.json.
+// The schema is fixed and simple, so use a tiny scanner instead of adding a JSON dep.
+void ReadCentralConfigBools(const std::string& gamePath, std::map<std::string, bool>& out)
+{
+    std::ifstream file(gamePath + "XBase\\Library\\config.json");
+    if(!file) return;
+    std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    std::size_t i = 0;
+    while((i = text.find('"', i)) != std::string::npos)
+    {
+        const std::size_t keyBegin = i + 1;
+        const std::size_t keyEnd = text.find('"', keyBegin);
+        if(keyEnd == std::string::npos) break;
+        const std::string key = text.substr(keyBegin, keyEnd - keyBegin);
+        const std::size_t colon = text.find(':', keyEnd);
+        if(colon == std::string::npos) break;
+        std::size_t value = colon + 1;
+        while(value < text.size() && (text[value] == ' ' || text[value] == '\t'
+            || text[value] == '\r' || text[value] == '\n')) ++value;
+        if(text.compare(value, 4, "true") == 0) { out[key] = true; i = value + 4; }
+        else if(text.compare(value, 5, "false") == 0) { out[key] = false; i = value + 5; }
+        else i = keyEnd + 1;
+    }
+}
+
+// "gta3\\std.asi.dll" -> "std.asi" so it can match plugin switches in the config.
+std::string PluginLogicalName(const std::string& filepath)
+{
+    std::string name = filepath;
+    const std::size_t slash = name.find_last_of("\\/");
+    if(slash != std::string::npos) name = name.substr(slash + 1);
+    if(name.size() > 4)
+    {
+        std::string ext = name.substr(name.size() - 4);
+        for(char& c : ext) c = static_cast<char>(::tolower(static_cast<unsigned char>(c)));
+        if(ext == ".dll") name.resize(name.size() - 4);
+    }
+    return name;
+}
+} // namespace
 
 /*
  * Loader::LoadPlugins
@@ -17,6 +62,14 @@ void Loader::LoadPlugins()
     
     if(this->bEnablePlugins)
     {
+        std::map<std::string, bool> central;
+        ReadCentralConfigBools(this->gamePath, central);
+        if(central.count("enabled") && !central["enabled"])
+        {
+            Log("XBase Library/config.json: modloader.enabled=false, plugins skipped");
+            return;
+        }
+
         ::scoped_mldir xdir(this->pluginPath.c_str());
         
         // Read plugins priority
@@ -37,11 +90,19 @@ void Loader::LoadPlugins()
         }
                 
                 
-        // Iterate on each dll plugin and load it
-        FilesWalk("", "*.*", true, [this](FileWalkInfo& file)
+        // Iterate on each dll plugin and load it; central config can disable by plugin name
+        // (including prerequisite components bundled with a mod).
+        FilesWalk("", "*.*", true, [this, &central](FileWalkInfo& file)
         {
             if(!file.is_dir && !strcmp(file.filext, "dll", false))
-                LoadPlugin(file.filepath);
+            {
+                const std::string logical = PluginLogicalName(file.filepath);
+                auto it = central.find(logical);
+                if(it != central.end() && !it->second)
+                    Log("XBase config: plugin \"%s\" disabled, skipped", logical.c_str());
+                else
+                    LoadPlugin(file.filepath);
+            }
             return true;
         });
     }

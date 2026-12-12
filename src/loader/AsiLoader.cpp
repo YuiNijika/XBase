@@ -142,8 +142,10 @@ std::vector<std::wstring> CollectCandidates(
     // 3. UAL scripts / plugins，各一层子目录
     CollectFolder(game + L"scripts\\", kScriptsDepth, files);
     CollectFolder(game + L"plugins\\", kPluginsDepth, files);
-    // 4. 新增：XBase\Asis，一层子目录
+    // 4. XBase\Asis，一层子目录：XBase 自带/受控的 asi（含 XBaseModLoader.asi）只从这里加载
     CollectFolder(xbase + L"Asis\\", kAsisDepth, files);
+    // 5. 用户自定义 Mod / asi 一律走 XBase\Mods（由 XBaseModLoader 统一处理），
+    //    这里不扫描 Library / Mods，避免与 modloader 重复加载导致 std.asi 认不出调用者。
     // 5. XBase\Mods 不再由 XBase 加载器扫描 —— 交给 XBaseModLoader.asi（modloader）统一处理，
     //    避免与 modloader 的 std.asi 插件对同一批 .asi 重复加载。
 
@@ -159,17 +161,18 @@ std::vector<std::wstring> CollectCandidates(
     return unique;
 }
 
-// 加载器自身的日志。不依赖 XBase::Log 初始化，写到 <game>\XBase\Logs\XBaseLoader.log。
+// 加载器自身的日志。不依赖 XBase::Log 初始化，写到 <game>\XBase\Logs\Xbase\ASILoader.log。
 // 保证即使 Log 域尚未初始化也能留下加载痕迹，方便排查为什么某个 asi 没进来。
 class LoaderLog {
 public:
     explicit LoaderLog(const std::string& xbaseDirectory) {
-        const std::string logsDirectory = xbaseDirectory + "Logs\\";
+        const std::string logsDirectory = xbaseDirectory + "Logs\\Xbase\\";
+        XBase::Platform::EnsureDirectory(xbaseDirectory + "Logs\\");
         XBase::Platform::EnsureDirectory(logsDirectory);
-        stream_.open(Utf8ToWide(logsDirectory + "XBase_ASI_Loader.log"), std::ios::out | std::ios::trunc);
+        stream_.open(Utf8ToWide(logsDirectory + "ASILoader.log"), std::ios::out | std::ios::trunc);
     }
     void Write(const std::string& line) {
-        // 并入全局启动日志（带时间戳），同时保留独立的 XBase_ASI_Loader.log（也带时间戳）
+        // 并入全局启动日志（带时间戳），同时保留独立的 ASILoader.log（也带时间戳）
         XBase::Loader::BootLog(line.c_str());
         if (!stream_.is_open()) return;
         SYSTEMTIME st; GetLocalTime(&st);

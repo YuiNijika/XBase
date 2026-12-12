@@ -35,7 +35,11 @@ void Loader::OpenLog()
 void Loader::TruncateLog()
 {
     // Clears the ammount of bytes written...
-    auto path = this->modloaderPath + "modloader.log";
+    const std::string logsDirectory = this->gamePath + "XBase\\Logs\\Xbase\\";
+    CreateDirectoryA((this->gamePath + "XBase\\").c_str(), nullptr);
+    CreateDirectoryA((this->gamePath + "XBase\\Logs\\").c_str(), nullptr);
+    CreateDirectoryA(logsDirectory.c_str(), nullptr);
+    const auto path = logsDirectory + "ModLoader.log";
     numBytesInLog = 0;
     
     if(logfile == nullptr)

@@ -17,4 +17,8 @@ void GetDisplaySize(float& width, float& height);
 // 游戏自身记录的全屏状态，用于识别转换层伪装成窗口模式的独占全屏
 bool IsGameFullscreen();
 
+// 是否有外部组件（WindowedMode / Remix 等）接管了窗口过程。此时原生 HWND 覆盖层
+// 容易抢焦点导致游戏暂停，WebView 应改用抓帧回显（贴图）呈现。
+bool IsExternalWindowManagerActive();
+
 } // namespace XBase::Detail::Hooks

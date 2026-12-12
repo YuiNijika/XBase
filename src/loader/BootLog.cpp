@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -23,12 +24,13 @@ std::wstring BootLogPath() {
     if (slash == std::wstring::npos) return {};
     const std::wstring base = path.substr(0, slash + 1);
 
-    // 统一放到 <game>\XBase\Logs\XBase_Boot.log；这里不依赖 Platform，直接建目录。
+    // 统一放到 <game>\XBase\Logs\Xbase\Boot.log；这里不依赖 Platform，直接建目录。
     const std::wstring xbaseDir = base + L"XBase";
-    const std::wstring logsDir = xbaseDir + L"\\Logs";
+    const std::wstring logsDir = xbaseDir + L"\\Logs\\Xbase";
     CreateDirectoryW(xbaseDir.c_str(), nullptr);
+    CreateDirectoryW((xbaseDir + L"\\Logs").c_str(), nullptr);
     CreateDirectoryW(logsDir.c_str(), nullptr);
-    return logsDir + L"\\XBase_Boot.log";
+    return logsDir + L"\\Boot.log";
 }
 
 // 仅追加写一行（不持锁），崩溃处理器也安全调用，避免在崩溃线程里抢锁死锁。
@@ -164,8 +166,9 @@ std::string FrameLine(const std::string& ts, int idx, uintptr_t addr, const char
         offset = static_cast<unsigned>(addr - reinterpret_cast<uintptr_t>(mod));
     }
     const std::string symbol = modulePath[0] ? ResolveSymbol(modulePath, offset) : std::string();
+    // 崩溃处理器里不能用无边界格式化，符号名长度不可控
     char buf[640];
-    wsprintfA(buf, "[%s] [XBase.boot] %s#%02d 0x%08X %s+0x%X%s%s\r\n", ts.c_str(), tag, idx,
+    std::snprintf(buf, sizeof(buf), "[%s] [XBase.boot] %s#%02d 0x%08X %s+0x%X%s%s\r\n", ts.c_str(), tag, idx,
               static_cast<unsigned>(addr), moduleName, offset,
               symbol.empty() ? "" : " ", symbol.c_str());
     return std::string(buf);
@@ -184,7 +187,7 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep) {
         ctx = ep->ContextRecord;
     }
     char hdr[220];
-    wsprintfA(hdr, "[%s] [XBase.boot] !!! CRASH code=0x%08X\r\n", ts.c_str(), code);
+    std::snprintf(hdr, sizeof(hdr), "[%s] [XBase.boot] !!! CRASH code=0x%08X\r\n", ts.c_str(), code);
     RawAppend(hdr, false);
     RawAppend(FrameLine(ts, 0, reinterpret_cast<uintptr_t>(addr), "  crash "), false);
 

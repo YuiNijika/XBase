@@ -21,10 +21,11 @@ void WriteBoot(const char* message) {
     if (slash == std::wstring::npos) return;
     const std::wstring base = path.substr(0, slash + 1);
     const std::wstring xbaseDir = base + L"XBase";
-    const std::wstring logsDir = xbaseDir + L"\\Logs";
+    const std::wstring logsDir = xbaseDir + L"\\Logs\\Xbase";
     CreateDirectoryW(xbaseDir.c_str(), nullptr);
+    CreateDirectoryW((xbaseDir + L"\\Logs").c_str(), nullptr);
     CreateDirectoryW(logsDir.c_str(), nullptr);
-    const std::wstring file = logsDir + L"\\XBase_Boot.log";
+    const std::wstring file = logsDir + L"\\Boot.log";
     HANDLE h = CreateFileW(file.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return;

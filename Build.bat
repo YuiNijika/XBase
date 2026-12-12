@@ -231,6 +231,12 @@ if /i "%CONFIG%"=="Release" (
         echo [Error] build\bin\%CONFIG%\XBase\Library\XBase.dll was not produced.
         goto fail
     )
+    rem 多文件宿主仍按游戏名查找 XBaseVC.dll；它必须与当前单文件 VC runtime 同源。
+    copy /Y "build\bin\%CONFIG%\XBase\Library\XBase.dll" "build\bin\%CONFIG%\XBase\Library\XBaseVC.dll" >nul
+    if errorlevel 1 (
+        echo [Error] Failed to stage XBaseVC.dll compatibility alias.
+        goto fail
+    )
     if not exist "build\bin\%CONFIG%\XBase\Library\dinput8.dll" (
         echo [Error] build\bin\%CONFIG%\XBase\Library\dinput8.dll auto-load shim was not produced.
         goto fail
@@ -521,8 +527,12 @@ rem ============================================================
 :stage_modloader
 set "MPKG=%~1"
 if not exist "modloader\bin\XBaseModLoader.asi" exit /b 0
+rem XBaseModLoader.asi 必须留在 Asis：挪到 Library 会让 modloader 的 std.asi 认不出调用者 ASI 而崩溃
 if not exist "%MPKG%\XBase\Asis" mkdir "%MPKG%\XBase\Asis"
 copy /Y "modloader\bin\XBaseModLoader.asi" "%MPKG%\XBase\Asis\XBaseModLoader.asi" >nul
+rem 中央配置：首次投放默认模板到 Library，之后保留用户编辑
+if not exist "%MPKG%\XBase\Library" mkdir "%MPKG%\XBase\Library"
+if not exist "%MPKG%\XBase\Library\config.json" if exist "resources\library.config.json" copy /Y "resources\library.config.json" "%MPKG%\XBase\Library\config.json" >nul
 if not exist "%MPKG%\XBase\Mods\.data\plugins\gta3" mkdir "%MPKG%\XBase\Mods\.data\plugins\gta3"
 copy /Y "modloader\bin\plugins\gta3\*.dll" "%MPKG%\XBase\Mods\.data\plugins\gta3\" >nul
 copy /Y "modloader\doc\config\*.0" "%MPKG%\XBase\Mods\.data\" >nul 2>nul

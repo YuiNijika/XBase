@@ -1,0 +1,24 @@
+{
+  "_note": "XBase 库配置文件。避免文件被覆盖，请不要直接修改此文件。请使用 XBase Launcher 配置编辑器进行修改。",
+  "schema": "xbase-library-config/v1",
+  "asiLoader": {
+    "loadLibraryAsis": true,
+    "extraSearchPaths": []
+  },
+  "modloader": {
+    "enabled": true,
+    "modsRoot": "XBase\\Mods",
+    "dataRoot": "XBase\\Mods\\.data",
+    "profile": "Default",
+    "priorityLimit": 100,
+    "ignoreMods": ["_ignore"],
+    "includeMods": [],
+    "plugins": {
+      "std.asi": true,
+      "std.data": true,
+      "std.stream": true,
+      "std.text": true,
+      "std.txd": true
+    }
+  }
+}

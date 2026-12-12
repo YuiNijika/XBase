@@ -27,20 +27,21 @@ XBase 有三种交付形态，按使用方式区分：
 | --- | --- | --- |
 | 静态库 | `XBaseSA.lib` / `XBaseVC.lib` / `XBaseIII.lib` | 宿主直接链接（如 XMenu） |
 | 共享运行时（多文件） | `XBase{SA,VC,III}.dll` + asi 入口库 | mod 经 `xbaseGetRuntime` 函数表接入 |
-| 单文件前置（进行中） | `XBase.dll` | 注入进程，内置 ASI 加载器 + 补丁 |
+| 单文件前置 | `XBase.dll` | 注入进程，内置 ASI 加载器 + SilentPatch（VC/III） |
 
 三类共用同一套 `include/XBase` 与领域实现，区别只在装载方式。
 
-### 单文件 XBase.dll（VC / III 已提供，SA 单文件化中）
+### 单文件 XBase.dll（VC / III / SA）
 
-目标：前置组件只装一个 `XBase.dll`，不再分别安装 Ultimate-ASI-Loader、SilentPatch 等。
+目标：前置组件只装一个 XBase 运行时入口，并由 XBase 统一承载 ASI 加载和版本补丁。
 
-- 产物：`build/bin/Release/XBase/Library/XBase.dll`。同时导出 `xbaseGetRuntime`（ABI），并内置 ASI 加载器与 SilentPatch。
-- 加载：随包提供 1 KB 的 `dinput8.dll` 加载桩。游戏按导入名加载它，桩把 `DirectInput8Create` 转发到系统 dinput8，并在导入解析阶段加载同目录的 `XBase.dll`。双击启动即可，无需注入器。
-- 内置补丁：SilentPatch（VC）。
-- 直丢包：`Build.bat Release` 产出 `build/bin/Release/XBase-VC/`，把其中内容覆盖进游戏根目录即可。
+- VC / III 产物：`XBase.dll` + `dinput8.dll` 加载桩；XBase.dll 内置 SilentPatch 与 ASI 加载器。
+- SA 产物：`XBase.dll` + `vorbisFile.dll` 加载桩；XBase.dll 内置 ASI 加载器，SilentPatch SA 仍未接入。
+- 加载时机兼容 Ultimate ASI Loader：XBase 在入口阶段只安装游戏 EXE 的启动 API 触发器，等游戏线程首次进入 `GetStartupInfo*` / `GetModuleHandle*` / `GetProcAddress` 后，再恢复导入表并加载 ASI。触发器不可用时才回退到 worker 加载。
+- ASI 加载日志：`XBase\\Logs\\XBase_ASI_Loader.log`；启动和崩溃日志：`XBase\\Logs\\XBase_Boot.log`。
+- 直丢包：`Build.bat Release --no-pause` 产出 `build/bin/Release/XBase-VC/`、`XBase-III/`、`XBase-SA/`，按游戏把对应目录内容覆盖进游戏根目录。
 
-进度：VC 与 III 已单文件化（内置 SilentPatch + ASI 加载器 + `dinput8.dll` 桩）；SA 已单文件化（内置 ASI 加载器 + `dinput8.dll` 桩），SilentPatch SA 因依赖 libFLAC 暂未接入，接好后行为与 VC/III 一致。LimitAdjuster、classic-axis、modloader 尚未合并。
+VC / III / SA 都已具备单文件前置形态；modloader 通过 `XBaseModLoader.asi` 接入 `XBase\\Mods` 资源目录，避免 XBase 内置扫描器与 ModLoader 重复加载同一批 ASI。
 
 ### ASI 加载目录（单文件形态）
 
@@ -50,16 +51,17 @@ XBase 有三种交付形态，按使用方式区分：
 | :-: | --- | --- |
 | 1 | `XBase.dll` 所在目录 | 否 |
 | 2 | `<游戏根目录>\` | 否 |
-| 3 | `<游戏根目录>\scripts\` | 1 层子目录 |
-| 4 | `<游戏根目录>\plugins\` | 1 层子目录 |
-| 5 | `<游戏根目录>\XBase\Asis\` | 1 层子目录 |
-| 6 | `<游戏根目录>\XBase\Mods\<mod>\` | 每个 mod 子目录向下 3 层 |
+| 3 | `<游戏根目录>\scripts\` | 递归扫描 |
+| 4 | `<游戏根目录>\plugins\` | 递归扫描 |
+| 5 | `<游戏根目录>\XBase\Asis\` | 递归扫描 |
 
 - 只认 `*.asi`（大小写不敏感，排除 `*.asix`）。
 - 跳过 junction / symlink，避免目录环。
 - 加载前把工作目录切到该 asi 所在目录，全部加载后恢复。
 - 已加载（同全路径）跳过。
-- 日志写入 `<游戏根目录>\XBase\Logs\XBase_ASI_Loader.log`，逐行记录 `OK / SKIP / FAIL(err)`。
+- `XBase\\Mods` 不由内置扫描器处理，由 `XBaseModLoader.asi` 交给 ModLoader 统一扫描，避免重复加载。
+- 加载时机遵循 UAL 兼容模型：优先由游戏线程启动 API 触发，不能安装触发器时才使用 worker fallback。
+- 日志写入 `<游戏根目录>\\XBase\\Logs\\XBase_ASI_Loader.log`，逐行记录 `OK / SKIP / FAIL(err)`。
 
 ## 前置条件
 
@@ -123,11 +125,16 @@ build/bin/Release/XBase-VC/                      VC 直丢包
   XBase.dll                 ← 与 gta-vc.exe 同级
   dinput8.dll               ← 自动加载桩：转发 dinput8 + 加载 XBase.dll
   XBase\
-    Library\panel\          ← 通用面板前端
-    Library\WebView2Loader.dll
-    Asis\                   ← 放 .asi
-    Mods\<mod>\             ← 每个 mod 一个子目录，其内 .asi 会被加载
+    Library\                ← 公用二进制与中央配置
+      config.json           ← XBase 库配置（用 XBase Launcher 配置编辑器改，勿手改）
+      WebView2Loader.dll
+      panel\                ← 通用面板前端
+      symbols\              ← 游戏函数符号，供崩溃栈解析
+    Asis\                   ← XBase 自带/受控 asi（含 XBaseModLoader.asi），内置加载器加载
+    Mods\<mod>\             ← 用户自定义 Mod / asi / 数据，交由 XBaseModLoader(modloader) 加载
 ```
+
+> ASI 加载职责单一化：**自带 asi 走 `Asis`，自定义 Mod/asi 走 `Mods`**。两套加载链互不重叠，避免同一批 asi 被重复加载导致 modloader 的 `std.asi` 认不出“调用者 ASI”。
 
 双击 `gta-vc.exe` 启动即可，不需要注入器。若已有别的东西占用 `dinput8.dll`，需要串联而不是覆盖。
 
@@ -137,15 +144,16 @@ build/bin/Release/XBase-VC/                      VC 直丢包
 <游戏根目录>\
   XBase.dll                 ← VC 单文件运行时（注入）
   XBase\
-    Library\                ← 公用二进制
+    Library\                ← 公用二进制与中央配置
       XBase.dll             ← 单文件形态（VC）
       XBaseSA.dll / XBaseIII.dll  ← 多文件形态（SA / III）
+      config.json           ← 中央库配置（modloader 等；Launcher 编辑器维护）
       WebView2Loader.dll
       panel\                ← 通用面板前端
       symbols\              ← 游戏函数符号，供崩溃栈解析
-    Asis\                   ← 单文件加载器扫描的 asi（1 层子目录）
+    Asis\                   ← XBase 自带/受控 asi（含 XBaseModLoader.asi）
     Mods\
-      <mod>\                ← 该模组自己的 payload、数据、asi（asi 会被加载器递归扫描）
+      <mod>\                ← 用户自定义 Mod 的 payload、数据、asi（由 modloader 处理）
         package.json
         config.json
     Logs\                   ← 结构化日志
@@ -238,8 +246,63 @@ XBase 用 `/MT`，跨模块传 `std::string` / `std::function` / `std::vector` �
 | 数据目录名带版本后缀 | 没导出 `XBasePayloadBaseName`，被按文件名推导 |
 | 只链入口库的宿主 LNK2019 | `Bootstrap.cpp` 引了新 controller，补 `ENTRY_SUPPORT_SOURCES` |
 | 面板打不开 | `XBase\Library\panel\index.html` 是否存在，机器是否有 WebView2 运行时 |
+| 面板打开后短暂空白 | WebView2 是异步创建的；面板会在 ImGui 层显示“XBase WebView2 正在初始化中”，检查 `XBase.log` 是否出现控制器就绪或初始化失败 |
+| 多个 ASI 启动只剩进程 | 确认没有第二套 ASI Loader；检查 `XBase_ASI_Loader.log` 是否出现启动 API 触发，加载失败时再逐个隔离 ASI |
+| `std.asi: translator.SetupASI failed to identify caller ASI!` 或启动即崩 | `XBaseModLoader.asi` 被放进了 `Library`（放这里必崩）；必须放 `Asis`，并保证 asi 只走一条加载链（自带→Asis，自定义→Mods） |
+| VC 下 WebView2 原生面板空白（能交互区却没有画面） | 运行环境是 `d3d8to9` 时原生 HWND 叠层常被交换链盖住、DWM 不合成；XBase 自动回退抓帧回显。要原生网页请在真 d3d9 代理（如 RTX Remix）环境运行 |
+| 打开面板先闪旧样式 / 需等一会才正常 | WebView2 冷启动首帧未按面板尺寸重排；XBase 打开时丢弃旧帧并强制重抓，通常很快恢复 |
 
 日志统一在 `XBase\Logs\`：框架日志为 `XBase.log`，模组日志在 `XBase\Logs\Mods\<模组名>\debug.log`，ASI 加载器日志为 `XBase\Logs\XBase_ASI_Loader.log`，启动崩溃排查日志为 `XBase\Logs\XBase_Boot.log`。`Log::InitForMod(name, filePath)` 传 `filePath` 可自定义输出文件；`Platform::ModLogDirectory(name)` 返回该模组日志目录。
+
+## 配置（`XBase\Library\config.json`）
+
+统一库配置，目标是用它替代逐项修改 `XBase\Mods\.data`。首次部署由构建投放模板，**请使用 XBase Launcher 配置编辑器修改，不要直接手改**（避免被覆盖）。
+
+```json
+{
+  "schema": "xbase-library-config/v1",
+  "asiLoader": { "loadLibraryAsis": true, "extraSearchPaths": [] },
+  "modloader": {
+    "enabled": true,
+    "modsRoot": "XBase\\Mods",
+    "dataRoot": "XBase\\Mods\\.data",
+    "profile": "Default",
+    "priorityLimit": 100,
+    "ignoreMods": ["_ignore"],
+    "includeMods": [],
+    "plugins": {
+      "std.asi": true, "std.data": true, "std.stream": true,
+      "std.text": true, "std.txd": true
+    }
+  }
+}
+```
+
+- `modloader.enabled=false`：整组 modloader 插件不加载（用于排除 mod 冲突、排查启动问题）。
+- `modloader.plugins.<name>`：按插件名开关，含 mod 自带的前置组件（如 `std.asi`/`std.data`），`false` 即跳过该 dll 插件。
+- 界面 / 窗口模式 / 热键等**属于各模组自身配置**（如 XMenu 的 `config.json`），不放进库配置。
+- 现状：`modloader.enabled` 与 `modloader.plugins.*` 已生效；`profile / priorityLimit / ignoreMods / includeMods` 暂仍从 `XBase\Mods\modloader.ini` 读取（后续接入中央配置）。
+
+## 开源引用与致谢
+
+本项目站在这些开源项目之上（致敬原作者，遵循各自许可证）：
+
+| 项目 | 用途 |
+| --- | --- |
+| [kiero](https://github.com/Rebzzel/kiero) | D3D9 vtable 挂钩辅助 |
+| [MinHook](https://github.com/TsudaKageyu/minhook) | x86 inline hook 引擎 |
+| [Dear ImGui](https://github.com/ocornut/imgui) | 即时渲染原生界面 |
+| [Microsoft WebView2](https://learn.microsoft.com/microsoft-edge/webview2/) | 网页 UI 运行容器 |
+| [plugin-sdk](https://github.com/DK22Pac/plugin-sdk) | GTA SA/VC/III 插件开发 SDK |
+| [ModLoader](https://github.com/thelink2012/modloader) | `XBaseModLoader.asi` 基础（含 injector / cereal / boost 等依赖） |
+| [injector](https://github.com/thelink2012/injector) | 运行期打补丁 |
+| [stb_image](https://github.com/nothings/stb) | 图像解码（抓帧回显纹理） |
+| [SilentPatch](https://github.com/CookiePLMonster/SilentPatch) | VC/III 兼容补丁（SA 待接 libFLAC） |
+| [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) | 加载时机兼容参考 |
+| [d3d8to9](https://github.com/crosire/d3d8to9) | VC 的 d3d8→d3d9 转换（运行环境） |
+| [Premake 5](https://premake.github.io/) | 构建工程生成 |
+
+如有遗漏或需调整署名，以各依赖仓库的 LICENSE 为准。
 
 ## 文档
 
