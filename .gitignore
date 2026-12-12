@@ -17,3 +17,6 @@ symbols/
 *.pdb
 victory.exe
 XMenuVI.dll
+modloader/bin/
+modloader/build_temp/
+modloader/release/

@@ -10,6 +10,7 @@ namespace {
 
 HMODULE g_realDInput8 = nullptr;
 
+
 // 崩溃安全的启动日志：追加写 <game>\XBase_boot.log，与 XBase 侧共用同一文件。
 void WriteBoot(const char* message) {
     wchar_t exe[MAX_PATH]{};

@@ -7,4 +7,7 @@ namespace XBase::Loader {
 
 void BootLog(const char* message);
 
+// 安装进程级未处理异常过滤器：崩溃时把异常码/地址/出错模块写进全局日志。
+void InstallCrashHandler();
+
 } // namespace XBase::Loader

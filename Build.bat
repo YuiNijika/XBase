@@ -214,6 +214,10 @@ if /i "%CONFIG%"=="Release" (
         goto fail
     )
 
+    rem shim 不需要导入库/导出文件，清掉（含历史遗留），保持 XBase-SA 产物干净
+    del /Q "build\bin\%CONFIG%\XBase-SA\vorbisFile.lib" "build\bin\%CONFIG%\XBase-SA\vorbisFile.exp" >nul 2>nul
+    del /Q "build\bin\%CONFIG%\XBase\Library\dinput8.lib" "build\bin\%CONFIG%\XBase\Library\dinput8.exp" >nul 2>nul
+
     if not exist "build\bin\%CONFIG%\XBase-SA\XBase.dll" (
         echo [Error] build\bin\%CONFIG%\XBase-SA\XBase.dll was not produced.
         goto fail
@@ -237,6 +241,8 @@ if /i "%CONFIG%"=="Release" (
         goto fail
     )
 
+    call :build_modloader
+    if errorlevel 1 goto fail
 
     call :stage_sdk "..\XMenu"
     call :stage_sdk "..\III.VC.SA.WebView2"
@@ -410,6 +416,7 @@ if exist "%LIB%\symbols\gta-vc.exe.sym" (
 >>"%PKG%\README.txt" echo Built-in: SilentPatch (VC) and an Ultimate-ASI-Loader compatible plugin loader.
 >>"%PKG%\README.txt" echo ASI search order: loader dir, game root, scripts\, plugins\, XBase\Asis\, XBase\Mods\^<mod^>.
 
+call :stage_modloader "%PKG%"
 echo [Info] Assembled drop-in package: %PKG%
 exit /b 0
 
@@ -441,6 +448,7 @@ if exist "%LIB%\symbols\gta3.exe.sym" (
 >>"%PKG%\README.txt" echo   1. Copy everything in this folder into your GTA III folder, next to gta3.exe.
 >>"%PKG%\README.txt" echo   2. Launch the game normally; dinput8.dll shim loads XBase.dll.
 >>"%PKG%\README.txt" echo   3. Built-in SilentPatch III + ASI loader. Only one dinput8.dll may sit in the folder.
+call :stage_modloader "%PKG%"
 echo [Info] Assembled III drop-in package: %PKG%
 exit /b 0
 
@@ -471,7 +479,55 @@ if exist "%LIB%\symbols\gta_sa.exe.sym" (
 >>"%PKG%\README.txt" echo      This shim forwards all Ogg ov_* calls to vorbisHooked.dll.
 >>"%PKG%\README.txt" echo   2. Copy vorbisFile.dll (this shim) and XBase.dll next to gta_sa.exe.
 >>"%PKG%\README.txt" echo   3. Do NOT keep another ASI loader (Ultimate/Silent). dinput8.dll is untouched.
+call :stage_modloader "%PKG%"
 echo [Info] Assembled SA drop-in package: %PKG%
+exit /b 0
+
+rem ============================================================
+rem Build the XBase edition of Mod Loader: XBaseModLoader.asi + std.* plugins.
+rem Source lives in .\modloader (vendored). Output: modloader\bin.
+rem ============================================================
+:build_modloader
+if not exist "modloader\premake5.lua" (
+    echo [Warning] modloader source not found; skip XBaseModLoader build.
+    exit /b 0
+)
+echo Building XBaseModLoader...
+pushd "modloader"
+"!PREMAKE_EXE!" vs2022 >nul
+if errorlevel 1 (
+    echo [Error] XBaseModLoader project generation failed.
+    popd
+    exit /b 1
+)
+"!MSBUILD_EXE!" "build\modloader.sln" /m /t:build_gta3 /p:Configuration=%CONFIG% /p:Platform=Win32 /p:PlatformToolset=%PLATFORM_TOOLSET% /verbosity:minimal
+if errorlevel 1 (
+    echo [Error] XBaseModLoader build failed.
+    popd
+    exit /b 1
+)
+popd
+if not exist "modloader\bin\XBaseModLoader.asi" (
+    echo [Error] modloader\bin\XBaseModLoader.asi was not produced.
+    exit /b 1
+)
+echo [Info] Built XBaseModLoader.asi
+exit /b 0
+
+rem ============================================================
+rem Stage XBaseModLoader.asi + plugins into a drop-in package.
+rem %1 = package root.  Mods root is <pkg>\XBase\Mods (that's what XBaseModLoader scans).
+rem ============================================================
+:stage_modloader
+set "MPKG=%~1"
+if not exist "modloader\bin\XBaseModLoader.asi" exit /b 0
+if not exist "%MPKG%\XBase\Asis" mkdir "%MPKG%\XBase\Asis"
+copy /Y "modloader\bin\XBaseModLoader.asi" "%MPKG%\XBase\Asis\XBaseModLoader.asi" >nul
+if not exist "%MPKG%\XBase\Mods\.data\plugins\gta3" mkdir "%MPKG%\XBase\Mods\.data\plugins\gta3"
+copy /Y "modloader\bin\plugins\gta3\*.dll" "%MPKG%\XBase\Mods\.data\plugins\gta3\" >nul
+copy /Y "modloader\doc\config\*.0" "%MPKG%\XBase\Mods\.data\" >nul 2>nul
+if exist "modloader\LICENSE" copy /Y "modloader\LICENSE" "%MPKG%\XBase\Mods\.data\" >nul
+echo [Info] Staged XBaseModLoader into %MPKG%
 exit /b 0
 
 :find_premake

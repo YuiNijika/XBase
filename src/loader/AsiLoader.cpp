@@ -1,4 +1,5 @@
 #include "AsiLoader.h"
+#include "BootLog.h"
 
 #include <XBase/Platform.h>
 
@@ -143,24 +144,8 @@ std::vector<std::wstring> CollectCandidates(
     CollectFolder(game + L"plugins\\", kPluginsDepth, files);
     // 4. 新增：XBase\Asis，一层子目录
     CollectFolder(xbase + L"Asis\\", kAsisDepth, files);
-    // 5. 新增：XBase\Mods\<mod>\**，每个 mod 子目录向下 kModsDepth 层
-    {
-        std::vector<std::wstring> modFolders;
-        WIN32_FIND_DATAW entry{};
-        HANDLE dirs = FindFirstFileW((xbase + L"Mods\\*").c_str(), &entry);
-        if (dirs != INVALID_HANDLE_VALUE) {
-            do {
-                if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-                if (IsDotDir(entry.cFileName)) continue;
-                if (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
-                modFolders.push_back(xbase + L"Mods\\" + entry.cFileName + L"\\");
-            } while (FindNextFileW(dirs, &entry));
-            FindClose(dirs);
-        }
-        for (const std::wstring& mod : modFolders) {
-            CollectFolder(mod, kModsDepth, files);
-        }
-    }
+    // 5. XBase\Mods 不再由 XBase 加载器扫描 —— 交给 XBaseModLoader.asi（modloader）统一处理，
+    //    避免与 modloader 的 std.asi 插件对同一批 .asi 重复加载。
 
     // 大小写不敏感去重，保留首次出现的路径
     std::vector<std::wstring> unique;
@@ -184,8 +169,14 @@ public:
         stream_.open(Utf8ToWide(logsDirectory + "XBase_ASI_Loader.log"), std::ios::out | std::ios::trunc);
     }
     void Write(const std::string& line) {
+        // 并入全局启动日志（带时间戳），同时保留独立的 XBase_ASI_Loader.log（也带时间戳）
+        XBase::Loader::BootLog(line.c_str());
         if (!stream_.is_open()) return;
-        stream_ << line << '\n';
+        SYSTEMTIME st; GetLocalTime(&st);
+        char ts[48];
+        wsprintfA(ts, "[%04d-%02d-%02d %02d:%02d:%02d.%03d] ", st.wYear, st.wMonth, st.wDay,
+                  st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+        stream_ << ts << line << '\n';
         stream_.flush();
     }
 
@@ -194,6 +185,152 @@ private:
 };
 
 } // namespace
+
+namespace {
+
+struct StartupSlot {
+    void** slot = nullptr;
+    void* original = nullptr;
+};
+
+std::mutex g_startupMutex;
+std::vector<StartupSlot> g_startupSlots;
+volatile LONG g_startupTriggered = 0;
+bool g_startupPrepared = false;
+
+bool IsKernel32Import(const char* name) {
+    if (!name) return false;
+    return _stricmp(name, "kernel32.dll") == 0 ||
+           _stricmp(name, "kernelbase.dll") == 0 ||
+           _strnicmp(name, "api-ms-win-", 11) == 0;
+}
+
+void RestoreStartupSlots() {
+    for (const StartupSlot& entry : g_startupSlots) {
+        if (!entry.slot || !entry.original) continue;
+        DWORD protection = 0;
+        if (VirtualProtect(entry.slot, sizeof(void*), PAGE_READWRITE, &protection)) {
+            *entry.slot = entry.original;
+            DWORD ignored = 0;
+            VirtualProtect(entry.slot, sizeof(void*), protection, &ignored);
+        }
+    }
+    g_startupSlots.clear();
+}
+
+void WINAPI StartupGetStartupInfoA(LPSTARTUPINFOA info);
+void WINAPI StartupGetStartupInfoW(LPSTARTUPINFOW info);
+HMODULE WINAPI StartupGetModuleHandleA(LPCSTR name);
+HMODULE WINAPI StartupGetModuleHandleW(LPCWSTR name);
+FARPROC WINAPI StartupGetProcAddress(HMODULE module, LPCSTR name);
+
+void TriggerInstall() {
+    if (InterlockedCompareExchange(&g_startupTriggered, 1, 0) != 0) return;
+    RestoreStartupSlots();
+    BootLog("asi load: startup API trigger fired (game thread)");
+    Install();
+}
+
+void WINAPI StartupGetStartupInfoA(LPSTARTUPINFOA info) {
+    TriggerInstall();
+    GetStartupInfoA(info);
+}
+
+void WINAPI StartupGetStartupInfoW(LPSTARTUPINFOW info) {
+    TriggerInstall();
+    GetStartupInfoW(info);
+}
+
+HMODULE WINAPI StartupGetModuleHandleA(LPCSTR name) {
+    TriggerInstall();
+    return GetModuleHandleA(name);
+}
+
+HMODULE WINAPI StartupGetModuleHandleW(LPCWSTR name) {
+    TriggerInstall();
+    return GetModuleHandleW(name);
+}
+
+FARPROC WINAPI StartupGetProcAddress(HMODULE module, LPCSTR name) {
+    TriggerInstall();
+    return GetProcAddress(module, name);
+}
+
+template <typename Function>
+void PatchImport(void** slot, Function replacement) {
+    if (!slot || *slot == reinterpret_cast<void*>(replacement)) return;
+    DWORD protection = 0;
+    if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &protection)) return;
+    g_startupSlots.push_back({slot, *slot});
+    *slot = reinterpret_cast<void*>(replacement);
+    DWORD ignored = 0;
+    VirtualProtect(slot, sizeof(void*), protection, &ignored);
+}
+
+bool PatchStartupImport(const char* name, void** slot) {
+    if (_stricmp(name, "GetStartupInfoA") == 0) {
+        PatchImport(slot, &StartupGetStartupInfoA);
+        return true;
+    }
+    if (_stricmp(name, "GetStartupInfoW") == 0) {
+        PatchImport(slot, &StartupGetStartupInfoW);
+        return true;
+    }
+    if (_stricmp(name, "GetModuleHandleA") == 0) {
+        PatchImport(slot, &StartupGetModuleHandleA);
+        return true;
+    }
+    if (_stricmp(name, "GetModuleHandleW") == 0) {
+        PatchImport(slot, &StartupGetModuleHandleW);
+        return true;
+    }
+    if (_stricmp(name, "GetProcAddress") == 0) {
+        PatchImport(slot, &StartupGetProcAddress);
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
+bool PrepareStartupTrigger() {
+    std::lock_guard<std::mutex> lock(g_startupMutex);
+    if (g_startupPrepared) return !g_startupSlots.empty();
+    g_startupPrepared = true;
+
+    const HMODULE exe = GetModuleHandleW(nullptr);
+    if (!exe) return false;
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(exe);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
+        reinterpret_cast<const BYTE*>(exe) + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
+    const IMAGE_DATA_DIRECTORY& imports = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!imports.VirtualAddress) return false;
+
+    auto* descriptor = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(
+        reinterpret_cast<BYTE*>(exe) + imports.VirtualAddress);
+    for (; descriptor->Name != 0; ++descriptor) {
+        const char* dll = reinterpret_cast<const char*>(reinterpret_cast<BYTE*>(exe) + descriptor->Name);
+        if (!IsKernel32Import(dll)) continue;
+        auto* names = reinterpret_cast<IMAGE_THUNK_DATA*>(reinterpret_cast<BYTE*>(exe) +
+            (descriptor->OriginalFirstThunk ? descriptor->OriginalFirstThunk : descriptor->FirstThunk));
+        auto* slots = reinterpret_cast<IMAGE_THUNK_DATA*>(reinterpret_cast<BYTE*>(exe) + descriptor->FirstThunk);
+        for (; names->u1.AddressOfData != 0; ++names, ++slots) {
+            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
+            auto* import = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(reinterpret_cast<BYTE*>(exe) + names->u1.AddressOfData);
+            PatchStartupImport(reinterpret_cast<const char*>(import->Name),
+                reinterpret_cast<void**>(&slots->u1.Function));
+        }
+    }
+
+    if (g_startupSlots.empty()) {
+        BootLog("asi load: no startup import trigger found");
+        return false;
+    }
+    BootLog("asi load: startup import trigger installed");
+    return true;
+}
 
 void Install() {
     std::lock_guard<std::mutex> lock(g_mutex);

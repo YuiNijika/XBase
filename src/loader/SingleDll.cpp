@@ -9,6 +9,7 @@
 
 #include <string>
 
+
 #if defined(XBASE_BACKEND_VC)
 extern "C" void SilentPatchVC_Install();
 #elif defined(XBASE_BACKEND_III)
@@ -19,6 +20,13 @@ extern "C" void SilentPatchSA_Install();
 
 
 namespace {
+
+DWORD WINAPI AsiLoadFallbackThread(LPVOID) {
+    XBase::Loader::BootLog("asi load: begin (fallback worker)");
+    XBase::Loader::Install();
+    XBase::Loader::BootLog("asi load: done (fallback worker)");
+    return 0;
+}
 
 // <game>\XBase_no_silentpatch.txt 存在时跳过补丁，用于隔离“是否 SilentPatch 导致崩溃”。
 bool SilentPatchDisabledByFlag() {
@@ -32,12 +40,6 @@ bool SilentPatchDisabledByFlag() {
     return GetFileAttributesW(flag.c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
-DWORD WINAPI LoaderThread(LPVOID) {
-    XBase::Loader::BootLog("loader thread: start");
-    XBase::Loader::Install();
-    XBase::Loader::BootLog("loader thread: done");
-    return 0;
-}
 
 } // namespace
 
@@ -45,6 +47,7 @@ namespace XBase::Loader {
 
 void SingleDllAttach(void* module) {
     (void)module;
+    InstallCrashHandler();
     BootLog("DllMain: single-dll attach; checking SilentPatch");
 
 #if defined(XBASE_SILENTPATCH)
@@ -71,9 +74,11 @@ void SingleDllAttach(void* module) {
     BootLog("SilentPatch: not linked for this target");
 #endif
 
-    BootLog("asi load: begin (main thread synchronous)");
-    XBase::Loader::Install();
-    BootLog("asi load: done");
+    if (!XBase::Loader::PrepareStartupTrigger()) {
+        BootLog("asi load: startup trigger unavailable; loading from worker fallback");
+        HANDLE loadThread = CreateThread(nullptr, 0, AsiLoadFallbackThread, nullptr, 0, nullptr);
+        if (loadThread) CloseHandle(loadThread);
+    }
 }
 
 void SingleDllDetach() {

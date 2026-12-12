@@ -610,6 +610,8 @@ project "XBaseDInputShim"
     targetname "dinput8"
     targetextension ".dll"
     targetdir "build/bin/%{cfg.buildcfg}/XBase/Library"
+    flags { "NoImportLib" }
+    implibdir "build/implib/%{cfg.buildcfg}"
     files { "src/shim/dinput8_shim.cpp", "src/shim/dinput8.def" }
     defines { "WIN32_LEAN_AND_MEAN", "NOMINMAX" }
     filter "configurations:Debug"
@@ -628,6 +630,8 @@ project "XBaseVorbisShim"
     targetname "vorbisFile"
     targetextension ".dll"
     targetdir "build/bin/%{cfg.buildcfg}/XBase-SA"
+    flags { "NoImportLib" }
+    implibdir "build/implib/%{cfg.buildcfg}"
     files { "src/shim/vorbisfile_shim.cpp" }
     defines { "WIN32_LEAN_AND_MEAN", "NOMINMAX" }
     filter "configurations:Debug"

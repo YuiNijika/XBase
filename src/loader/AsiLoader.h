@@ -14,6 +14,10 @@
 // 路径大小写不敏感去重；加载前把工作目录切到该 asi 所在目录，便于插件读取同目录资源。
 namespace XBase::Loader {
 
+// 在游戏 EXE 的 kernel32 导入表上安装一次性启动触发器。
+// 触发器命中后才在游戏线程执行 Install，避免在 DllMain 或独立 worker 中提前加载 ASI。
+bool PrepareStartupTrigger();
+
 // 扫描上述目录并逐个加载 asi。可重复调用，内部只执行一次。线程安全。
 void Install();
 
