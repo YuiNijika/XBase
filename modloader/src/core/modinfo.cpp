@@ -326,14 +326,23 @@ bool Loader::FileInformation::Install()
     if(this->installed)
         FatalError("Install failed because file is already installed");
 
-    // Compatibility: block a mod-bundled prerequisite that already exists in the game dir.
-    if(IsRedundantBundledPrerequisiteName(this->filename()) &&
-       GetFileAttributesA(this->filepath()) != INVALID_FILE_ATTRIBUTES)
+    // Compatibility: block a mod-bundled prerequisite only if the install TARGET
+    // (path relative to the mod folder) already exists in the game dir. filepath()
+    // is the source path inside the mod folder, so it must not be used here.
+    if(IsRedundantBundledPrerequisiteName(this->filename()))
     {
-        Log("Compatibility: block bundled prerequisite \"%s\" from mod \"%s\" (already exists in game dir)",
-            this->filepath(), this->ParentName().c_str());
-        this->status = Status::Unchanged;
-        return false;
+        const std::string fp = this->filepath();
+        const std::string modPath = this->parent.GetPath();
+        std::string targetPath = fp;
+        if(fp.size() > modPath.size() && _strnicmp(fp.c_str(), modPath.c_str(), modPath.size()) == 0)
+            targetPath = fp.substr(modPath.size());
+        if(GetFileAttributesA(targetPath.c_str()) != INVALID_FILE_ATTRIBUTES)
+        {
+            Log("Compatibility: block bundled prerequisite \"%s\" from mod \"%s\" (target \"%s\" already exists in game dir)",
+                this->filepath(), this->ParentName().c_str(), targetPath.c_str());
+            this->status = Status::Unchanged;
+            return false;
+        }
     }
     
     // Install with the main handler then with callme handlers
