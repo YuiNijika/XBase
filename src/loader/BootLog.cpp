@@ -186,6 +186,19 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep) {
         }
         ctx = ep->ContextRecord;
     }
+    // 只记录致命异常：VEH 首次机会会对 C++ 异常/探针页等频繁触发，过滤掉避免噪声
+    switch (code) {
+    case EXCEPTION_ACCESS_VIOLATION:
+    case EXCEPTION_ILLEGAL_INSTRUCTION:
+    case EXCEPTION_STACK_OVERFLOW:
+    case EXCEPTION_IN_PAGE_ERROR:
+    case EXCEPTION_PRIV_INSTRUCTION:
+    case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
+    case static_cast<DWORD>(0xC0000409): // STATUS_STACK_BUFFER_OVERRUN
+        break;
+    default:
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     char hdr[220];
     std::snprintf(hdr, sizeof(hdr), "[%s] [XBase.boot] !!! CRASH code=0x%08X\r\n", ts.c_str(), code);
     RawAppend(hdr, false);
@@ -240,6 +253,9 @@ void BootLog(const char* message) {
 
 void InstallCrashHandler() {
     SetUnhandledExceptionFilter(CrashFilter);
+    // VEH 先于 UEF 触发，且不会被其它模块（如 CLEO）的 SetUnhandledExceptionFilter 覆盖，
+    // 用于稳定捕获“初始化阶段崩溃”的首次异常与栈。
+    AddVectoredExceptionHandler(1, reinterpret_cast<PVECTORED_EXCEPTION_HANDLER>(&CrashFilter));
 }
 
 } // namespace XBase::Loader

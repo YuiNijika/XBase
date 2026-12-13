@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <string>
+#include <vector>
 
 
 #if defined(XBASE_BACKEND_VC)
@@ -40,6 +41,58 @@ bool SilentPatchDisabledByFlag() {
     return GetFileAttributesW(flag.c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
+// ---- 集成能力外部检测 ----
+// 思路：XBase 内置了若干能力（如 SilentPatch）。如果游戏目录里已经由外部 asi/插件提供了
+// 同名能力，则应停用内置实现，避免重复打补丁（重复 SilentPatch 会触发 0xC0000409 崩溃）。
+// 例外：ASI 加载器(APILOADER) 与 modloader 永远由 XBase 自己负责，不在此列。
+
+std::wstring GameRootW() {
+    wchar_t exe[MAX_PATH]{};
+    const DWORD length = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) return std::wstring();
+    std::wstring path(exe, length);
+    const std::size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? std::wstring() : path.substr(0, slash + 1);
+}
+
+bool FileExistsW(const std::wstring& path) {
+    return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+// 外部 asi 可能放置的位置：根目录 / scripts / plugins / XBase\Asis（非递归，覆盖常见放置）
+bool AnyFilePresent(const std::vector<std::wstring>& fileNames) {
+    const std::wstring root = GameRootW();
+    if (root.empty()) return false;
+    const std::wstring dirs[] = {
+        root,
+        root + L"scripts\\",
+        root + L"plugins\\",
+        root + L"XBase\\Asis\\",
+    };
+    for (const auto& dir : dirs) {
+        for (const auto& name : fileNames) {
+            if (FileExistsW(dir + name)) return true;
+        }
+    }
+    return false;
+}
+
+// 外部是否已提供 SilentPatch（VC/III/SA 命名均覆盖）
+bool ExternalSilentPatchPresent() {
+    return AnyFilePresent({
+        L"SilentPatchIII.asi", L"SilentPatchVC.asi", L"SilentPatchSA.asi",
+        L"III.VC.SA.SilentPatch.asi", L"SilentPatch.asi",
+    });
+}
+
+// 外部是否已提供 WindowedMode（窗口化能力），存在时 XBase 的窗口管理器应让位
+bool ExternalWindowedModePresent() {
+    return AnyFilePresent({
+        L"III.VC.SA.WindowedMode.asi", L"WindowedMode.asi",
+        L"GTAVC.WindowedMode.asi", L"GTAIII.WindowedMode.asi",
+    });
+}
+
 
 } // namespace
 
@@ -48,13 +101,22 @@ namespace XBase::Loader {
 void SingleDllAttach(void* module) {
     (void)module;
     InstallCrashHandler();
-    BootLog("DllMain: single-dll attach; checking SilentPatch");
+    BootLog("DllMain: single-dll attach; checking integrated capabilities");
+
+    // 集成能力外部检测（APILOADER / MODLOADER 除外，始终由 XBase 负责）。
+    // 若外部已提供同名能力，则停用 XBase 内置实现，避免重复打补丁。
+    const bool externalSilentPatch = ExternalSilentPatchPresent();
+    const bool externalWindowedMode = ExternalWindowedModePresent();
+    if (externalSilentPatch) BootLog("capability: external SilentPatch asi present -> built-in disabled");
+    if (externalWindowedMode) BootLog("capability: external WindowedMode asi present");
 
 #if defined(XBASE_SILENTPATCH)
     if (SilentPatchDisabledByFlag()) {
         BootLog("SilentPatch: skipped by XBase_no_silentpatch.txt");
+    } else if (externalSilentPatch) {
+        BootLog("SilentPatch: built-in disabled (using external SilentPatch)");
     } else {
-        BootLog("SilentPatch: begin");
+        BootLog("SilentPatch: begin (built-in)");
         __try {
 #if defined(XBASE_BACKEND_VC)
             SilentPatchVC_Install();
