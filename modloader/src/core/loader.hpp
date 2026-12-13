@@ -211,6 +211,10 @@ class Loader : public modloader_t
                 
                 // Checks if this file is installed
                 bool IsInstalled() const { return installed; }
+
+                // Parent mod name and priority (for duplicate/prerequisite handling)
+                const std::string& ParentName() const;
+                uint32_t ParentPriority() const;
                     
                 // Installs or uninstalls this file
                 bool Install();

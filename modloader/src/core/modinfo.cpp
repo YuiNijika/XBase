@@ -283,6 +283,36 @@ bool Loader::FileInformation::Update(const modloader::file& m)
 }
 
 
+// Parent mod name / priority accessors (ModInformation is complete here).
+const std::string& Loader::FileInformation::ParentName() const { return parent.GetName(); }
+uint32_t Loader::FileInformation::ParentPriority() const { return parent.priority; }
+
+
+namespace {
+// Mod-bundled prerequisite/loader files that usually already exist in the game dir.
+bool IsRedundantBundledPrerequisiteName(const char* filename)
+{
+    std::string n = filename ? filename : "";
+    for(char& c : n) if(c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    static const char* const kExact[] = {
+        "dinput8.dll", "vorbisfile.dll", "d3d8.dll", "ddraw.dll",
+        "dsound.dll", "dinput.dll", "modloader.asi", "global.ini",
+        "iii.cleo.asi", "cleo.asi"
+    };
+    for(const char* e : kExact) if(n == e) return true;
+    if(n.size() >= 4 && n.compare(n.size() - 4, 4, ".asi") == 0)
+    {
+        if(n.compare(0, 11, "silentpatch") == 0) return true;
+        if(n.find("widescreenfix") != std::string::npos) return true;
+        if(n.find(".limitadjuster") != std::string::npos) return true;
+        if(n.find(".windowedmode") != std::string::npos) return true;
+        if(n.find("cleo.asi") != std::string::npos) return true;
+    }
+    return false;
+}
+} // namespace
+
+
 /*
  *  FileInformation::Install
  *      Installs this file into the game
@@ -295,6 +325,16 @@ bool Loader::FileInformation::Install()
     // Make sure file is not installed, otherwise something is very wrong
     if(this->installed)
         FatalError("Install failed because file is already installed");
+
+    // Compatibility: block a mod-bundled prerequisite that already exists in the game dir.
+    if(IsRedundantBundledPrerequisiteName(this->filename()) &&
+       GetFileAttributesA(this->filepath()) != INVALID_FILE_ATTRIBUTES)
+    {
+        Log("Compatibility: block bundled prerequisite \"%s\" from mod \"%s\" (already exists in game dir)",
+            this->filepath(), this->ParentName().c_str());
+        this->status = Status::Unchanged;
+        return false;
+    }
     
     // Install with the main handler then with callme handlers
     if((this->installed = this->handler? handler->Install(*this) : true))
