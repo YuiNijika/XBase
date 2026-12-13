@@ -20,6 +20,7 @@
 #include "kiero/kiero.h"
 #include "kiero/minhook/MinHook.h"
 #include "imgui/imgui.h"
+#include "imgui/imgui_internal.h"
 #include "imgui/imgui_impl_win32.h"
 #include "imgui/imgui_impl_dx9.h"
 #include "plugin.h"
@@ -1548,6 +1549,15 @@ void DrawFrameIfNeeded(LPDIRECT3DDEVICE9 device) {
 
     for (const auto& drawCallback : SnapshotDrawCallbacks()) {
         if (drawCallback) drawCallback();
+    }
+
+    // 隐式/回退 "Debug##Default" 窗口：只要有代码在 Begin/End 之外提交了 ImGui 控件，它就会显示成
+    // 一个多余的 "Debug" 窗口。默认隐藏它（清掉本帧访问/激活标记），避免露出调试窗口。
+    if (ImGuiWindow* fallback = ImGui::GetCurrentWindow()) {
+        if (fallback->IsFallbackWindow) {
+            fallback->WriteAccessed = false;
+            fallback->Active = false;
+        }
     }
 
     ImGui::EndFrame();
