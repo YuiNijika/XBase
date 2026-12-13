@@ -299,20 +299,14 @@ bool IsRedundantBundledPrerequisiteName(const char* filename)
 {
     std::string n = filename ? filename : "";
     for(char& c : n) if(c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
-    static const char* const kExact[] = {
-        "dinput8.dll", "vorbisfile.dll", "d3d8.dll", "ddraw.dll",
-        "dsound.dll", "dinput.dll", "modloader.asi", "global.ini",
-        "iii.cleo.asi", "cleo.asi"
-    };
-    for(const char* e : kExact) if(n == e) return true;
-    if(n.size() >= 4 && n.compare(n.size() - 4, 4, ".asi") == 0)
-    {
-        if(n.compare(0, 11, "silentpatch") == 0) return true;
-        if(n.find("widescreenfix") != std::string::npos) return true;
-        if(n.find(".limitadjuster") != std::string::npos) return true;
-        if(n.find(".windowedmode") != std::string::npos) return true;
-        if(n.find("cleo.asi") != std::string::npos) return true;
-    }
+    // Only .asi prerequisites matter: .dll/.ini have no handler, so modloader never tracks/installs them.
+    if(n.size() < 4 || n.compare(n.size() - 4, 4, ".asi") != 0) return false;
+    if(n == "modloader.asi") return true;
+    if(n.compare(0, 11, "silentpatch") == 0) return true;
+    if(n.find("widescreenfix") != std::string::npos) return true;
+    if(n.find(".limitadjuster") != std::string::npos) return true;
+    if(n.find(".windowedmode") != std::string::npos) return true;
+    if(n.find("cleo.asi") != std::string::npos) return true;
     return false;
 }
 
@@ -350,8 +344,15 @@ bool Loader::FileInformation::Install()
         if(!gameDir.empty() && gameDir.back() != '\\' && gameDir.back() != '/') gameDir += '\\';
         if(GameDirHasPrerequisiteFile(gameDir, this->filename()))
         {
-            Log("Compatibility: block bundled prerequisite \"%s\" from mod \"%s\" (already present in game dir root/scripts/plugins)",
-                this->filepath(), this->ParentName().c_str());
+            // De-duplicate the log per (mod, filename) so it does not repeat every launch.
+            static std::string s_logged;
+            const std::string key = this->ParentName() + "\\" + this->filename() + ";";
+            if(s_logged.find(key) == std::string::npos)
+            {
+                s_logged += key;
+                Log("Compatibility: block bundled prerequisite \"%s\" from mod \"%s\" (already present in game dir root/scripts/plugins)",
+                    this->filepath(), this->ParentName().c_str());
+            }
             this->status = Status::Unchanged;
             return false;
         }

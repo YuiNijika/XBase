@@ -126,14 +126,6 @@ void CollectFolder(const std::wstring& dir, int remainingDepth, std::vector<std:
     }
 }
 
-// 代理 DLL 是否为大体积 ASI 加载器（Ultimate ASI Loader ~5MB）。XBase 自带桩都很小(<200KB)。
-bool IsLargeLoaderDll(const std::wstring& path) {
-    WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return false;
-    ULARGE_INTEGER size; size.LowPart = data.nFileSizeLow; size.HighPart = data.nFileSizeHigh;
-    return size.QuadPart > 4ull * 1024 * 1024;
-}
-
 // 外部是否已有 ASI Loader（UAL 等）。命中时内置 AsiLoader 只加载 XBase\Asis，
 // 不再扫游戏根目录 / scripts / plugins（交给外部 ASI Loader）。
 bool ExternalAsiLoaderPresent(const std::wstring& game, const std::wstring& loaderDirectory) {
@@ -156,11 +148,8 @@ bool ExternalAsiLoaderPresent(const std::wstring& game, const std::wstring& load
             if (GetFileAttributesW((base + name).c_str()) != INVALID_FILE_ATTRIBUTES) return true;
         }
     }
-    // 大体积代理 DLL（UAL 常挂在 d3d8/dinput8/vorbisFile 槽位）
-    const wchar_t* proxyDlls[] = { L"d3d8.dll", L"dinput8.dll", L"vorbisFile.dll" };
-    for (const wchar_t* name : proxyDlls) {
-        if (IsLargeLoaderDll(game + name)) return true;
-    }
+    // 注：不再用“大体积代理 DLL”判据（会被 ENB/HD 类大型 d3d8.dll 误判导致 mods 全不加载）。
+    // 仅以 global.ini / 明确的 loader asi 名为准；误判时可用 XBase_no_external_asiloader.txt 强制内置。
     return false;
 }
 

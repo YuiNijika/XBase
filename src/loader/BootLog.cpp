@@ -186,6 +186,14 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep) {
         }
         ctx = ep->ContextRecord;
     }
+    // 栈增长触发的 guard-page 访问违例是正常现象，不是崩溃：VEH 阶段跳过（真未处理时 UEF 仍会记）
+    if (code == EXCEPTION_ACCESS_VIOLATION && ep && ep->ExceptionRecord &&
+        ep->ExceptionRecord->NumberParameters >= 2 && ctx) {
+        const uintptr_t fault = static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[1]);
+        const uintptr_t sp = static_cast<uintptr_t>(ctx->Esp);
+        if (sp && fault >= sp - 0x20000 && fault <= sp + 0x20000)
+            return EXCEPTION_CONTINUE_SEARCH;
+    }
     // 只记录致命异常：VEH 首次机会会对 C++ 异常/探针页等频繁触发，过滤掉避免噪声
     switch (code) {
     case EXCEPTION_ACCESS_VIOLATION:
@@ -199,6 +207,10 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep) {
     default:
         return EXCEPTION_CONTINUE_SEARCH;
     }
+    // 同一次崩溃可能被 VEH(首次机会) 和 UEF(未处理) 各触发一次，只记第一次
+    static LONG s_crashLogged = 0;
+    if (InterlockedCompareExchange(&s_crashLogged, 1, 0) != 0)
+        return EXCEPTION_CONTINUE_SEARCH;
     char hdr[220];
     std::snprintf(hdr, sizeof(hdr), "[%s] [XBase.boot] !!! CRASH code=0x%08X\r\n", ts.c_str(), code);
     RawAppend(hdr, false);

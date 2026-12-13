@@ -346,11 +346,20 @@ bool Loader::PluginInformation::Install(FileInformation& file)
 {
     if(this->IsMainHandlerFor(file))
     {
-        // If any other file with the same behaviour present, uninstall it
+        // If another file owns this behaviour, replace it. Plugin FS is keyed by target path,
+        // so uninstall first; if the new install then fails, roll back the old one.
         if(FileInformation* old = this->FindFileWithBehaviour(file.behaviour))
         {
             if(!old->Uninstall())
                 return false;
+            if(!this->InstallFile(file))
+            {
+                old->Install();   // rollback: restore the previous file instead of leaving nothing
+                return false;
+            }
+            if(!behv.emplace(file.behaviour, &file).second)
+                FatalError("Behaviour emplace didn't took place at Install");
+            return true;
         }
 
         if(this->InstallFile(file))

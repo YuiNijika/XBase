@@ -85,15 +85,6 @@ bool ExternalSilentPatchPresent() {
     });
 }
 
-// 外部是否已提供 WindowedMode（窗口化能力），存在时 XBase 的窗口管理器应让位
-bool ExternalWindowedModePresent() {
-    return AnyFilePresent({
-        L"III.VC.SA.WindowedMode.asi", L"WindowedMode.asi",
-        L"GTAVC.WindowedMode.asi", L"GTAIII.WindowedMode.asi",
-    });
-}
-
-
 } // namespace
 
 namespace XBase::Loader {
@@ -106,9 +97,8 @@ void SingleDllAttach(void* module) {
     // 集成能力外部检测（APILOADER / MODLOADER 除外，始终由 XBase 负责）。
     // 若外部已提供同名能力，则停用 XBase 内置实现，避免重复打补丁。
     const bool externalSilentPatch = ExternalSilentPatchPresent();
-    const bool externalWindowedMode = ExternalWindowedModePresent();
     if (externalSilentPatch) BootLog("capability: external SilentPatch asi present -> built-in disabled");
-    if (externalWindowedMode) BootLog("capability: external WindowedMode asi present");
+    // WindowedMode 外部检测只在 Hooks::PrepareStartupWindowMode 一处处理，这里不再重复。
 
 #if defined(XBASE_SILENTPATCH)
     if (SilentPatchDisabledByFlag()) {
