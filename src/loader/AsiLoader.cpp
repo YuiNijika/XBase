@@ -126,6 +126,42 @@ void CollectFolder(const std::wstring& dir, int remainingDepth, std::vector<std:
     }
 }
 
+// 代理 DLL 是否为大体积 ASI 加载器（Ultimate ASI Loader ~5MB）。XBase 自带桩都很小(<200KB)。
+bool IsLargeLoaderDll(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return false;
+    ULARGE_INTEGER size; size.LowPart = data.nFileSizeLow; size.HighPart = data.nFileSizeHigh;
+    return size.QuadPart > 4ull * 1024 * 1024;
+}
+
+// 外部是否已有 ASI Loader（UAL 等）。命中时内置 AsiLoader 只加载 XBase\Asis，
+// 不再扫游戏根目录 / scripts / plugins（交给外部 ASI Loader）。
+bool ExternalAsiLoaderPresent(const std::wstring& game, const std::wstring& loaderDirectory) {
+    // UAL 配置
+    if (GetFileAttributesW((game + L"global.ini").c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+    // 常见 ASI loader asi
+    const wchar_t* asiNames[] = {
+        L"Ultimate-ASI-Loader.asi", L"III.VC.SA.ASI.Loader.asi",
+        L"GTAIII.ASI.Loader.asi", L"GTAVC.ASI.Loader.asi", L"GTASA.ASI.Loader.asi",
+    };
+    const std::wstring dirs[] = {
+        loaderDirectory, game, game + L"scripts\\", game + L"plugins\\",
+    };
+    for (const auto& dir : dirs) {
+        if (dir.empty()) continue;
+        const std::wstring base = EnsureSlash(dir);
+        for (const wchar_t* name : asiNames) {
+            if (GetFileAttributesW((base + name).c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+        }
+    }
+    // 大体积代理 DLL（UAL 常挂在 d3d8/dinput8/vorbisFile 槽位）
+    const wchar_t* proxyDlls[] = { L"d3d8.dll", L"dinput8.dll", L"vorbisFile.dll" };
+    for (const wchar_t* name : proxyDlls) {
+        if (IsLargeLoaderDll(game + name)) return true;
+    }
+    return false;
+}
+
 std::vector<std::wstring> CollectCandidates(
     const std::string& gameDirectoryUtf8,
     const std::string& xbaseDirectoryUtf8,
@@ -135,13 +171,18 @@ std::vector<std::wstring> CollectCandidates(
 
     std::vector<std::wstring> files;
 
-    // 1. UAL loader 目录（不递归）
-    if (!loaderDirectory.empty()) CollectFolder(EnsureSlash(loaderDirectory), 0, files);
-    // 2. 游戏根目录（不递归）——XBase.dll 不在根目录时也保证根目录的 asi 被扫到
-    CollectFolder(game, 0, files);
-    // 3. UAL scripts / plugins，各一层子目录
-    CollectFolder(game + L"scripts\\", kScriptsDepth, files);
-    CollectFolder(game + L"plugins\\", kPluginsDepth, files);
+    // 外部 ASI Loader 检测：命中则内置 AsiLoader 不加载游戏根目录 / scripts / plugins（交给外部），
+    // 只加载 XBase\Asis 自己的 asi；未命中则按原顺序全部加载。
+    const bool externalAsiLoader = ExternalAsiLoaderPresent(game, loaderDirectory);
+    if (!externalAsiLoader) {
+        // 1. loader 目录（不递归）
+        if (!loaderDirectory.empty()) CollectFolder(EnsureSlash(loaderDirectory), 0, files);
+        // 2. 游戏根目录（不递归）
+        CollectFolder(game, 0, files);
+        // 3. scripts / plugins 各无限递归
+        CollectFolder(game + L"scripts\\", kScriptsDepth, files);
+        CollectFolder(game + L"plugins\\", kPluginsDepth, files);
+    }
     // 4. XBase\Asis：XBase 自带/受控 asi（含 XBaseModLoader.asi）——始终加载。
     CollectFolder(xbase + L"Asis\\", kAsisDepth, files);
     // 5. XBase\Mods 始终交给 XBaseModLoader.asi 统一处理（内置 modloader 仅接管 XBase\Mods，
