@@ -137,6 +137,8 @@ bool IsLargeLoaderDll(const std::wstring& path) {
 // 外部是否已有 ASI Loader（UAL 等）。命中时内置 AsiLoader 只加载 XBase\Asis，
 // 不再扫游戏根目录 / scripts / plugins（交给外部 ASI Loader）。
 bool ExternalAsiLoaderPresent(const std::wstring& game, const std::wstring& loaderDirectory) {
+    // 逃生开关：误判时放这个文件强制走内置加载器（加载 root/scripts/plugins）
+    if (GetFileAttributesW((game + L"XBase_no_external_asiloader.txt").c_str()) != INVALID_FILE_ATTRIBUTES) return false;
     // UAL 配置
     if (GetFileAttributesW((game + L"global.ini").c_str()) != INVALID_FILE_ATTRIBUTES) return true;
     // 常见 ASI loader asi
@@ -174,6 +176,9 @@ std::vector<std::wstring> CollectCandidates(
     // 外部 ASI Loader 检测：命中则内置 AsiLoader 不加载游戏根目录 / scripts / plugins（交给外部），
     // 只加载 XBase\Asis 自己的 asi；未命中则按原顺序全部加载。
     const bool externalAsiLoader = ExternalAsiLoaderPresent(game, loaderDirectory);
+    if (externalAsiLoader) {
+        XBase::Loader::BootLog("asi load: external ASI loader detected -> skip game root/scripts/plugins, load XBase\\Asis only (set XBase_no_external_asiloader.txt to force built-in)");
+    }
     if (!externalAsiLoader) {
         // 1. loader 目录（不递归）
         if (!loaderDirectory.empty()) CollectFolder(EnsureSlash(loaderDirectory), 0, files);

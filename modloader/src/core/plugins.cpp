@@ -349,20 +349,6 @@ bool Loader::PluginInformation::Install(FileInformation& file)
         // If any other file with the same behaviour present, uninstall it
         if(FileInformation* old = this->FindFileWithBehaviour(file.behaviour))
         {
-            if(old != &file && old->ParentName() != file.ParentName())
-            {
-                // Same target provided by a DIFFERENT mod: keep the higher priority one, block the rest.
-                if(file.ParentPriority() <= old->ParentPriority())
-                {
-                    ::loader.Log("Compatibility: skip duplicate file \"%s\" from mod \"%s\" (already provided by mod \"%s\", priority %u<=%u)",
-                                 file.filepath(), file.ParentName().c_str(), old->ParentName().c_str(),
-                                 file.ParentPriority(), old->ParentPriority());
-                    return false;
-                }
-                ::loader.Log("Compatibility: mod \"%s\" overrides duplicate file \"%s\" from mod \"%s\" (priority %u>%u)",
-                             file.ParentName().c_str(), file.filepath(), old->ParentName().c_str(),
-                             file.ParentPriority(), old->ParentPriority());
-            }
             if(!old->Uninstall())
                 return false;
         }

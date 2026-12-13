@@ -192,17 +192,22 @@ void Loader::ModInformation::InstallNecessaryFiles()
         // Helper closure... Installs taking care of other installed priorities.
         auto TryInstall = [](FileInformation& file)
         {
-            FileInformation* installed;
-            if(file.handler
-            && (installed = file.handler->FindFileWithBehaviour(file.behaviour))
-            && (SimplePriorityPred<ModInformation>()(file.parent, installed->parent) == true))
+            FileInformation* installed = file.handler ? file.handler->FindFileWithBehaviour(file.behaviour) : nullptr;
+            const bool differentMod = installed && installed->parent.GetName() != file.parent.GetName();
+            if(installed && (SimplePriorityPred<ModInformation>()(file.parent, installed->parent) == true))
             {
                 // Don't install, the currently installed file has priority over this one
+                if(differentMod)
+                    Log("Compatibility: skip duplicate file \"%s\" from mod \"%s\" (already provided by mod \"%s\", lower priority)",
+                        file.filepath(), file.parent.GetName().c_str(), installed->parent.GetName().c_str());
             }
             else
             {
                 // Install, either there's no file installed with this behaviour or this file has
                 // priority over the installed one
+                if(differentMod)
+                    Log("Compatibility: mod \"%s\" overrides duplicate file \"%s\" (was mod \"%s\", higher priority)",
+                        file.parent.GetName().c_str(), file.filepath(), installed->parent.GetName().c_str());
                 file.Install();
             }
         };
