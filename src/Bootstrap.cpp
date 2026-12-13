@@ -21,17 +21,6 @@ enum class DetectedGame {
     III,
 };
 
-// 共享运行时按游戏版本分成不同文件，和 payload 一样放在 XBase 目录下的 Library 子目录
-const char* RuntimeFileName(DetectedGame game) {
-    switch (game) {
-    case DetectedGame::SanAndreas: return "XBaseSA.dll";
-    case DetectedGame::ViceCity:   return "XBaseVC.dll";
-    case DetectedGame::III:        return "XBaseIII.dll";
-    case DetectedGame::Unknown:
-    default:                       return nullptr;
-    }
-}
-
 HMODULE payloadModule = nullptr;
 
 std::wstring Utf8ToWide(const std::string& value) {
@@ -220,42 +209,30 @@ void ShowError(const std::string& hostName, const char* message) {
 
 // 共享运行时必须先于任何业务代码就位，mod 拿到的函数表全部指向它
 bool EnsureRuntime(HMODULE module, DetectedGame game, const std::string& hostName) {
+    (void)module;
+    (void)game;
     if (runtimeTable) return true;
 
-    // 单文件形态：XBase.dll 已被注入进程且导出运行时表，mod 直接复用它，
-    // 不再去 XBase\Library 找 XBaseXX.dll。旧的多文件形态没有 XBase.dll，走下面的回退逻辑。
+    // 单文件形态：运行时就是根目录 XBase.dll，由 dinput8.dll / vorbisFile.dll 加载桩在启动时注入。
+    // 进程内已有实例就直接复用（多个 mod 共用同一份），不再有 XBase\Library\XBase{ver}.dll 形态。
     if (!runtimeModule) {
         HMODULE inlineModule = GetModuleHandleW(L"XBase.dll");
         if (inlineModule && GetProcAddress(inlineModule, XBASE_GET_RUNTIME_NAME)) {
             runtimeModule = inlineModule;
         }
     }
-
-    const char* fileName = RuntimeFileName(game);
-    if (!fileName) return false;
-
     if (!runtimeModule) {
-        // 进程里已有实例就直接复用，多个 mod 共用同一份
-        runtimeModule = GetModuleHandleW(Utf8ToWide(fileName).c_str());
-    }
-    if (!runtimeModule) {
-        const std::string gameRoot = DirectoryFromModule(nullptr);
-        // 共享库统一放在 XBase 目录下的 Library 子目录，旧安装可能直接放在 XBase 根目录，所以再退回旧位置试一次
-        const std::string libraryPath = gameRoot + "XBase\\Library\\" + fileName;
-        if (FileExists(libraryPath)) {
-            runtimeModule = LoadLibraryW(Utf8ToWide(libraryPath).c_str());
-        } else {
-            const std::string legacyPath = gameRoot + "XBase\\" + fileName;
-            if (FileExists(legacyPath)) {
-                runtimeModule = LoadLibraryW(Utf8ToWide(legacyPath).c_str());
-            }
+        // 兜底：按需从游戏根目录加载 XBase.dll（正常情况下加载桩已注入）
+        const std::string rootPath = DirectoryFromModule(nullptr) + "XBase.dll";
+        if (FileExists(rootPath)) {
+            runtimeModule = LoadLibraryW(Utf8ToWide(rootPath).c_str());
         }
     }
 
     if (!runtimeModule) {
-        ShowError(hostName, (std::string(
-            "Failed to load the XBase shared runtime.\n\nExpected file:\n<game folder>\\XBase\\Library\\")
-            + fileName + "\n\nReinstall XBase to restore it.").c_str());
+        ShowError(hostName,
+            "Failed to load the XBase runtime.\n\nExpected file:\n<game folder>\\XBase.dll\n\n"
+            "Reinstall XBase to restore it.");
         return false;
     }
 

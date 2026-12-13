@@ -103,7 +103,7 @@ if not exist "build\XBase.sln" (
     echo [Error] build\XBase.sln not found.
     goto fail
 )
-for %%T in (XBaseBootstrap XBasePayloadEntry XBaseRuntimeEntry XBaseModEntry XBaseSA XBaseVC XBaseIII XBaseDInputShim XBaseVorbisShim) do (
+for %%T in (XBaseBootstrap XBasePayloadEntry XBaseModEntry XBaseSA XBaseVC XBaseIII XBaseDInputShim XBaseVorbisShim) do (
     if not exist "build\%%T.vcxproj" (
         echo [Error] build\%%T.vcxproj was not generated.
         goto fail
@@ -134,12 +134,7 @@ if errorlevel 1 (
     goto fail
 )
 
-"!MSBUILD_EXE!" "build\XBase.sln" /m /t:XBaseRuntimeEntry /p:Configuration=%CONFIG% /p:Platform=Win32 /p:PlatformToolset=%PLATFORM_TOOLSET% /verbosity:minimal
-if errorlevel 1 (
-    echo.
-    echo [Error] XBaseRuntimeEntry build failed.
-    goto fail
-)
+rem [已移除] XBaseRuntimeEntry（多文件共享运行时形态废弃，不再构建）
 
 "!MSBUILD_EXE!" "build\XBase.sln" /m /t:XBaseModEntry /p:Configuration=%CONFIG% /p:Platform=Win32 /p:PlatformToolset=%PLATFORM_TOOLSET% /verbosity:minimal
 if errorlevel 1 (
@@ -169,7 +164,7 @@ if errorlevel 1 (
     goto fail
 )
 
-for %%T in (XBaseBootstrap XBasePayloadEntry XBaseRuntimeEntry XBaseModEntry XBaseSA XBaseVC XBaseIII) do (
+for %%T in (XBaseBootstrap XBasePayloadEntry XBaseModEntry XBaseSA XBaseVC XBaseIII) do (
     if not exist "build\bin\%CONFIG%\%%T.lib" (
         echo [Error] build\bin\%CONFIG%\%%T.lib was not produced.
         goto fail
@@ -231,12 +226,8 @@ if /i "%CONFIG%"=="Release" (
         echo [Error] build\bin\%CONFIG%\XBase\Library\XBase.dll was not produced.
         goto fail
     )
-    rem 多文件宿主仍按游戏名查找 XBaseVC.dll；它必须与当前单文件 VC runtime 同源。
-    copy /Y "build\bin\%CONFIG%\XBase\Library\XBase.dll" "build\bin\%CONFIG%\XBase\Library\XBaseVC.dll" >nul
-    if errorlevel 1 (
-        echo [Error] Failed to stage XBaseVC.dll compatibility alias.
-        goto fail
-    )
+    rem 运行时已统一为根目录 XBase.dll（single-file）。Library\XBase{ver}.dll 软弃用：
+    rem 不再产出 XBaseVC.dll 兼容副本（Bootstrap::EnsureRuntime 仍保留对它的回退读取，避免老安装起不来）。
     if not exist "build\bin\%CONFIG%\XBase\Library\dinput8.dll" (
         echo [Error] build\bin\%CONFIG%\XBase\Library\dinput8.dll auto-load shim was not produced.
         goto fail
@@ -266,8 +257,8 @@ rem XBase viewer 已废弃，不再随 SDK 构建或发布。
 echo.
 echo Build completed successfully.
 echo Outputs: XBaseBootstrap.lib, XBasePayloadEntry.lib, XBaseSA.lib, XBaseVC.lib, XBaseIII.lib
-echo           XBaseRuntimeEntry.lib, XBaseModEntry.lib
-echo           XBase\Library\XBaseSA.dll, XBaseIII.dll, XBase.dll (VC single-file)
+echo           XBaseModEntry.lib
+echo           XBase.dll (single-file root) + d3d8.dll(d3d8to9) for VC/III
 echo           Drop-in package: build\bin\%CONFIG%\XBase-VC\
 echo           Drop-in package: build\bin\%CONFIG%\XBase-III\
 echo           Drop-in package: build\bin\%CONFIG%\XBase-SA\
@@ -286,7 +277,7 @@ if errorlevel 1 (
     echo [Error] Failed to stage XBase public headers into %SDK_TARGET%.
     exit /b 1
 )
-for %%T in (XBaseBootstrap XBasePayloadEntry XBaseRuntimeEntry XBaseModEntry XBaseSA XBaseVC XBaseIII) do (
+for %%T in (XBaseBootstrap XBasePayloadEntry XBaseModEntry XBaseSA XBaseVC XBaseIII) do (
     copy /Y "build\bin\%CONFIG%\%%T.lib" "%SDK_TARGET%\lib\%%T.lib" >nul
     if errorlevel 1 (
         echo [Error] Failed to stage %%T.lib into %SDK_TARGET%.
@@ -395,6 +386,9 @@ copy /Y "%LIB%\XBase.dll" "%PKG%\XBase.dll" >nul
 if exist "%LIB%\dinput8.dll" (
     copy /Y "%LIB%\dinput8.dll" "%PKG%\dinput8.dll" >nul
 )
+rem VC 是 d3d8 游戏：附带 d3d8to9，发布为 d3d8.dll。本包 ASI 由 dinput8 桩 + XBase 统一加载，
+rem 所以 d3d8.dll 固定为 d3d8to9，勿再叠 Ultimate ASI Loader（双加载器会导致 modloader std.asi 崩溃）。
+if exist "redist\d3d8to9.dll" copy /Y "redist\d3d8to9.dll" "%PKG%\d3d8.dll" >nul
 if exist "%LIB%\panel\index.html" (
     xcopy "%LIB%\panel\*" "%PKG%\XBase\Library\panel\" /Y /Q /E >nul
 )
@@ -421,6 +415,10 @@ if exist "%LIB%\symbols\gta-vc.exe.sym" (
 >>"%PKG%\README.txt" echo.
 >>"%PKG%\README.txt" echo Built-in: SilentPatch (VC) and an Ultimate-ASI-Loader compatible plugin loader.
 >>"%PKG%\README.txt" echo ASI search order: loader dir, game root, scripts\, plugins\, XBase\Asis\, XBase\Mods\^<mod^>.
+>>"%PKG%\README.txt" echo.
+>>"%PKG%\README.txt" echo NOTE: d3d8.dll in this package is d3d8to9 (converts d3d8 to d3d9). Do NOT also use
+>>"%PKG%\README.txt" echo Ultimate ASI Loader at d3d8.dll - XBase already loads ASI via dinput8.dll.
+>>"%PKG%\README.txt" echo The runtime is the single root XBase.dll; XBase\Library\XBaseXX.dll is deprecated.
 
 call :stage_modloader "%PKG%"
 echo [Info] Assembled drop-in package: %PKG%
@@ -441,6 +439,8 @@ mkdir "%PKG%\XBase\Library" 2>nul
 mkdir "%PKG%\XBase\Asis" 2>nul
 mkdir "%PKG%\XBase\Mods" 2>nul
 if exist "%LIB%\dinput8.dll" copy /Y "%LIB%\dinput8.dll" "%PKG%\dinput8.dll" >nul
+rem GTA III 也是 d3d8 游戏：附带 d3d8to9，发布为 d3d8.dll；勿再叠 Ultimate ASI Loader。
+if exist "redist\d3d8to9.dll" copy /Y "redist\d3d8to9.dll" "%PKG%\d3d8.dll" >nul
 if exist "%LIB%\panel\index.html" xcopy "%LIB%\panel\*" "%PKG%\XBase\Library\panel\" /Y /Q /E >nul
 if exist "include\webview2\x86\WebView2Loader.dll" copy /Y "include\webview2\x86\WebView2Loader.dll" "%PKG%\XBase\Library\WebView2Loader.dll" >nul
 if exist "%LIB%\symbols\gta3.exe.sym" (
@@ -454,6 +454,9 @@ if exist "%LIB%\symbols\gta3.exe.sym" (
 >>"%PKG%\README.txt" echo   1. Copy everything in this folder into your GTA III folder, next to gta3.exe.
 >>"%PKG%\README.txt" echo   2. Launch the game normally; dinput8.dll shim loads XBase.dll.
 >>"%PKG%\README.txt" echo   3. Built-in SilentPatch III + ASI loader. Only one dinput8.dll may sit in the folder.
+>>"%PKG%\README.txt" echo.
+>>"%PKG%\README.txt" echo NOTE: d3d8.dll in this package is d3d8to9 (converts d3d8 to d3d9). Do NOT also use
+>>"%PKG%\README.txt" echo Ultimate ASI Loader at d3d8.dll - XBase already loads ASI via dinput8.dll.
 call :stage_modloader "%PKG%"
 echo [Info] Assembled III drop-in package: %PKG%
 exit /b 0

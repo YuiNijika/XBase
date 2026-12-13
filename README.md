@@ -26,10 +26,9 @@ XBase 有三种交付形态，按使用方式区分：
 | 形态 | 产物 | 谁用 |
 | --- | --- | --- |
 | 静态库 | `XBaseSA.lib` / `XBaseVC.lib` / `XBaseIII.lib` | 宿主直接链接（如 XMenu） |
-| 共享运行时（多文件） | `XBase{SA,VC,III}.dll` + asi 入口库 | mod 经 `xbaseGetRuntime` 函数表接入 |
-| 单文件前置 | `XBase.dll` | 注入进程，内置 ASI 加载器 + SilentPatch（VC/III） |
+| 单文件前置 | `XBase.dll`（根目录，每游戏各一份） | 注入进程，内置 ASI 加载器 + SilentPatch（VC/III）；运行时统一为这一份 |
 
-三类共用同一套 `include/XBase` 与领域实现，区别只在装载方式。
+两类共用同一套 `include/XBase` 与领域实现，区别只在装载方式。原「共享运行时（多文件，`XBase\Library\XBase{ver}.dll`）」形态已**移除**。
 
 ### 单文件 XBase.dll（VC / III / SA）
 
@@ -122,8 +121,9 @@ build/bin/Release/XBase-VC/                      VC 直丢包
 
 ```text
 <游戏根目录>\
-  XBase.dll                 ← 与 gta-vc.exe 同级
-  dinput8.dll               ← 自动加载桩：转发 dinput8 + 加载 XBase.dll
+  XBase.dll                 ← 与 gta-vc.exe 同级：唯一的 XBase 运行时（单文件）
+  dinput8.dll               ← 自动加载桩：转发 dinput8 + 加载 XBase.dll（ASI 统一由它加载）
+  d3d8.dll                  ← VC/III 自带 d3d8to9；勿再叠 Ultimate ASI Loader（双加载器会崩）
   XBase\
     Library\                ← 公用二进制与中央配置
       config.json           ← XBase 库配置（用 XBase Launcher 配置编辑器改，勿手改）
@@ -135,6 +135,9 @@ build/bin/Release/XBase-VC/                      VC 直丢包
 ```
 
 > ASI 加载职责单一化：**自带 asi 走 `Asis`，自定义 Mod/asi 走 `Mods`**。两套加载链互不重叠，避免同一批 asi 被重复加载导致 modloader 的 `std.asi` 认不出“调用者 ASI”。
+>
+> 运行时统一为根目录 `XBase.dll`（单文件）；`XBase\Library\XBase{ver}.dll` 已**软弃用**——不再随包产出，仅保留对旧安装的回退读取。
+> VC/III 直丢包自带的 `d3d8.dll` 就是 **d3d8to9**（vc/iii 为 d3d8 游戏）；SA 为原生 d3d9，不含此文件。
 
 双击 `gta-vc.exe` 启动即可，不需要注入器。若已有别的东西占用 `dinput8.dll`，需要串联而不是覆盖。
 
@@ -192,7 +195,7 @@ linkoptions { "/WHOLEARCHIVE:XBaseModEntry.lib" }
 
 ## 共享运行时与 ABI
 
-多文件形态下进程内只加载一份 `XBase{ver}.dll`，所有模组共用同一套 Hooks、ImGui 上下文、输入键态与配置。契约在 `include/XBase/Abi.h`：
+单文件形态下进程内只加载一份根 `XBase.dll`，所有模组共用同一套 Hooks、ImGui 上下文、输入键态与配置。契约在 `include/XBase/Abi.h`：
 
 - 唯一导出 `xbaseGetRuntime(uint32 abiVersion)` 返回函数指针表。
 - 字段只追加不改，调用方用 `size` 判断新字段是否存在。

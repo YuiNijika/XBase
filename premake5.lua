@@ -100,12 +100,12 @@ add_entry_target("XBasePayloadEntry", {
     "src/PayloadEntry.cpp"
 })
 
--- XBase.asi 用：只引导共享运行时，不找 payload
-add_entry_target("XBaseRuntimeEntry", {
-    "src/Bootstrap.h",
-    "src/Bootstrap.cpp",
-    "src/RuntimeEntry.cpp"
-})
+-- [已移除] 多文件共享运行时形态废弃，XBaseRuntimeEntry（XBase.asi 引导入口）不再构建
+-- add_entry_target("XBaseRuntimeEntry", {
+--     "src/Bootstrap.h",
+--     "src/Bootstrap.cpp",
+--     "src/RuntimeEntry.cpp"
+-- })
 
 -- 单文件 mod 的 asi 用：引导共享运行时后直接跑本模块的业务入口
 add_entry_target("XBaseModEntry", {
