@@ -374,9 +374,13 @@ void Install() {
         if (!directory.empty()) SetCurrentDirectoryW(directory.c_str());
 
         log.Write("[XBase.Loader] TRY " + display);
+        // 无效/损坏的 asi 不应弹系统“损坏的映像/非法 Win32 应用”对话框：加载期间抑制严重错误弹窗，只记日志
+        const UINT previousErrorMode = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
         const HMODULE module = LoadLibraryW(file.c_str());
+        const DWORD loadError = GetLastError();
+        SetErrorMode(previousErrorMode);
         if (!module) {
-            log.Write("[XBase.Loader] FAIL(" + std::to_string(GetLastError()) + ") " + display);
+            log.Write("[XBase.Loader] FAIL(" + std::to_string(loadError) + ") " + display);
             continue;
         }
         if (module == self) {
