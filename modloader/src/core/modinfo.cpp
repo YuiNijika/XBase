@@ -310,6 +310,16 @@ bool IsRedundantBundledPrerequisiteName(const char* filename)
     }
     return false;
 }
+
+// Is a file with this name already present in the game's ASI search roots?
+// (root, scripts\, plugins\) -- catches duplicates placed at a different location than the mod's.
+bool GameDirHasPrerequisiteFile(const std::string& gameDir, const char* filename)
+{
+    static const char* const kSubdirs[] = { "", "scripts\\", "plugins\\" };
+    for(const char* sub : kSubdirs)
+        if(GetFileAttributesA((gameDir + sub + filename).c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+    return false;
+}
 } // namespace
 
 
@@ -331,15 +341,12 @@ bool Loader::FileInformation::Install()
     // is the source path inside the mod folder, so it must not be used here.
     if(IsRedundantBundledPrerequisiteName(this->filename()))
     {
-        const std::string fp = this->filepath();
-        const std::string modPath = this->parent.GetPath();
-        std::string targetPath = fp;
-        if(fp.size() > modPath.size() && _strnicmp(fp.c_str(), modPath.c_str(), modPath.size()) == 0)
-            targetPath = fp.substr(modPath.size());
-        if(GetFileAttributesA(targetPath.c_str()) != INVALID_FILE_ATTRIBUTES)
+        std::string gameDir = GetMLDirPath("");
+        if(!gameDir.empty() && gameDir.back() != '\\' && gameDir.back() != '/') gameDir += '\\';
+        if(GameDirHasPrerequisiteFile(gameDir, this->filename()))
         {
-            Log("Compatibility: block bundled prerequisite \"%s\" from mod \"%s\" (target \"%s\" already exists in game dir)",
-                this->filepath(), this->ParentName().c_str(), targetPath.c_str());
+            Log("Compatibility: block bundled prerequisite \"%s\" from mod \"%s\" (already present in game dir root/scripts/plugins)",
+                this->filepath(), this->ParentName().c_str());
             this->status = Status::Unchanged;
             return false;
         }
