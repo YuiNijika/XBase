@@ -2092,7 +2092,35 @@ bool SetWindowMode(XBase::Hooks::WindowMode mode) {
 #endif
 }
 
+// 外部是否已提供 WindowedMode 能力（root/scripts/plugins/XBase\Asis 下同名 asi）
+static bool ExternalWindowedModeAsiPresent() {
+    wchar_t exe[MAX_PATH]{};
+    const DWORD length = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) return false;
+    std::wstring root(exe, length);
+    const std::size_t slash = root.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return false;
+    root = root.substr(0, slash + 1);
+    const wchar_t* names[] = {
+        L"III.VC.SA.WindowedMode.asi", L"WindowedMode.asi",
+        L"GTAVC.WindowedMode.asi", L"GTAIII.WindowedMode.asi",
+    };
+    const std::wstring dirs[] = {
+        root, root + L"scripts\\", root + L"plugins\\", root + L"XBase\\Asis\\",
+    };
+    for (const auto& dir : dirs)
+        for (const wchar_t* name : names)
+            if (GetFileAttributesW((dir + name).c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+    return false;
+}
+
 bool PrepareStartupWindowMode(XBase::Hooks::WindowMode mode) {
+    // 集成能力外部检测：若存在外部 WindowedMode.asi，则停用 XBase 内置窗口化（由外部插件管理窗口）。
+    // 注意：不置 g_externalWindowManager，XBase 的 WndProc 仍链式接管以把输入喂给 ImGui（否则面板点不动）。
+    if (ExternalWindowedModeAsiPresent()) {
+        XBase::Log::Info("Hooks: 检测到外部 WindowedMode.asi，XBase 内置窗口化停用（外部插件管理窗口，WndProc 仍链式接管）");
+        return true;
+    }
     return PrepareStartupWindowModeInternal(mode);
 }
 
