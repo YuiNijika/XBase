@@ -126,6 +126,29 @@ void CollectFolder(const std::wstring& dir, int remainingDepth, std::vector<std:
     }
 }
 
+// 外部是否已有 modloader（thelink 的 modloader.asi 等）。用于“内置 modloader 让位”的特殊处理。
+bool ExternalModloaderPresent(
+    const std::wstring& game,
+    const std::wstring& xbase,
+    const std::wstring& loaderDirectory) {
+    (void)xbase;
+    const std::wstring dirs[] = {
+        loaderDirectory, game, game + L"scripts\\", game + L"plugins\\",
+    };
+    const wchar_t* names[] = {
+        L"modloader.asi", L"III.VC.SA.ModLoader.asi",
+        L"GTAIII.ModLoader.asi", L"GTAVC.ModLoader.asi", L"GTASA.ModLoader.asi",
+    };
+    for (const auto& dir : dirs) {
+        if (dir.empty()) continue;
+        const std::wstring base = EnsureSlash(dir);
+        for (const wchar_t* name : names) {
+            if (GetFileAttributesW((base + name).c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+        }
+    }
+    return false;
+}
+
 std::vector<std::wstring> CollectCandidates(
     const std::string& gameDirectoryUtf8,
     const std::string& xbaseDirectoryUtf8,
@@ -142,12 +165,21 @@ std::vector<std::wstring> CollectCandidates(
     // 3. UAL scripts / plugins，各一层子目录
     CollectFolder(game + L"scripts\\", kScriptsDepth, files);
     CollectFolder(game + L"plugins\\", kPluginsDepth, files);
-    // 4. XBase\Asis，一层子目录：XBase 自带/受控的 asi（含 XBaseModLoader.asi）只从这里加载
+    // 4. XBase\Asis：XBase 自带/受控 asi（含 XBaseModLoader.asi）
     CollectFolder(xbase + L"Asis\\", kAsisDepth, files);
-    // 5. 用户自定义 Mod / asi 一律走 XBase\Mods（由 XBaseModLoader 统一处理），
-    //    这里不扫描 Library / Mods，避免与 modloader 重复加载导致 std.asi 认不出调用者。
-    // 5. XBase\Mods 不再由 XBase 加载器扫描 —— 交给 XBaseModLoader.asi（modloader）统一处理，
-    //    避免与 modloader 的 std.asi 插件对同一批 .asi 重复加载。
+
+    // 5. 外部 modloader 特殊处理：若游戏里已有外部 modloader（如 scripts\modloader.asi），
+    //    内置 XBaseModLoader 让位（不加载），改由本加载器直接加载 XBase\Mods 下的 asi（如 XMenu）。
+    //    即“有外部 modloader 时内置让位”，而不是去停用外部 modloader。
+    if (ExternalModloaderPresent(game, xbase, loaderDirectory)) {
+        files.erase(std::remove_if(files.begin(), files.end(), [](const std::wstring& path) {
+            const std::size_t slash = path.find_last_of(L"\\/");
+            const std::wstring name = (slash == std::wstring::npos) ? path : path.substr(slash + 1);
+            return _wcsicmp(name.c_str(), L"XBaseModLoader.asi") == 0;
+        }), files.end());
+        CollectFolder(xbase + L"Mods\\", kModsDepth, files);
+    }
+    // 无外部 modloader 时：XBase\Mods 交给 XBaseModLoader.asi 统一处理（此处不扫 Mods）。
 
     // 大小写不敏感去重，保留首次出现的路径
     std::vector<std::wstring> unique;
