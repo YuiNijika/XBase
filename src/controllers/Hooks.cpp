@@ -1417,6 +1417,16 @@ LRESULT __stdcall WndProc(HWND window, UINT message, WPARAM wParam, LPARAM lPara
 #endif
     }
 
+    // 叠层菜单（WebView2/ImGui）打开期间统一抑制“失焦→自动暂停”：直接吃掉激活丢失消息，
+    // 不交给游戏窗口过程处理。外部窗口管理/抓帧场景之前因 g_externalWindowManager 跳过了
+    // HandleWindowModeMessage 的这段保护，导致开菜单时游戏在下面被暂停、关闭后露出暂停菜单。
+    if (WantsInput()
+        && ((message == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE)
+            || (message == WM_ACTIVATEAPP && wParam == FALSE)
+            || message == WM_KILLFOCUS)) {
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
+
     if (!g_externalWindowManager && g_windowMode != XBase::Hooks::WindowMode::Fullscreen) {
         LRESULT handled = 0;
         if (HandleWindowModeMessage(window, message, wParam, lParam, handled)) {

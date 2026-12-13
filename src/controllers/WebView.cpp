@@ -1124,6 +1124,9 @@ public:
             ActiveState().canGoForward = canGoForward;
             ActiveState().lastError = error;
             if (!url.empty()) ActiveState().url = url;
+            // 页面加载完成后置脏，让游戏线程的 ProcessPlacement 再推一次面板尺寸，
+            // 避免首帧尺寸未及时传递导致比例错/偏小
+            ActiveState().boundsApplied = false;
         }
         NotifyStateChanged();
         return S_OK;
@@ -1226,6 +1229,10 @@ public:
                 ActiveState().controller = controller;
                 ActiveState().controller->AddRef();
                 ActiveState().controller->put_IsVisible(FALSE);
+                // 新建控制器后必须强制重新应用面板尺寸：创建前 boundsApplied 已为 true，
+                // 若不清零，ApplyBoundsLocked 会因“几何未变”直接 early-return，从不对新控制器
+                // 执行 put_Bounds → 网页用默认尺寸渲染（比例错/偏小），直到用户拖拽触发 WM_SIZE 才纠正。
+                ActiveState().boundsApplied = false;
                 ApplyBoundsLocked();
                 ApplyZoomLocked();
 
