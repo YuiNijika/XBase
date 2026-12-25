@@ -2,7 +2,7 @@
 
 > GTA SA / VC / III 的底层能力库与单文件运行时。上层模组只通过 `include/XBase` 的公共头调用它，不碰 plugin-sdk、ImGui、D3D 或裸地址。
 
-当前版本：`v26.12.25`（`VersionTriple{26, 12, 25}`，编码 `26<<16 | 12<<8 | 25`）。当前 C ABI 版本：`XBASE_ABI_VERSION = 6`。
+当前版本：`v0.2.0`（`VersionTriple{0, 2, 0}`，编码 `0<<16 | 2<<8 | 0`）。当前 C ABI 版本：`XBASE_ABI_VERSION = 6`。
 
 ## 边界
 
