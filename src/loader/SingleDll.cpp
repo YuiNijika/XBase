@@ -128,7 +128,13 @@ void SingleDllAttach(void* module) {
     BootLog("SilentPatch: not linked for this target");
 #endif
 
-    if (!XBase::Loader::PrepareStartupTrigger()) {
+    // 兼容模式（XBase.asi 由外部 ASI Loader 加载）：启动 IAT 钩子可能已过窗口期，
+    // 不再等启动触发器，直接起 worker 只加载 XBase\Asis；外部常规目录交给外部加载器。
+    if (ExternalAsiLoaderDetected()) {
+        BootLog("asi load: external ASI loader present; loading XBase\\Asis via worker (external mode)");
+        HANDLE loadThread = CreateThread(nullptr, 0, AsiLoadFallbackThread, nullptr, 0, nullptr);
+        if (loadThread) CloseHandle(loadThread);
+    } else if (!XBase::Loader::PrepareStartupTrigger()) {
         BootLog("asi load: startup trigger unavailable; loading from worker fallback");
         HANDLE loadThread = CreateThread(nullptr, 0, AsiLoadFallbackThread, nullptr, 0, nullptr);
         if (loadThread) CloseHandle(loadThread);

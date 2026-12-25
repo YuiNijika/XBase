@@ -137,7 +137,12 @@ if /i "%CONFIG%"=="Release" (
         goto fail
     )
 
-    for %%P in (Runtime\SA\XBase.dll Runtime\VC\XBase.dll Runtime\III\XBase.dll Runtime\SA\vorbisFile.dll Runtime\Shim\dinput8.dll) do (
+    rem Compatibility XBase.asi is the exact same DLL binary under .asi extension for external ASI loaders.
+    for %%T in (SA VC III) do (
+        copy /Y "build\bin\%CONFIG%\Runtime\%%T\XBase.dll" "build\bin\%CONFIG%\Runtime\%%T\XBase.asi" >nul
+    )
+
+    for %%P in (Runtime\SA\XBase.dll Runtime\VC\XBase.dll Runtime\III\XBase.dll Runtime\SA\XBase.asi Runtime\VC\XBase.asi Runtime\III\XBase.asi Runtime\SA\vorbisFile.dll Runtime\Shim\dinput8.dll) do (
         if not exist "build\bin\%CONFIG%\%%P" (
             echo [Error] build\bin\%CONFIG%\%%P was not produced.
             goto fail
@@ -261,6 +266,14 @@ if exist "include\webview2\x86\WebView2Loader.dll" (
 if exist "symbols\%SYM_NAME%" (
     copy /Y "symbols\%SYM_NAME%" "%PKG%\XBase\Library\symbols\%SYM_NAME%" >nul
 )
+if exist "%RT%\%TAG%\XBase.asi" (
+    mkdir "%PKG%\compat" 2>nul
+    copy /Y "%RT%\%TAG%\XBase.asi" "%PKG%\compat\XBase.asi" >nul
+)
+> "%PKG%\compat\README.txt" echo Optional compatibility runtime: XBase.asi (for external ASI loaders like UAL).
+>>"%PKG%\compat\README.txt" echo Recommended: use root XBase.dll with the proxy shim (root package files). Only use XBase.asi if root XBase.dll cannot load in your environment.
+>>"%PKG%\compat\README.txt" echo How to use: copy XBase.asi into a folder your external ASI loader scans (for example plugins\XBase.asi). Keep XBase\ folder and its Library files in place.
+>>"%PKG%\compat\README.txt" echo Important: do NOT load both root XBase.dll and XBase.asi at the same time. If switching to XBase.asi, remove or rename root XBase.dll and do not use the XBase proxy dinput8.dll over an external ASI loader.
 
 > "%PKG%\XBase\Asis\README.txt" echo Put .asi files here; XBase loads them on startup.
 > "%PKG%\XBase\Mods\README.txt" echo Put each mod in its own subfolder for XBaseModLoader, e.g. Mods\MyMod\.

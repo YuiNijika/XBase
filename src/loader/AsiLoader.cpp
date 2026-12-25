@@ -4,6 +4,9 @@
 #include <XBase/Platform.h>
 
 #include <windows.h>
+#include <winver.h>
+
+#pragma comment(lib, "version.lib")
 
 #include <algorithm>
 #include <cwchar>
@@ -71,9 +74,12 @@ bool IsDotDir(const wchar_t* name) {
     return wcscmp(name, L".") == 0 || wcscmp(name, L"..") == 0;
 }
 
-// XBase.dll 自身所在目录，对应 UAL 的 "loader 目录"。
+// 运行时模块（XBase.dll 或 XBase.asi）自身所在目录，对应 UAL 的 "loader 目录"。
 std::wstring LoaderDirectory() {
-    const HMODULE self = GetModuleHandleW(L"XBase.dll");
+    HMODULE self = nullptr;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCSTR>(&LoaderDirectory), &self);
     if (!self) return {};
     std::wstring path(MAX_PATH, L'\0');
     for (;;) {
@@ -124,14 +130,53 @@ void CollectFolder(const std::wstring& dir, int remainingDepth, std::vector<std:
     }
 }
 
+// 检查游戏目录代理 dinput8.dll 是否为 UAL（UAL 也常直接以 dinput8.dll 形式放置，不一定叫 Ultimate-ASI-Loader.asi）。
+bool LoadedProxyIsUal(const wchar_t* moduleName, const std::wstring& systemDir) {
+    HMODULE m = GetModuleHandleW(moduleName);
+    if (!m) return false;
+    wchar_t path[MAX_PATH]{};
+    if (!GetModuleFileNameW(m, path, MAX_PATH)) return false;
+    // 排除 System32 原版代理 DLL；只认游戏本地目录加载的 UAL
+    if (_wcsicmp(path, (systemDir + std::wstring(L"\\") + moduleName).c_str()) == 0) return false;
+
+    DWORD handle = 0;
+    const DWORD size = GetFileVersionInfoSizeW(path, &handle);
+    if (size == 0 || size > 256 * 1024) return false;
+    std::vector<BYTE> info(size);
+    if (!GetFileVersionInfoW(path, 0, size, info.data())) return false;
+
+    UINT transLen = 0;
+    void* trans = nullptr;
+    if (!VerQueryValueW(info.data(), L"\\VarFileInfo\\Translation", &trans, &transLen) ||
+        transLen < 4 || !trans) return false;
+    const auto* langCp = static_cast<unsigned short*>(trans);
+    wchar_t query[128]{};
+    swprintf_s(query, L"\\StringFileInfo\\%04x%04x\\FileDescription", langCp[0], langCp[1]);
+    void* value = nullptr;
+    UINT valueLen = 0;
+    if (!VerQueryValueW(info.data(), query, &value, &valueLen) || !value) return false;
+    return wcsstr(static_cast<const wchar_t*>(value), L"Ultimate ASI Loader") != nullptr;
+}
+
 // 外部是否已有 ASI Loader（UAL 等）。命中时内置 AsiLoader 只加载 XBase\Asis，
 // 不再扫游戏根目录 / scripts / plugins（交给外部 ASI Loader）。
 bool ExternalAsiLoaderPresent(const std::wstring& game, const std::wstring& loaderDirectory) {
     // 逃生开关：误判时放这个文件强制走内置加载器（加载 root/scripts/plugins）
     if (GetFileAttributesW((game + L"XBase_no_external_asiloader.txt").c_str()) != INVALID_FILE_ATTRIBUTES) return false;
-    // UAL 配置
-    if (GetFileAttributesW((game + L"global.ini").c_str()) != INVALID_FILE_ATTRIBUTES) return true;
-    // 常见 ASI loader asi
+    // UAL 配置路径（与 UAL loader.cpp 的 g_iniPaths 对齐）
+    const wchar_t* iniPaths[] = {
+        L"global.ini", L"dinput8.ini", L"d3d8.ini",
+        L"scripts\\global.ini", L"plugins\\global.ini",
+    };
+    for (const wchar_t* rel : iniPaths) {
+        if (GetFileAttributesW((game + rel).c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+    }
+
+    wchar_t sysDir[MAX_PATH]{};
+    GetSystemDirectoryW(sysDir, MAX_PATH);
+    const std::wstring sys = sysDir;
+    if (LoadedProxyIsUal(L"dinput8.dll", sys) || LoadedProxyIsUal(L"d3d8.dll", sys)) return true;
+
     const wchar_t* asiNames[] = {
         L"Ultimate-ASI-Loader.asi", L"III.VC.SA.ASI.Loader.asi",
         L"GTAIII.ASI.Loader.asi", L"GTAVC.ASI.Loader.asi", L"GTASA.ASI.Loader.asi",
@@ -146,8 +191,6 @@ bool ExternalAsiLoaderPresent(const std::wstring& game, const std::wstring& load
             if (GetFileAttributesW((base + name).c_str()) != INVALID_FILE_ATTRIBUTES) return true;
         }
     }
-    // 注：不再用“大体积代理 DLL”判据（会被 ENB/HD 类大型 d3d8.dll 误判导致 mods 全不加载）。
-    // 仅以 global.ini / 明确的 loader asi 名为准；误判时可用 XBase_no_external_asiloader.txt 强制内置。
     return false;
 }
 
@@ -322,6 +365,11 @@ bool PatchStartupImport(const char* name, void** slot) {
 
 } // namespace
 
+bool ExternalAsiLoaderDetected() {
+    const std::string gameUtf8 = XBase::Platform::GameDirectory();
+    return ExternalAsiLoaderPresent(Utf8ToWide(gameUtf8), LoaderDirectory());
+}
+
 bool PrepareStartupTrigger() {
     std::lock_guard<std::mutex> lock(g_startupMutex);
     if (g_startupPrepared) return !g_startupSlots.empty();
@@ -387,7 +435,10 @@ void Install() {
         }
     }
 
-    const HMODULE self = GetModuleHandleW(L"XBase.dll");
+    HMODULE self = nullptr;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        reinterpret_cast<LPCSTR>(&LoaderDirectory), &self);
     for (const std::wstring& file : candidates) {
         const std::string display = WideToUtf8(file);
         if (GetModuleHandleW(file.c_str()) != nullptr) {

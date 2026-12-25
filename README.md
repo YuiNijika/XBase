@@ -26,10 +26,20 @@ flowchart LR
 | --- | --- | --- |
 | 版本静态库 | `XBaseSA.lib` / `XBaseVC.lib` / `XBaseIII.lib` | 宿主直接静态链接（如 XMenu） |
 | 单文件运行时 | `<游戏根目录>\XBase.dll`（每游戏一份） | 进程内唯一运行时，内置 ASI 加载器与 SilentPatch（VC/III），导出 `xbaseGetRuntime` |
-| 代理加载桩 | `dinput8.dll`（VC/III）/ `vorbisFile.dll`（SA） | 转发系统/原版 DLL 导出并在启动早期拉起根目录 `XBase.dll` |
+| 代理加载桩 | `dinput8.dll`（VC/III）/ `vorbisFile.dll`（SA） | 转发系统/原版 DLL 导出并在启动早期拉起根目录 `XBase.dll`（**推荐主形态**） |
+| 兼容运行时 | `compat/XBase.asi`（与 `XBase.dll` 完全同一份二进制） | 部分环境依赖冲突导致根 `XBase.dll` 不便加载时，交给外部 ASI Loader（如 UAL）当 `.asi` 加载的**兼容备选** |
 | 入口静态库 | `XBaseBootstrap.lib` / `XBasePayloadEntry.lib` / `XBaseModEntry.lib` | loader asi、两段式 payload dll、单文件 asi 的入口 |
 
 入口静态库已自足：清单校验、路径与编码转换、原生启动日志和异常钩子所需源码全部在 `ENTRY_SUPPORT_SOURCES` 中，只链 `XBaseBootstrap.lib` 的宿主不需要再链 `XBaseSA.lib`。已废弃的 `XBaseRuntimeEntry.lib`、`src/main.cpp`、`src/controllers/CoreStub.cpp` 与独立 viewer 工程不再存在。
+
+### 兼容加载形态：`XBase.asi`（外部 ASI Loader 加载）
+
+`.asi` 本质就是 PE DLL，因此构建把 `XBase.dll` 原样另存一份 `XBase.asi` 放在直丢包的 `compat/` 子目录（同时也在 `build/bin/Release/Runtime/<TAG>/XBase.asi`），不在根目录直接混放，避免外部加载器把两份运行时都拉起来。
+
+- 适用场景：游戏环境已有 UAL 等外部 ASI Loader（如 `dinput8.dll` 是 UAL）或因依赖问题根目录 `XBase.dll` 不方便直接用代理桩拉起时。
+- 用法：把 `compat\XBase.asi` 复制到外部加载器会扫描的目录（如 `plugins\XBase.asi` 或 `scripts\XBase.asi`），保留 `XBase\` 目录及 `Library\` 文件；**不要同时加载根 `XBase.dll` 和 `XBase.asi`**（用外部加载器模式时移除/改名根 `XBase.dll` 并避免代理桩 `dinput8.dll` 顶掉外部加载器）。
+- 复用保护：`Bootstrap` 的 `EnsureRuntime` 先通过 Toolhelp 快照在所有已加载模块中查找 `xbaseGetRuntime` 导出，命中（无论是 `XBase.dll` 还是 `plugins\XBase.asi`）就直接复用该模块，绝不二次 `LoadLibrary` 另一份运行时。
+- 分工：检测到外部 ASI Loader（`global.ini`、`<代理名>.ini`、`plugins\global.ini`、已加载的 UAL 代理 `FileDescription` 或已知 loader asi）时，`XBase.asi` 的内置加载器起 worker **只加载 `XBase\Asis`**（如 `XBaseModLoader.asi`），根目录/`scripts`/`plugins` 交给外部 UAL 加载；外部 UAL 不存在时仍走启动 API 触发器全量扫描。
 
 ### 单文件运行时与 ASI 加载
 

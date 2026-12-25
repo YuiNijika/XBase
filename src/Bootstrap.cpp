@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <mutex>
 #include <string>
+#include <tlhelp32.h>
 #include <windows.h>
 
 namespace XBase::Bootstrap {
@@ -190,20 +191,43 @@ void SafeFreeLibrary(HMODULE module) {
 // - 新 mod 配旧运行时：xbaseGetRuntime 对新 abiVersion 返回空则回退请求 1，只要求 v1 基础段存在，
 //   更高版本字段一律由调用方按 table->size / 偏移检查后再用。
 // - 旧 mod 配新运行时：结构只追加字段，旧 mod 读自己认识的 size 段即可。
+// 在进程已加载模块里找导出了 xbaseGetRuntime 的那份运行时：
+// 支持主形态 XBase.dll，也支持被外部 ASI Loader 加载的 XBase.asi 或任意改名的运行时，
+// 避免根目录 XBase.dll 和外部已加载的 .asi 运行时同时被拉起两份。
+HMODULE FindLoadedRuntimeModule() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
+    if (snap == INVALID_HANDLE_VALUE) return nullptr;
+
+    HMODULE found = nullptr;
+    MODULEENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (Module32FirstW(snap, &entry)) {
+        do {
+            if (!entry.hModule || !entry.szExePath[0]) continue;
+            if (GetProcAddress(entry.hModule, XBASE_GET_RUNTIME_NAME)) {
+                HMODULE owned = LoadLibraryW(entry.szExePath);
+                found = owned ? owned : entry.hModule;
+                break;
+            }
+        } while (Module32NextW(snap, &entry));
+    }
+    CloseHandle(snap);
+    return found;
+}
+
 bool EnsureRuntime(HMODULE /*module*/, DetectedGame game, const std::string& hostName) {
     if (runtimeTable) return true;
 
     const std::string gameRoot = DirectoryFromModule(nullptr);
     const std::string suffix = GameSuffix(game);
 
-    // 1. 单文件主形态：进程内已加载的根目录 XBase.dll（通常由 shim 拉起）。
-    HMODULE candidate = GetModuleHandleW(L"XBase.dll");
-    if (candidate) {
-        // LoadLibrary 已加载模块只增加引用计数、不重跑 DllMain，保证我们持有一份自己的引用。
-        wchar_t full[MAX_PATH]{};
-        GetModuleFileNameW(candidate, full, MAX_PATH);
-        HMODULE owned = LoadLibraryW(full);
-        runtimeModule = owned ? owned : candidate;
+    // 1. 复用进程内已加载的运行时（XBase.dll 主形态或外部 ASI Loader 加载的 XBase.asi）。
+    runtimeModule = FindLoadedRuntimeModule();
+    if (runtimeModule) {
+        wchar_t loadedPath[MAX_PATH]{};
+        GetModuleFileNameW(runtimeModule, loadedPath, MAX_PATH);
+        NativeLog::Write("bootstrap", "INFO",
+            ("reusing loaded runtime module: " + ToUtf8(loadedPath)).c_str());
     }
 
     // 2. 游戏根目录 XBase.dll（shim 未注入时的按需拉起）。
