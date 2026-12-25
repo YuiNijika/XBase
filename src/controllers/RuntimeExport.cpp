@@ -5,6 +5,7 @@
 #include <XBase/Hooks.h>
 #include <XBase/Host.h>
 #include <XBase/Input.h>
+#include <XBase/Json.h>
 #include <XBase/Log.h>
 #include <XBase/Platform.h>
 #include <XBase/UI.h>
@@ -13,8 +14,7 @@
 #include "PanelAbi.h"
 #include "ConfigInternal.h"
 #include "LogInternal.h"
-#include "../plugins/PluginEngine.h"
-#include "../plugins/PluginHost.h"
+#include "../runtime/HostBridge.h"
 
 #include <cstring>
 #include <intrin.h>
@@ -88,7 +88,6 @@ void DispatchGameInit() {
 void DispatchProcess() {
     // 领域分发只在共享库里跑一次，mod 不要再各调一遍
     XBase::Core::Process();
-    XBase::Plugins::Process(XBase::Hooks::GetFrameDeltaSeconds());
     for (const HostSink& sink : SnapshotSinks()) {
         if (sink.onProcess) sink.onProcess(sink.userData);
     }
@@ -101,7 +100,7 @@ int Acquire(const char* modName) {
         " refcount=" + std::to_string(g_refCount));
     if (g_started) return 1;
     g_started = true;
-    XBase::Plugins::SetHost(XBase::Plugins::CreateRuntimeHost());
+    XBase::HostBridge::ClearServices();
     XBase::Core::Init(XBase::Core::AllDomains);
     XBase::Host::Install({DispatchGameInit, DispatchProcess});
     XBase::Log::Info("runtime acquire: Core and Host initialized");
@@ -392,17 +391,14 @@ int PluginsDirectory(char* buffer, std::uint32_t capacity) {
 
 int SetHostServices(const XBaseHostServices* services) {
     if (!services) {
-        XBase::Plugins::SetHost(XBase::Plugins::CreateRuntimeHost());
+        XBase::HostBridge::ClearServices();
         XBase::Core::SetEnabledDomains(XBase::Core::AllDomains);
         return 1;
     }
     if (services->abiVersion > XBASE_ABI_VERSION) return 0;
     if (services->size < sizeof(XBaseHostServices)) return 0;
-    std::unique_ptr<XBase::Plugins::Host> host = XBase::Plugins::CreateAbiHost(*services);
-    if (!host) return 0;
-    XBase::Plugins::SetHost(std::move(host));
-    // 宿主接管游戏逻辑与渲染后，运行时只保留唯一的 Panel/WebView 域，
-    // 避免 gameplay 与 Overlay 在宿主和运行时各跑一遍。
+    XBase::HostBridge::SetServices(*services);
+    // 宿主接管游戏逻辑与渲染后，运行时只保留 Panel/WebView 域，避免与宿主重复驱动 gameplay。
     XBase::Core::SetEnabledDomains(
         XBase::Core::DomainBit(XBase::Core::Domain::Panel)
         | XBase::Core::DomainBit(XBase::Core::Domain::WebView));
@@ -410,40 +406,41 @@ int SetHostServices(const XBaseHostServices* services) {
 }
 
 void ClearHostServices() {
-    XBase::Plugins::SetHost(XBase::Plugins::CreateRuntimeHost());
-    // 宿主卸载后，共享运行时重新拥有 Panel/WebView/Overlay 等全部领域。
+    XBase::HostBridge::ClearServices();
     XBase::Core::SetEnabledDomains(XBase::Core::AllDomains);
 }
 
-void PluginsRender() {
-    XBase::Plugins::Render();
-}
+// JS/TS 插件引擎已移除。以下函数槽保留在 ABI 表原偏移处并指向安全桩：
+// 即使旧模组不做判空直接调用，也只会得到空列表/失败码或无操作，不会跳 0x0 崩溃。
+void PluginsRender() {}
 
 int PluginsListJson(char* buffer, std::uint32_t capacity) {
-    return CopyText(XBase::Plugins::ListJson(), buffer, capacity);
+    XBase::Json::Value root;
+    root.type = XBase::Json::Value::Object;
+    root.data = std::unordered_map<std::string, XBase::Json::Value>();
+    root.Set("directory", XBase::Json::Value(XBase::Platform::PluginsDirectory()));
+    root.Set("autoReload", XBase::Json::Value(false));
+    XBase::Json::Value list;
+    list.type = XBase::Json::Value::Array;
+    list.data = std::vector<XBase::Json::Value>();
+    root.Set("plugins", list);
+    return CopyText(root.Serialize(false), buffer, capacity);
 }
 
-int PluginsStatusJson(const char* pluginId, char* buffer, std::uint32_t capacity) {
-    return CopyText(
-        XBase::Plugins::StatusJson(pluginId ? pluginId : ""),
-        buffer,
-        capacity);
+int PluginsStatusJson(const char* /*pluginId*/, char* buffer, std::uint32_t capacity) {
+    return CopyText("{}", buffer, capacity);
 }
 
-int PluginsReload(const char* pluginId) {
-    if (!pluginId || !*pluginId) return 0;
-    XBase::Plugins::QueueReload(pluginId);
-    return 1;
+int PluginsReload(const char* /*pluginId*/) {
+    return 0;
 }
 
-int PluginsSetEnabled(const char* pluginId, int enabled) {
-    if (!pluginId || !*pluginId) return 0;
-    XBase::Plugins::QueueSetEnabled(pluginId, enabled != 0);
-    return 1;
+int PluginsSetEnabled(const char* /*pluginId*/, int /*enabled*/) {
+    return 0;
 }
 
-int PluginsOpenLog(const char* pluginId) {
-    return pluginId && XBase::Plugins::OpenLog(pluginId) ? 1 : 0;
+int PluginsOpenLog(const char* /*pluginId*/) {
+    return 0;
 }
 
 XBaseRuntime BuildTable() {

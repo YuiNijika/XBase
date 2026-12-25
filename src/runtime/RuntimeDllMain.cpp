@@ -5,7 +5,6 @@
 #include <XBase/Log.h>
 #include <XBase/Version.h>
 
-#include "../plugins/PluginEngine.h"
 #include "../loader/SingleDll.h"
 #include "../loader/BootLog.h"
 
@@ -33,7 +32,6 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved) {
 #if defined(XBASE_SINGLE_DLL)
         XBase::Loader::SingleDllDetach();
 #endif
-        XBase::Plugins::Shutdown();
 #if defined(XBASE_SINGLE_DLL)
         // 在 DLL 代码卸载前摘掉本模块的 VEH/UEF/ExitProcess 钩子，杜绝悬空回调地址。
         XBase::Loader::UninstallCrashHandler();

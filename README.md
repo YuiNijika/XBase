@@ -187,7 +187,12 @@ linkoptions { "/WHOLEARCHIVE:XBaseModEntry.lib" }
 
 ## 配置（`XBase\Library\config.json`）
 
-库级中央配置，首次部署由构建投放模板，使用 XBase Launcher 配置编辑器维护（schema `xbase-library-config/v1`）。`modloader.enabled` 与 `modloader.plugins.<name>` 已生效；界面、窗口模式与热键属于各模组自身 `Mods\<mod>\config.json`。
+库级中央配置，首次部署由构建投放模板（schema `xbase-library-config/v1`），手工编辑 `config.json` 维护。`modloader.enabled` 与 `modloader.plugins.<name>` 已生效；界面、窗口模式与热键属于各模组自身 `Mods\<mod>\config.json`。
+
+## 当前范围说明
+
+- 本仓库不含 `launcher/`（旧 Launcher 源码仅保留在归档分支 `v26.12.25` 与同级目录 `XBase_v26.12.25`）。
+- 不含 JS/TS 插件引擎（QuickJS、`src/plugins/`、插件模板与示例均已移除）。`Abi.h` 中 `XBaseHostServices` 与 `setHostServices` / `clearHostServices` 宿主服务桥保留；`XBaseRuntime` 中其余 `plugins*` 槽位保留原偏移但指向安全桩（`pluginsRender` 无操作，`pluginsListJson` 返回空 `plugins` 数组，`pluginsStatusJson` 返回 `{}`，`pluginsReload` / `pluginsSetEnabled` / `pluginsOpenLog` 返回 0），旧 ABI 调用方即使不判空调用也不会崩。
 
 ## 开源引用与致谢
 

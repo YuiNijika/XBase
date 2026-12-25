@@ -37,29 +37,6 @@ defines {
     "_CRT_NON_CONFORMING_SWPRINTFS",
 }
 
--- QuickJS-ng amalgam, linked into the single-file runtime only.
-project "QuickJS"
-    kind "StaticLib"
-    targetname "QuickJS"
-    language "C"
-    files {
-        "third_party/quickjs/quickjs.h",
-        "third_party/quickjs/quickjs-amalgam.c",
-        "third_party/quickjs/LICENSE",
-    }
-    includedirs { "third_party/quickjs" }
-    buildoptions { "/std:c11", "/experimental:c11atomics", "/utf-8", "/O2" }
-
-    filter "configurations:Debug"
-        defines { "DEBUG" }
-        optimize "Off"
-        symbols "On"
-    filter "configurations:Release"
-        defines { "NDEBUG" }
-        optimize "Speed"
-        symbols "Off"
-    filter {}
-
 local IMGUI_HOOK_FILES = {
     "include/imgui/imgui.cpp",
     "include/imgui/imgui_draw.cpp",
@@ -169,7 +146,8 @@ end
 
 local RUNTIME_ONLY_FILES = {
     "src/controllers/RuntimeExport.cpp",
-    "src/plugins/*.cpp",
+    "src/runtime/HostBridge.h",
+    "src/runtime/HostBridge.cpp",
     "src/runtime/RuntimeDllMain.cpp",
 }
 
@@ -210,7 +188,6 @@ local function add_game_includes(sdkName, gameName)
         path.join(pluginSdkDir, "shared", "game"),
         path.join(pluginSdkDir, "shared", "dxsdk"),
         path.join(pluginSdkDir, "stb"),
-        "third_party/quickjs",
     }
 end
 
@@ -298,7 +275,7 @@ local function add_runtime_target(projectName, runtimeTag, sdkName, gameName, ga
         implibdir "build/implib/%{cfg.buildcfg}"
 
         libdirs { path.join(pluginSdkDir, "output", "lib") }
-        links { sdkLib, "QuickJS" }
+        links { sdkLib }
         if opts.extraLinks then links(opts.extraLinks) end
 
         files { "include/XBase/**.h", "src/backends/*.h", "src/Version.cpp" }

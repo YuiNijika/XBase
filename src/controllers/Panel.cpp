@@ -17,7 +17,7 @@
 #include "imgui.h"
 
 #if defined(XBASE_RUNTIME_DLL)
-#include "../plugins/PluginEngine.h"
+#include "../runtime/HostBridge.h"
 #endif
 
 #include <algorithm>
@@ -46,8 +46,7 @@ constexpr Input::Hotkey kPanelHotkey{Input::Key::P, 0};
 
 bool HostOwnsRender() {
 #if defined(XBASE_RUNTIME_DLL)
-    const XBase::Plugins::Host* host = XBase::Plugins::CurrentHost();
-    return host && host->HostDrivesRender();
+    return XBase::HostBridge::HostDrivesRender();
 #else
     return false;
 #endif
