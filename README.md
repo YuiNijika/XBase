@@ -39,7 +39,7 @@ flowchart LR
 - 适用场景：游戏环境已有 UAL 等外部 ASI Loader（如 `dinput8.dll` 是 UAL）或因依赖问题根目录 `XBase.dll` 不方便直接用代理桩拉起时。
 - 用法：把 `compat\XBase.asi` 复制到外部加载器会扫描的目录（如 `plugins\XBase.asi` 或 `scripts\XBase.asi`），保留 `XBase\` 目录及 `Library\` 文件；**不要同时加载根 `XBase.dll` 和 `XBase.asi`**（用外部加载器模式时移除/改名根 `XBase.dll` 并避免代理桩 `dinput8.dll` 顶掉外部加载器）。
 - 复用保护：`Bootstrap` 的 `EnsureRuntime` 先通过 Toolhelp 快照在所有已加载模块中查找 `xbaseGetRuntime` 导出，命中（无论是 `XBase.dll` 还是 `plugins\XBase.asi`）就直接复用该模块，绝不二次 `LoadLibrary` 另一份运行时。
-- 分工：检测到外部 ASI Loader（`global.ini`、`<代理名>.ini`、`plugins\global.ini`、已加载的 UAL 代理 `FileDescription` 或已知 loader asi）时，`XBase.asi` 的内置加载器起 worker **只加载 `XBase\Asis`**（如 `XBaseModLoader.asi`），根目录/`scripts`/`plugins` 交给外部 UAL 加载；外部 UAL 不存在时仍走启动 API 触发器全量扫描。
+- 分工：检测到外部 ASI Loader（`global.ini`、`dinput8.ini`、`d3d8.ini`、`scripts|plugins\global.ini`、已加载 UAL 代理的 `FileDescription` 或已知 loader asi）时，XBase **只提供运行时**——内置 AsiLoader 与内置 `XBaseModLoader` 完全不启用（避免外部已有 `scripts\modloader.asi` 时出现两套 ModLoader / 两套 `std.asi` 交叉识别冲突）；根目录、`scripts`、`plugins` 以及 `XBase\Asis` 之外目录的模组都由外部环境已有的加载器与 ModLoader 管理。内置 SilentPatch 也会在外部目录（含 `modloader\` 递归目录）或进程已加载 SilentPatch 模块时自动让位。模组侧 `Bootstrap` 找不到已加载运行时时按自身目录 → `plugins` → `scripts` → 根目录顺序从磁盘按需加载 `XBase.asi`，加载顺序无关。想强制使用 XBase 自包含全套加载，可放 `XBase_no_external_asiloader.txt` 逃生开关。外部 UAL 不存在时默认走启动 API 触发器由内置加载器全量扫描。
 
 ### 单文件运行时与 ASI 加载
 
@@ -59,8 +59,8 @@ flowchart LR
 
 | 外部组件 | XBase 行为 | 逃生开关（放 `<游戏根目录>\`） |
 | --- | --- | --- |
-| 外部 ASI Loader（存在 `global.ini` 或常见 loader asi 名） | 内置加载器只加载 `XBase\Asis`，把根目录/`scripts`/`plugins` 留给外部加载器 | 建空文件 `XBase_no_external_asiloader.txt` 强制内置全量扫描 |
-| 外部 SilentPatch asi（VC/III） | 跳过内置 SilentPatch，避免重复打补丁触发 `0xC0000409` | 建空文件 `XBase_no_silentpatch.txt` 只关闭内置 SilentPatch |
+| 外部 ASI Loader（见上文 UAL ini / 代理 FileDescription / loader asi 判定） | XBase 只提供运行时：内置 AsiLoader 与内置 `XBaseModLoader` 均不启动，ASI 与 ModLoader 加载全交给外部加载器环境，杜绝双 ModLoader / 双 `std.asi` 冲突 | 建空文件 `XBase_no_external_asiloader.txt` 强制回到 XBase 自包含内置全量加载 |
+| 外部 SilentPatch asi（含 `modloader\` 递归目录）或已加载的 SilentPatch 模块 | 跳过内置 SilentPatch，避免重复打补丁触发 `0xC0000409` 栈破坏 | 建空文件 `XBase_no_silentpatch.txt` 只关闭内置 SilentPatch |
 | 已加载过的 asi（同全路径） | `GetModuleHandleW` 命中则记 `SKIP(loaded)`，不重复初始化 | — |
 
 ## 前置条件
@@ -190,7 +190,7 @@ linkoptions { "/WHOLEARCHIVE:XBaseModEntry.lib" }
 | 游戏起不来 / 黑屏 | 看 `XBase\Logs\Boot.log` 最后一条：定位卡在 `shim` → `SilentPatch` → `asiloader TRY` 哪一步；`Boot.log` 或 `Crash.log` 有 `FATAL` 段与 `Crash\*.dmp` 则直接定位崩溃地址 |
 | 启动后立刻报错弹窗 | 看 `Boot.log` 中 `[bootstrap]` 行（`DetectGame` 失败、`XBase.dll` 缺失或 payload 路径不存在） |
 | 上次崩溃原因不明 | 查 `XBase\Logs\Crash.log` 追加段、`XBase\Logs\Crash\` 的 `.dmp`、`Boot.log` 是否缺 `clean exit via ExitProcess`、是否有 `previous session ended abnormally` |
-| asi 没被内置加载器加载 | 查 `Boot.log` 里 `[asiloader]`：是否因外部 UAL 只加载了 `XBase\Asis`；要强制全量扫描可放 `XBase_no_external_asiloader.txt` |
+| 外部模式下 ASI 没按预期加载 | 查 `Boot.log`：若出现 `XBase built-in ASI loader disabled (runtime only)` 说明外部加载器模式生效，ASI 应放到外部 UAL / 外部 ModLoader 的扫描目录；要切回内置自包含全量加载可放 `XBase_no_external_asiloader.txt` |
 | `std.asi: translator.SetupASI failed to identify caller ASI!` | `XBaseModLoader.asi` 放错位置；必须在 `XBase\Asis\` 下 |
 | SA 没声音（不崩） | 检查原 `vorbisFile.dll` 是否已改名为 `vorbisHooked.dll`；`Boot.log` 会记 `vorbisHooked.dll load FAILED` |
 | 只链 `XBaseBootstrap.lib` LNK2019 | 若在 `Bootstrap.cpp` 引新 `.cpp` 依赖，需同步 premake 的 `ENTRY_SUPPORT_SOURCES` |
