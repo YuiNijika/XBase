@@ -10,6 +10,7 @@
 #include <mutex>
 #include <string>
 #include <tlhelp32.h>
+#include <vector>
 #include <windows.h>
 
 namespace XBase::Bootstrap {
@@ -215,7 +216,25 @@ HMODULE FindLoadedRuntimeModule() {
     return found;
 }
 
-bool EnsureRuntime(HMODULE /*module*/, DetectedGame game, const std::string& hostName) {
+// 在外部 ASI Loader 目录里找 XBase.asi 兼容运行时文件：谁先加载都可能，模组先到时主动把它 LoadLibrary 起来。
+std::string FindXBaseAsiOnDisk(HMODULE loaderModule) {
+    const std::string gameRoot = DirectoryFromModule(nullptr);
+    std::vector<std::string> dirs;
+    const std::string modDir = DirectoryFromModule(loaderModule);
+    if (!modDir.empty()) dirs.push_back(modDir);
+    if (!gameRoot.empty()) {
+        dirs.push_back(gameRoot + "plugins\\");
+        dirs.push_back(gameRoot + "scripts\\");
+        dirs.push_back(gameRoot);
+    }
+    for (const std::string& dir : dirs) {
+        const std::string candidate = dir + "XBase.asi";
+        if (FileExists(candidate)) return candidate;
+    }
+    return {};
+}
+
+bool EnsureRuntime(HMODULE loaderModule, DetectedGame game, const std::string& hostName) {
     if (runtimeTable) return true;
 
     const std::string gameRoot = DirectoryFromModule(nullptr);
@@ -230,11 +249,24 @@ bool EnsureRuntime(HMODULE /*module*/, DetectedGame game, const std::string& hos
             ("reusing loaded runtime module: " + ToUtf8(loadedPath)).c_str());
     }
 
-    // 2. 游戏根目录 XBase.dll（shim 未注入时的按需拉起）。
+    // 2. 游戏根目录 XBase.dll（主推荐形态，shim 未注入时的按需拉起）。
     if (!runtimeModule && !gameRoot.empty()) {
         const std::string rootPath = gameRoot + "XBase.dll";
         if (FileExists(rootPath)) {
             runtimeModule = LoadLibraryW(ToWide(rootPath).c_str());
+        }
+    }
+
+    // 2b. 兼容形态 XBase.asi：如果本模组先于 XBase.asi 被外部加载器加载，主动从磁盘加载它。
+    // 之后 UAL 扫到该路径时 GetModuleHandleW 会命中，不会再重复加载。
+    if (!runtimeModule) {
+        const std::string asiPath = FindXBaseAsiOnDisk(loaderModule);
+        if (!asiPath.empty()) {
+            runtimeModule = LoadLibraryW(ToWide(asiPath).c_str());
+            if (runtimeModule) {
+                NativeLog::Write("bootstrap", "INFO",
+                    ("loaded XBase.asi runtime on demand from: " + asiPath).c_str());
+            }
         }
     }
 
