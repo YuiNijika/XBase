@@ -7,6 +7,7 @@
 
 #include <windows.h>
 
+#include <cwctype>
 #include <string>
 #include <vector>
 
@@ -77,12 +78,53 @@ bool AnyFilePresent(const std::vector<std::wstring>& fileNames) {
     return false;
 }
 
+bool FileNameIsSilentPatch(const std::wstring& name) {
+    static const wchar_t* const names[] = {
+        L"silentpatchiii.asi", L"silentpatchvc.asi", L"silentpatchsa.asi",
+        L"iii.vc.sa.silentpatch.asi", L"silentpatch.asi",
+    };
+    std::wstring lower = name;
+    for (auto& c : lower) c = static_cast<wchar_t>(towlower(c));
+    for (const wchar_t* n : names) if (lower == n) return true;
+    return false;
+}
+
+// 外部 ModLoader 目录（如 modloader\scripts\SilentPatch\SilentPatchVC.asi）里的 SilentPatch 也参与检测，
+// 避免内置 SilentPatch 与外部 ModLoader 安装的 SilentPatch 重复打补丁。
+bool FindSilentPatchInTree(const std::wstring& dir, int depth) {
+    if (depth < 0 || dir.empty()) return false;
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((dir + L"*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    bool found = false;
+    do {
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+        const std::wstring full = dir + fd.cFileName;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                FindSilentPatchInTree(full + L"\\", depth - 1)) {
+                found = true;
+                break;
+            }
+        } else if (FileNameIsSilentPatch(fd.cFileName)) {
+            found = true;
+            break;
+        }
+    } while (!found && FindNextFileW(h, &fd));
+    FindClose(h);
+    return found;
+}
+
 // 外部是否已提供 SilentPatch（VC/III/SA 命名均覆盖）
 bool ExternalSilentPatchPresent() {
-    return AnyFilePresent({
+    if (AnyFilePresent({
         L"SilentPatchIII.asi", L"SilentPatchVC.asi", L"SilentPatchSA.asi",
         L"III.VC.SA.SilentPatch.asi", L"SilentPatch.asi",
-    });
+    })) return true;
+    // 已经被外部加载器加载进进程的 SilentPatch 模块也跳过内置安装
+    if (GetModuleHandleW(L"SilentPatchVC.asi") || GetModuleHandleW(L"SilentPatchIII.asi") ||
+        GetModuleHandleW(L"SilentPatchSA.asi")) return true;
+    return FindSilentPatchInTree(GameRootW() + L"modloader\\", 4);
 }
 
 } // namespace
@@ -128,12 +170,11 @@ void SingleDllAttach(void* module) {
     BootLog("SilentPatch: not linked for this target");
 #endif
 
-    // 兼容模式（XBase.asi 由外部 ASI Loader 加载）：启动 IAT 钩子可能已过窗口期，
-    // 不再等启动触发器，直接起 worker 只加载 XBase\Asis；外部常规目录交给外部加载器。
+    // 外部加载器模式（环境已有 UAL 或外部 ModLoader）：
+    // XBase 只提供运行时，不再拉起内置 AsiLoader 或第二个 XBaseModLoader，
+    // 避免两套 std.asi 路径钩子与重复模组目录互相嵌套导致冲突崩溃。
     if (ExternalAsiLoaderDetected()) {
-        BootLog("asi load: external ASI loader present; loading XBase\\Asis via worker (external mode)");
-        HANDLE loadThread = CreateThread(nullptr, 0, AsiLoadFallbackThread, nullptr, 0, nullptr);
-        if (loadThread) CloseHandle(loadThread);
+        BootLog("asi load: external ASI loader present; XBase built-in ASI loader disabled (runtime only)");
     } else if (!XBase::Loader::PrepareStartupTrigger()) {
         BootLog("asi load: startup trigger unavailable; loading from worker fallback");
         HANDLE loadThread = CreateThread(nullptr, 0, AsiLoadFallbackThread, nullptr, 0, nullptr);

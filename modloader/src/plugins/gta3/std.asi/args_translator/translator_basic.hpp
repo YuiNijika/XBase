@@ -478,38 +478,31 @@ struct path_translator_basic : public path_translator_base
         // Gets information from pointer @pReturn inside a module
         bool FindInfo(void* pCaller)
         {
-            static bool bAntiFlood = false; // Avoid flooding error message
-            
+            static bool bAntiFlood = false; // Avoid flooding log output
+
             if(pCaller) // Succesfully got caller pointer?
             {
                 if(Symbol == aSetCurrentDirectoryA)
                 {
                     this->bSetDir = (pCaller == memory_pointer(0x836F3B).get());
                 }
-                    
+
                 // Identify the caller ASI from code segment pointer
                 if(SetupASI(plugin_ptr->cast<ThePlugin>().FindModuleFromAddress(pCaller), Symbol, LibName))
                     return true;
-                else
-                    plugin_ptr->Error("std.asi: translator.SetupASI failed to identify caller ASI!");
             }
-            else
+
+            // Any identification failure (unregistered caller module loaded by UAL/other loader,
+            // or missing backtrace address) must fall back to the valid singleton so callers
+            // never dereference a null info.base at base->fun / base->argtype.
+            // Never pop a modal dialog inside an API hook thread.
+            this->base = StaticGetSingleton();
+            if(!bAntiFlood)
             {
-                // We don't have the caller pointer!!! WHAT TO DO?!?!?!?!
-                // Let's calm down, and use our singleton instead ;)
-                this->base = StaticGetSingleton();
-                
-                // Log about failure on this symbol/library only once
-                if(!bAntiFlood)
-                {
-                    // Let's log about this situation we have here...
-                    plugin_ptr->Log("Warning: std.asi failed to CaptureStackBackTrace for %s:%s! Trying singleton!",
-                                   LibName, Symbol);
-                    bAntiFlood = true;
-                }
+                plugin_ptr->Log("Warning: std.asi skipped path translation for unrecognized caller on %s:%s; passing through!",
+                                LibName, Symbol);
+                bAntiFlood = true;
             }
-            
-            // We failed to find the asi module from the caller pointer...
             return false;
         }
     };
