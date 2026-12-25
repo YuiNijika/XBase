@@ -24,6 +24,9 @@ extern "C" void SilentPatchSA_Install();
 namespace {
 
 DWORD WINAPI AsiLoadFallbackThread(LPVOID) {
+    // 外部加载器模式下延迟 2 秒再扫描 XBase 自有目录：等 UAL 和外部 ModLoader 完成首轮加载，
+    // 后续按文件名去重即可跳过它们已加载的重复插件。
+    if (XBase::Loader::ExternalAsiLoaderDetected()) Sleep(2000);
     XBase::Loader::BootLog("asi load: begin (fallback worker)");
     XBase::Loader::Install();
     XBase::Loader::BootLog("asi load: done (fallback worker)");
@@ -170,11 +173,12 @@ void SingleDllAttach(void* module) {
     BootLog("SilentPatch: not linked for this target");
 #endif
 
-    // 外部加载器模式（环境已有 UAL 或外部 ModLoader）：
-    // XBase 只提供运行时，不再拉起内置 AsiLoader 或第二个 XBaseModLoader，
-    // 避免两套 std.asi 路径钩子与重复模组目录互相嵌套导致冲突崩溃。
+    // 外部加载器模式：仍用内置 AsiLoader 覆盖 XBase\Asis 与 XBase\Mods（外部 ModLoader 存在时内置 XBaseModLoader 让位），
+    // 直接走延迟 worker 避开外部 UAL/ModLoader 首轮加载窗口，再由文件名去重跳过重复插件。
     if (ExternalAsiLoaderDetected()) {
-        BootLog("asi load: external ASI loader present; XBase built-in ASI loader disabled (runtime only)");
+        BootLog("asi load: external loader mode; scheduling delayed worker for XBase\\Asis and XBase\\Mods scope");
+        HANDLE loadThread = CreateThread(nullptr, 0, AsiLoadFallbackThread, nullptr, 0, nullptr);
+        if (loadThread) CloseHandle(loadThread);
     } else if (!XBase::Loader::PrepareStartupTrigger()) {
         BootLog("asi load: startup trigger unavailable; loading from worker fallback");
         HANDLE loadThread = CreateThread(nullptr, 0, AsiLoadFallbackThread, nullptr, 0, nullptr);

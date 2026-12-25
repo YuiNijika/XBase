@@ -4,6 +4,7 @@
 #include <XBase/Platform.h>
 
 #include <windows.h>
+#include <tlhelp32.h>
 #include <winver.h>
 
 #pragma comment(lib, "version.lib")
@@ -23,6 +24,7 @@ namespace {
 constexpr int kScriptsDepth = 64;
 constexpr int kPluginsDepth = 64;
 constexpr int kAsisDepth = 64;
+constexpr int kModsDepth = 64;
 
 std::mutex g_mutex;
 bool g_installed = false;
@@ -194,6 +196,56 @@ bool ExternalAsiLoaderPresent(const std::wstring& game, const std::wstring& load
     return false;
 }
 
+bool ForceBuiltInEscape() {
+    const std::wstring root = EnsureSlash(Utf8ToWide(XBase::Platform::GameDirectory()));
+    return GetFileAttributesW((root + L"XBase_no_external_asiloader.txt").c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+// 外部是否已有 ModLoader（如 scripts\modloader.asi）。命中时内置 XBaseModLoader 让位不加载，
+// 改由内置轻量 AsiLoader 直接加载 XBase\Mods 下的 .asi（不经 ModLoader/std.asi）。
+bool ExternalModloaderPresent(const std::wstring& game, const std::wstring& loaderDirectory) {
+    if (ForceBuiltInEscape()) return false;
+    const wchar_t* names[] = {
+        L"modloader.asi", L"III.VC.SA.ModLoader.asi",
+        L"GTAIII.ModLoader.asi", L"GTAVC.ModLoader.asi", L"GTASA.ModLoader.asi",
+    };
+    const std::wstring dirs[] = {
+        loaderDirectory, game, game + L"scripts\\", game + L"plugins\\",
+    };
+    for (const auto& dir : dirs) {
+        if (dir.empty()) continue;
+        const std::wstring base = EnsureSlash(dir);
+        for (const wchar_t* name : names) {
+            if (GetFileAttributesW((base + name).c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+        }
+    }
+    return false;
+}
+
+std::wstring BaseFileName(const std::wstring& path) {
+    const std::size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+// 按 .asi 文件名去重检查：同一份 asi 可能已被 UAL 或外部 ModLoader 从别的目录加载，
+// 再次按不同全路径 LoadLibrary 会把同一插件加载两份。
+bool IsAsiLoadedWithSameName(const std::wstring& path) {
+    if (GetModuleHandleW(path.c_str()) != nullptr) return true;
+    const std::wstring baseName = BaseFileName(path);
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    bool found = false;
+    MODULEENTRY32W me{};
+    me.dwSize = sizeof(me);
+    if (Module32FirstW(snap, &me)) {
+        do {
+            if (_wcsicmp(me.szModule, baseName.c_str()) == 0) { found = true; break; }
+        } while (Module32NextW(snap, &me));
+    }
+    CloseHandle(snap);
+    return found;
+}
+
 std::vector<std::wstring> CollectCandidates(
     const std::string& gameDirectoryUtf8,
     const std::string& xbaseDirectoryUtf8,
@@ -203,27 +255,32 @@ std::vector<std::wstring> CollectCandidates(
 
     std::vector<std::wstring> files;
 
-    // 外部 ASI Loader 检测：命中则内置 AsiLoader 不加载游戏根目录 / scripts / plugins（交给外部），
-    // 只加载 XBase\Asis 自己的 asi；未命中则按原顺序全部加载。
     const bool externalAsiLoader = ExternalAsiLoaderPresent(game, loaderDirectory);
+    const bool externalModloader = ExternalModloaderPresent(game, loaderDirectory);
     if (externalAsiLoader) {
-        XBase::Loader::BootLog("asi load: external ASI loader detected -> skip game root/scripts/plugins, load XBase\\Asis only (set XBase_no_external_asiloader.txt to force built-in)");
+        XBase::Loader::BootLog(externalModloader
+            ? "asi load: external loader+modloader present -> built-in loads XBase\\Asis and XBase\\Mods asi (XBaseModLoader yields, external dirs skipped)"
+            : "asi load: external ASI loader present -> built-in loads XBase\\Asis only (XBaseModLoader handles XBase\\Mods; external dirs skipped)");
     }
     if (!externalAsiLoader) {
-        // 1. loader 目录（不递归）
         if (!loaderDirectory.empty()) CollectFolder(EnsureSlash(loaderDirectory), 0, files);
-        // 2. 游戏根目录（不递归）
         CollectFolder(game, 0, files);
-        // 3. scripts / plugins 各无限递归
         CollectFolder(game + L"scripts\\", kScriptsDepth, files);
         CollectFolder(game + L"plugins\\", kPluginsDepth, files);
     }
-    // 4. XBase\Asis：XBase 自带/受控 asi（含 XBaseModLoader.asi）——始终加载。
+
+    // XBase\Asis 始终由内置加载器覆盖。
     CollectFolder(xbase + L"Asis\\", kAsisDepth, files);
-    // 5. XBase\Mods 始终交给 XBaseModLoader.asi 统一处理（内置 modloader 仅接管 XBase\Mods，
-    //    不处理 scripts/plugins）。此处不扫 Mods，避免与其重复加载。
-    //    有外部 modloader 时：内置 XBaseModLoader 仍运行、只负责 XBase\Mods；外部 modloader 负责
-    //    它自己的目录（如 modloader\），二者按目录分工共存——不跳过内置、也不停用外部。
+
+    if (externalModloader) {
+        // 外部已有 ModLoader：内置 XBaseModLoader 不加载（避免双 std.asi 冲突），
+        // XBase\Mods 下的 .asi 改由内置 AsiLoader 直接加载。
+        files.erase(std::remove_if(files.begin(), files.end(), [](const std::wstring& path) {
+            return _wcsicmp(BaseFileName(path).c_str(), L"XBaseModLoader.asi") == 0;
+        }), files.end());
+        CollectFolder(xbase + L"Mods\\", kModsDepth, files);
+    }
+    // 无外部 ModLoader 时不扫 XBase\Mods，交由 XBase\Asis 里的内置 XBaseModLoader 统一接管。
 
     // 大小写不敏感去重，保留首次出现的路径
     std::vector<std::wstring> unique;
@@ -442,8 +499,11 @@ void Install() {
     for (const std::wstring& file : candidates) {
         const std::string display = WideToUtf8(file);
         if (GetModuleHandleW(file.c_str()) != nullptr) {
-            // 已经被别的加载器 / 上一轮加载过，跳过，避免重复初始化
             log.Write("[XBase.Loader] SKIP(loaded) " + display);
+            continue;
+        }
+        if (IsAsiLoadedWithSameName(file)) {
+            log.Write("[XBase.Loader] SKIP(duplicate-name) " + display);
             continue;
         }
 
