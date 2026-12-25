@@ -1,5 +1,5 @@
 {
-  "_note": "XBase 库配置文件。避免文件被覆盖，请不要直接修改此文件。请使用 XBase Launcher 配置编辑器进行修改。",
+  "_note": "XBase 库配置文件。schema 为 xbase-library-config/v1，直接编辑此文件维护库级开关。",
   "schema": "xbase-library-config/v1",
   "asiLoader": {
     "loadLibraryAsis": true,

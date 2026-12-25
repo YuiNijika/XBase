@@ -58,7 +58,7 @@ flowchart LR
 - Windows x86 工具链，Visual Studio C++ Desktop Development。
 - Premake 5：优先 `tools/premake5.exe`。
 - plugin-sdk：设置 `PLUGIN_SDK_DIR`，或在相邻目录提供 `../plugin-sdk`。
-- 工程固定 C++20、Win32 / x86、静态运行库 `/MT`、MBCS、`/MP4`。
+- 工程固定 C++20、Win32 / x86、静态运行库 `/MT`、MBCS；`Build.bat` 通过单次 MSBuild `/m:4` 按工程并行构建（不开编译器内 `/MP`，避免 `.c`/`.cpp` 混编触发 D8040）。
 
 ## 构建
 
@@ -119,8 +119,8 @@ Build.bat Release --no-pause
 
 - 未显式调用 `Log::Init*` 就写 `Log::Info` 时会自动打开框架 `XBase.log`，初始化早期日志不丢弃。
 - 文件写入使用未缓冲 `CreateFileW(FILE_APPEND_DATA)` + `WriteFile` 直达内核，不依赖 `ofstream` flush；崩溃路径零 `std::mutex`、零堆分配、零流对象，符号表在 `Install()` 时预加载进固定静态数组，崩溃时只做内存二分查找。
-- 崩溃捕获覆盖 VEH（过滤栈 guard page 正常增长与 C++ 异常噪声，防覆盖）+ UEF（链式调用前任，不吞第三方 crashdump）+ `std::terminate` + CRT 非法参数回调 + `SIGABRT`（链式/恢复默认后重新 raise）。所有 VEH/UEF 最终返回 `EXCEPTION_CONTINUE_SEARCH`，不拦截其他 MOD 或系统 WER 的后续处理。
-- 正常关闭由 MinHook 钩 `kernel32`/`kernelbase` 的 `ExitProcess` 记录退出码并写 clean 状态，只记录日志与状态文件、不在退出钩子里析构游戏对象。
+- 崩溃捕获分两层防误报：首次机会 VEH 只抓不可恢复致命异常（`0xC0000409` fastfail、`0xC0000374` 堆破坏、`EXCEPTION_NONCONTINUABLE`，且排除栈 guard page 正常增长），普通可恢复异常交给 UEF——只有真正未被任何 `__try/__except` 接住的异常才由 UEF 记录 `FATAL`（避免 ModLoader 等插件 SEH 保护下的内存探测误报成崩溃）；UEF 链式调用前任，`std::terminate` / `SIGABRT` 也会记录。`XBase.dll` 与静态链接的 `NativeLog` 副本通过命名共享内存跨模块去重，一次崩溃只写一段 `Crash.log` 和一个 `.dmp`，会话分隔头也只写一次。
+- 正常关闭由 MinHook 钩 `kernel32`/`kernelbase` 的 `ExitProcess` 记录一次退出码并写 `clean` 状态（若本进程已记录过 `FATAL` 崩溃，则状态保持 `crash` 不被覆盖）；只记录日志与状态文件、不在退出钩子里析构游戏对象。
 - 模组 `Log::Shutdown()` 只关闭当前模块默认日志通道，**不会**卸载进程级崩溃钩子；`XBase.dll` 被显式 `FreeLibrary`（非进程退出）时自动摘除本模块安装的 VEH/UEF/ExitProcess 钩子，杜绝悬空函数指针。
 - `Error` 默认附带最多 32 帧符号化调用栈（可用 `SetStackTraceEnabled(false)` 关闭）；`Trace` / `ErrorWithTrace` 始终带栈；`ResolveAddress` 依次尝试 PDB → `.sym` → PE 导出 → 序言扫描 → 段/模块偏移。
 
@@ -188,6 +188,8 @@ linkoptions { "/WHOLEARCHIVE:XBaseModEntry.lib" }
 ## 配置（`XBase\Library\config.json`）
 
 库级中央配置，首次部署由构建投放模板（schema `xbase-library-config/v1`），手工编辑 `config.json` 维护。`modloader.enabled` 与 `modloader.plugins.<name>` 已生效；界面、窗口模式与热键属于各模组自身 `Mods\<mod>\config.json`。
+
+运行时域所有权约定：`table->acquire()` 首次启动时默认只在共享运行时内启用 `Panel` 与 `WebView` 两个域（`Host` 回调分发照常运行）。游戏玩法域（Player / Ped / Vehicle / Bounce 等）由宿主模组自己链接的 `XBase::Core` 负责，避免共享运行时与静态库各打一份 `plugin::Events` 钩子（例如 `Bounce` 的 `vehicleRenderEvent` / `pedRenderEvent`）造成嵌套 trampoline 栈损坏。`Bounce` 领域本身也改为按需挂钩：仅当 `enabled` / `otherVehicles` / `people` 任一为 `true` 时才订阅渲染/析构事件并打 hook，全部关闭或 `Shutdown` 时自动解挂并恢复帧矩阵。
 
 ## 当前范围说明
 

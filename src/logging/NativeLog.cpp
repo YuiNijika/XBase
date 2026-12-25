@@ -34,11 +34,45 @@ INIT_ONCE g_pathsOnce = INIT_ONCE_STATIC_INIT;
 INIT_ONCE g_csOnce = INIT_ONCE_STATIC_INIT;
 CRITICAL_SECTION g_writeCs;
 
-volatile LONG g_sessionChecked = 0;
 volatile LONG g_installed = 0;
-volatile LONG g_crashLogged = 0;
-volatile LONG g_exitLogged = 0;
 volatile LONG g_bootRotated = 0;
+
+// 进程内跨模块（运行时 DLL 与静态链接 asi 里的 NativeLog 副本）共享去重标志：
+// 一次崩溃/一次正常退出只落一份记录与一份 minidump，会话分隔头也只写一次。
+struct SharedLogState {
+    volatile LONG crashLogged;
+    volatile LONG exitLogged;
+    volatile LONG bootHeaderDone;
+    volatile LONG sessionChecked;
+};
+INIT_ONCE g_sharedOnce = INIT_ONCE_STATIC_INIT;
+HANDLE g_sharedMapping = nullptr;
+SharedLogState* g_sharedState = nullptr;
+SharedLogState g_localShared{0, 0, 0, 0};
+
+BOOL CALLBACK InitSharedOnce(PINIT_ONCE, PVOID, PVOID*) {
+    g_sharedMapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+        static_cast<DWORD>(sizeof(SharedLogState)), L"Local\\XBase.NativeLog.Shared.v1");
+    if (g_sharedMapping) {
+        g_sharedState = static_cast<SharedLogState*>(MapViewOfFile(
+            g_sharedMapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(SharedLogState)));
+    }
+    if (!g_sharedState) {
+        if (g_sharedMapping) { CloseHandle(g_sharedMapping); g_sharedMapping = nullptr; }
+        g_localShared = SharedLogState{0, 0, 0, 0};
+        g_sharedState = &g_localShared;
+    }
+    return TRUE;
+}
+
+void EnsureShared() {
+    InitOnceExecuteOnce(&g_sharedOnce, InitSharedOnce, nullptr, nullptr);
+}
+
+// 崩溃上下文纯指针读取：Install/Write 已预先初始化过映射，不会在这里触发系统调用或锁。
+SharedLogState* Shared() {
+    return g_sharedState ? g_sharedState : &g_localShared;
+}
 
 HANDLE g_channelHandles[kMaxChannelHandles] = {};
 SymbolRecord g_symbols[kMaxSymbols] = {};
@@ -140,13 +174,28 @@ size_t AppendChars(char* dst, size_t cap, size_t pos, const char* text) {
     return pos;
 }
 
-size_t AppendHex32(char* dst, size_t cap, size_t pos, unsigned long value) {
-    char tmp[11] = "0x00000000";
+// 固定 8 位大写十六进制数字（不含 0x 前缀，调用方自己拼前缀）。
+size_t AppendHex8(char* dst, size_t cap, size_t pos, unsigned long value) {
+    char tmp[9]{};
     for (int i = 0; i < 8; ++i) {
         const unsigned int digit = (value >> (28 - i * 4)) & 0xFu;
-        tmp[2 + i] = static_cast<char>(digit < 10 ? ('0' + digit) : ('A' + digit - 10));
+        tmp[i] = static_cast<char>(digit < 10 ? ('0' + digit) : ('A' + digit - 10));
     }
+    tmp[8] = '\0';
     return AppendChars(dst, cap, pos, tmp);
+}
+
+// 不带前导零的最短十六进制数字（偏移量用）。
+size_t AppendHexMin(char* dst, size_t cap, size_t pos, unsigned long value) {
+    char tmp[9]{};
+    for (int i = 0; i < 8; ++i) {
+        const unsigned int digit = (value >> (28 - i * 4)) & 0xFu;
+        tmp[i] = static_cast<char>(digit < 10 ? ('0' + digit) : ('A' + digit - 10));
+    }
+    tmp[8] = '\0';
+    const char* p = tmp;
+    while (*p == '0' && p[1] != '\0') ++p;
+    return AppendChars(dst, cap, pos, p);
 }
 
 size_t AppendDec(char* dst, size_t cap, size_t pos, unsigned long value) {
@@ -254,24 +303,16 @@ void ResolveAddressInto(uintptr_t address, char* out, size_t cap) {
                 pos = AppendChars(out, cap, pos, g_symbols[best].name);
                 const unsigned long delta = offset - g_symbols[best].rva;
                 if (delta != 0) {
-                    char hexBuf[16]{};
-                    pos = AppendChars(out, cap, pos, "+");
-                    AppendHex32(hexBuf, sizeof(hexBuf), 0, delta);
-                    // Strip 0x prefix for compact +offset output.
-                    size_t hexPos = pos;
-                    const char* p = hexBuf + 2;
-                    while (*p && hexPos + 1 < cap) out[hexPos++] = *p++;
-                    out[hexPos] = '\0';
-                    pos = hexPos;
-                    return;
+                    pos = AppendChars(out, cap, pos, "+0x");
+                    pos = AppendHexMin(out, cap, pos, delta);
                 }
                 return;
             }
         }
     }
     pos = AppendChars(out, cap, pos, name);
-    pos = AppendChars(out, cap, pos, "+");
-    AppendHex32(out, cap, pos, offset);
+    pos = AppendChars(out, cap, pos, "+0x");
+    pos = AppendHexMin(out, cap, pos, offset);
 }
 
 void WriteFrameLine(uintptr_t address, int index, const char* kind) {
@@ -283,9 +324,7 @@ void WriteFrameLine(uintptr_t address, int index, const char* kind) {
         pos = AppendDec(line, sizeof(line), pos, static_cast<unsigned long>(index));
     }
     pos = AppendChars(line, sizeof(line), pos, " 0x");
-    char hexOnly[9] = {};
-    AppendHex32(hexOnly, sizeof(hexOnly), 0, static_cast<unsigned long>(address));
-    pos = AppendChars(line, sizeof(line), pos, hexOnly + 2);
+    pos = AppendHex8(line, sizeof(line), pos, static_cast<unsigned long>(address));
     pos = AppendChars(line, sizeof(line), pos, "  ");
     char resolved[320]{};
     ResolveAddressInto(address, resolved, sizeof(resolved));
@@ -391,12 +430,12 @@ void CheckPreviousSession() {
         ReadFile(file, buf, sizeof(buf) - 1, &read, nullptr);
         CloseHandle(file);
         unsigned long pid = strtoul(buf, nullptr, 10);
-        if (pid > 0 && pid != GetCurrentProcessId() && strstr(buf, "running") != nullptr) {
+        if (pid > 0 && pid != GetCurrentProcessId() && strstr(buf, "clean") == nullptr) {
             HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, pid);
             if (proc) {
                 CloseHandle(proc);
             } else {
-                Write("session", "WARN", "previous session ended abnormally (no clean ExitProcess recorded)");
+                Write("session", "WARN", "previous session ended abnormally (no clean exit recorded)");
             }
         }
     }
@@ -441,10 +480,12 @@ void WriteMinidumpSafe(EXCEPTION_POINTERS* ep) {
 
 void WriteHexField(char* line, size_t cap, size_t& pos, const char* label, unsigned long value) {
     pos = AppendChars(line, cap, pos, label);
-    pos = AppendHex32(line, cap, pos, value);
+    pos = AppendChars(line, cap, pos, "0x");
+    pos = AppendHex8(line, cap, pos, value);
 }
 
 void RecordCrashSafe(DWORD code, EXCEPTION_POINTERS* ep, const char* source, uintptr_t faultAddress) {
+    WriteStateFile("crash");
     char line[512]{};
     size_t pos = AppendChars(line, sizeof(line), 0, "\r\n[");
     char ts[40]{};
@@ -461,8 +502,8 @@ void RecordCrashSafe(DWORD code, EXCEPTION_POINTERS* ep, const char* source, uin
     AppendAllLogs(line, pos);
 
     if (faultAddress) {
-        pos = AppendChars(line, sizeof(line), 0, "  fault memory address ");
-        pos = AppendHex32(line, sizeof(line), pos, static_cast<unsigned long>(faultAddress));
+        pos = AppendChars(line, sizeof(line), 0, "  fault memory address 0x");
+        pos = AppendHex8(line, sizeof(line), pos, static_cast<unsigned long>(faultAddress));
         pos = AppendChars(line, sizeof(line), pos, "\r\n");
         AppendAllLogs(line, pos);
     }
@@ -508,7 +549,7 @@ void RecordCrashSafe(DWORD code, EXCEPTION_POINTERS* ep, const char* source, uin
     AppendAllLogs("!!! crash handler end\r\n", 23);
 }
 
-bool IsFatalException(DWORD code, EXCEPTION_POINTERS* ep, bool fromVeh) {
+bool IsFatalCode(DWORD code) {
     switch (code) {
     case EXCEPTION_ACCESS_VIOLATION:
     case EXCEPTION_ILLEGAL_INSTRUCTION:
@@ -518,35 +559,43 @@ bool IsFatalException(DWORD code, EXCEPTION_POINTERS* ep, bool fromVeh) {
     case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
     case 0xC0000409UL: // STATUS_STACK_BUFFER_OVERRUN / fastfail
     case 0xC0000374UL: // heap corruption
-        break;
+        return true;
     default:
         return false;
     }
-    if (fromVeh && code == EXCEPTION_ACCESS_VIOLATION && ep && ep->ExceptionRecord &&
-        ep->ExceptionRecord->NumberParameters >= 2 && ep->ContextRecord) {
-        const uintptr_t fault = static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[1]);
-        const uintptr_t sp = static_cast<uintptr_t>(ep->ContextRecord->Esp);
-        if (sp && fault >= sp - 0x20000 && fault <= sp + 0x20000) return false;
-    }
-    return true;
+}
+
+bool IsGuardPageNearStack(EXCEPTION_POINTERS* ep) {
+    if (!ep || !ep->ExceptionRecord || !ep->ContextRecord ||
+        ep->ExceptionRecord->NumberParameters < 2) return false;
+    const uintptr_t fault = static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[1]);
+    const uintptr_t sp = static_cast<uintptr_t>(ep->ContextRecord->Esp);
+    return sp && fault >= sp - 0x20000 && fault <= sp + 0x20000;
 }
 
 LONG WINAPI VectoredHandler(EXCEPTION_POINTERS* ep) {
-    if (ep && ep->ExceptionRecord &&
-        IsFatalException(ep->ExceptionRecord->ExceptionCode, ep, true)) {
-        if (InterlockedCompareExchange(&g_crashLogged, 1, 0) == 0) {
-            RecordCrashSafe(ep->ExceptionRecord->ExceptionCode, ep, "VEH",
-                ep->ExceptionRecord->NumberParameters >= 2
-                    ? static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[1]) : 0);
+    // 首次机会 VEH 只抓不可恢复的致命异常（fastfail、堆破坏、EXCEPTION_NONCONTINUABLE），
+    // 普通可恢复 AV 交给 UEF 处理：避免 ModLoader 等插件用 SEH 保护的内存探测触发假 FATAL dump。
+    if (ep && ep->ExceptionRecord) {
+        const DWORD code = ep->ExceptionRecord->ExceptionCode;
+        const bool nonContinuable =
+            code == 0xC0000409UL || code == 0xC0000374UL ||
+            (ep->ExceptionRecord->ExceptionFlags & EXCEPTION_NONCONTINUABLE) != 0;
+        if (IsFatalCode(code) && nonContinuable && !IsGuardPageNearStack(ep)) {
+            if (InterlockedCompareExchange(&Shared()->crashLogged, 1, 0) == 0) {
+                RecordCrashSafe(code, ep, "VEH",
+                    ep->ExceptionRecord->NumberParameters >= 2
+                        ? static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[1]) : 0);
+            }
         }
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
 LONG WINAPI UnhandledExceptionHandler(EXCEPTION_POINTERS* ep) {
-    if (ep && ep->ExceptionRecord &&
-        IsFatalException(ep->ExceptionRecord->ExceptionCode, ep, false)) {
-        if (InterlockedCompareExchange(&g_crashLogged, 1, 0) == 0) {
+    // UEF 只在异常未被任何 SEH 处理时才调用，普通可恢复异常到这里才是真实致命崩溃。
+    if (ep && ep->ExceptionRecord && IsFatalCode(ep->ExceptionRecord->ExceptionCode)) {
+        if (InterlockedCompareExchange(&Shared()->crashLogged, 1, 0) == 0) {
             RecordCrashSafe(ep->ExceptionRecord->ExceptionCode, ep, "UEF",
                 ep->ExceptionRecord->NumberParameters >= 2
                     ? static_cast<uintptr_t>(ep->ExceptionRecord->ExceptionInformation[1]) : 0);
@@ -559,7 +608,9 @@ LONG WINAPI UnhandledExceptionHandler(EXCEPTION_POINTERS* ep) {
 }
 
 void HandleTerminate() {
-    RecordCrashSafe(0xE06D7363UL, nullptr, "std::terminate", 0);
+    if (InterlockedCompareExchange(&Shared()->crashLogged, 1, 0) == 0) {
+        RecordCrashSafe(0xE06D7363UL, nullptr, "std::terminate", 0);
+    }
     if (g_previousTerminate && g_previousTerminate != &HandleTerminate) g_previousTerminate();
     else std::abort();
 }
@@ -584,27 +635,27 @@ void __cdecl HandleInvalidParameter(const wchar_t* expression, const wchar_t* fu
 }
 
 void HandleAbortSignal(int) {
-    if (InterlockedCompareExchange(&g_crashLogged, 1, 0) == 0) {
+    if (InterlockedCompareExchange(&Shared()->crashLogged, 1, 0) == 0) {
         RecordCrashSafe(0xC0000409UL, nullptr, "SIGABRT", 0);
     }
-    if (g_previousAbort && g_previousAbort != SIG_DFL && g_previousAbort != SIG_IGN &&
-        g_previousAbort != &HandleAbortSignal) {
-        g_previousAbort(SIGABRT);
-        return;
-    }
     signal(SIGABRT, SIG_DFL);
-    raise(SIGABRT);
+    std::abort();
 }
 
 void OnProcessExit(UINT code, ExitProcessFn original) {
-    if (InterlockedCompareExchange(&g_exitLogged, 1, 0) == 0) {
+    if (InterlockedCompareExchange(&Shared()->exitLogged, 1, 0) == 0) {
         EnsurePaths();
-        WriteStateFile("clean");
-        char msg[96]{};
-        size_t pos = AppendChars(msg, sizeof(msg), 0, "clean exit via ExitProcess code=");
-        AppendHex32(msg, sizeof(msg), pos, code);
-        Write("process", "INFO", msg);
-        const char* note = "XBase process shutdown: ExitProcess\r\n";
+        // 已记录过致命崩溃的进程即使随后进入 ExitProcess，也不能把状态标成 clean。
+        const bool crashed = Shared()->crashLogged != 0;
+        WriteStateFile(crashed ? "crash" : "clean");
+        char msg[128]{};
+        size_t pos = AppendChars(msg, sizeof(msg), 0, "ExitProcess code=0x");
+        pos = AppendHex8(msg, sizeof(msg), pos, code);
+        if (crashed) pos = AppendChars(msg, sizeof(msg), pos, " (after fatal crash)");
+        char line[512]{};
+        const size_t len = BuildBootLine(line, sizeof(line), "process", "INFO", msg);
+        AppendWideLine(g_bootPath, line, len);
+        const char* note = "XBase process ExitProcess\r\n";
         for (size_t i = 0; i < kMaxChannelHandles; ++i) {
             const HANDLE h = const_cast<HANDLE>(InterlockedCompareExchangePointer(
                 reinterpret_cast<PVOID volatile*>(&g_channelHandles[i]), nullptr, nullptr));
@@ -618,11 +669,11 @@ void OnProcessExit(UINT code, ExitProcessFn original) {
 }
 
 void WINAPI ExitProcessDetour(UINT code) {
-    OnProcessExit(code, g_origExitProcess ? g_origExitProcess : reinterpret_cast<ExitProcessFn>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "ExitProcess")));
+    if (g_origExitProcess) OnProcessExit(code, g_origExitProcess);
 }
 
 void WINAPI ExitProcessBaseDetour(UINT code) {
-    OnProcessExit(code, g_origExitProcessBase);
+    if (g_origExitProcessBase) OnProcessExit(code, g_origExitProcessBase);
 }
 
 void PreloadDbgHelp() {
@@ -663,6 +714,7 @@ void InstallExitHooks() {
 void Write(const char* tag, const char* level, const char* message) {
     EnsurePaths();
     EnsureCs();
+    EnsureShared();
 
     EnterCriticalSection(&g_writeCs);
     if (InterlockedCompareExchange(&g_bootRotated, 1, 0) == 0) {
@@ -678,6 +730,8 @@ void Write(const char* tag, const char* level, const char* message) {
                 MoveFileExW(g_bootPath, renamed, MOVEFILE_REPLACE_EXISTING);
             }
         }
+    }
+    if (InterlockedCompareExchange(&Shared()->bootHeaderDone, 1, 0) == 0) {
         char sep[256]{};
         const size_t pos = BuildBootLine(sep, sizeof(sep), "session", "INFO", "---------------- session start ----------------");
         AppendWideLine(g_bootPath, sep, pos);
@@ -710,10 +764,11 @@ void Install() {
     if (InterlockedCompareExchange(&g_installed, 1, 0) != 0) return;
     EnsurePaths();
     EnsureCs();
+    EnsureShared();
     PreloadDbgHelp();
     PreloadExeSymbols();
 
-    if (InterlockedCompareExchange(&g_sessionChecked, 1, 0) == 0) {
+    if (InterlockedCompareExchange(&Shared()->sessionChecked, 1, 0) == 0) {
         CheckPreviousSession();
     }
 

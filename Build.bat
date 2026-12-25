@@ -115,13 +115,13 @@ echo.
 echo Using premake: !PREMAKE_EXE!
 echo Using MSBuild: !MSBUILD_EXE!
 
+"!MSBUILD_EXE!" "build\XBase.sln" /m:4 /t:XBaseBootstrap,XBasePayloadEntry,XBaseModEntry,XBaseSA,XBaseVC,XBaseIII /p:Configuration=%CONFIG% /p:Platform=Win32 /p:PlatformToolset=%PLATFORM_TOOLSET% /verbosity:minimal
+if errorlevel 1 (
+    echo.
+    echo [Error] Static library build failed.
+    goto fail
+)
 for %%T in (XBaseBootstrap XBasePayloadEntry XBaseModEntry XBaseSA XBaseVC XBaseIII) do (
-    "!MSBUILD_EXE!" "build\XBase.sln" /m /t:%%T /p:Configuration=%CONFIG% /p:Platform=Win32 /p:PlatformToolset=%PLATFORM_TOOLSET% /verbosity:minimal
-    if errorlevel 1 (
-        echo.
-        echo [Error] %%T build failed.
-        goto fail
-    )
     if not exist "build\bin\%CONFIG%\%%T.lib" (
         echo [Error] build\bin\%CONFIG%\%%T.lib was not produced.
         goto fail
@@ -130,13 +130,11 @@ for %%T in (XBaseBootstrap XBasePayloadEntry XBaseModEntry XBaseSA XBaseVC XBase
 
 rem Single-file runtimes are Release-only: plugin-sdk output/lib is Release-only.
 if /i "%CONFIG%"=="Release" (
-    for %%T in (XBaseRuntimeSA XBaseRuntimeVC XBaseRuntimeIII XBaseDInputShim XBaseVorbisShim) do (
-        "!MSBUILD_EXE!" "build\XBase.sln" /m /t:%%T /p:Configuration=%CONFIG% /p:Platform=Win32 /p:PlatformToolset=%PLATFORM_TOOLSET% /verbosity:minimal
-        if errorlevel 1 (
-            echo.
-            echo [Error] %%T build failed.
-            goto fail
-        )
+    "!MSBUILD_EXE!" "build\XBase.sln" /m:4 /t:XBaseRuntimeSA,XBaseRuntimeVC,XBaseRuntimeIII,XBaseDInputShim,XBaseVorbisShim /p:Configuration=%CONFIG% /p:Platform=Win32 /p:PlatformToolset=%PLATFORM_TOOLSET% /verbosity:minimal
+    if errorlevel 1 (
+        echo.
+        echo [Error] Runtime or shim build failed.
+        goto fail
     )
 
     for %%P in (Runtime\SA\XBase.dll Runtime\VC\XBase.dll Runtime\III\XBase.dll Runtime\SA\vorbisFile.dll Runtime\Shim\dinput8.dll) do (

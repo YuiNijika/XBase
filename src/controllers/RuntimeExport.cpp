@@ -93,6 +93,13 @@ void DispatchProcess() {
     }
 }
 
+XBase::Core::DomainMask RuntimeOwnedDomains() {
+    // JS 插件引擎移除后，共享运行时只需驱动 Panel/WebView 供 ABI 面板使用。
+    // 游戏玩法域由模组自己链接的 XBase::Core 驱动，避免运行时和静态库各打一份事件 hook。
+    return XBase::Core::DomainBit(XBase::Core::Domain::Panel)
+        | XBase::Core::DomainBit(XBase::Core::Domain::WebView);
+}
+
 int Acquire(const char* modName) {
     std::lock_guard<std::mutex> lock(g_mutex);
     ++g_refCount;
@@ -101,9 +108,9 @@ int Acquire(const char* modName) {
     if (g_started) return 1;
     g_started = true;
     XBase::HostBridge::ClearServices();
-    XBase::Core::Init(XBase::Core::AllDomains);
+    XBase::Core::Init(RuntimeOwnedDomains());
     XBase::Host::Install({DispatchGameInit, DispatchProcess});
-    XBase::Log::Info("runtime acquire: Core and Host initialized");
+    XBase::Log::Info("runtime acquire: Panel/WebView Core domains and Host initialized");
     return 1;
 }
 
@@ -392,22 +399,19 @@ int PluginsDirectory(char* buffer, std::uint32_t capacity) {
 int SetHostServices(const XBaseHostServices* services) {
     if (!services) {
         XBase::HostBridge::ClearServices();
-        XBase::Core::SetEnabledDomains(XBase::Core::AllDomains);
+        XBase::Core::SetEnabledDomains(RuntimeOwnedDomains());
         return 1;
     }
     if (services->abiVersion > XBASE_ABI_VERSION) return 0;
     if (services->size < sizeof(XBaseHostServices)) return 0;
     XBase::HostBridge::SetServices(*services);
-    // 宿主接管游戏逻辑与渲染后，运行时只保留 Panel/WebView 域，避免与宿主重复驱动 gameplay。
-    XBase::Core::SetEnabledDomains(
-        XBase::Core::DomainBit(XBase::Core::Domain::Panel)
-        | XBase::Core::DomainBit(XBase::Core::Domain::WebView));
+    XBase::Core::SetEnabledDomains(RuntimeOwnedDomains());
     return 1;
 }
 
 void ClearHostServices() {
     XBase::HostBridge::ClearServices();
-    XBase::Core::SetEnabledDomains(XBase::Core::AllDomains);
+    XBase::Core::SetEnabledDomains(RuntimeOwnedDomains());
 }
 
 // JS/TS 插件引擎已移除。以下函数槽保留在 ABI 表原偏移处并指向安全桩：

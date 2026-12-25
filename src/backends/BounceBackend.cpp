@@ -37,7 +37,8 @@ struct SavedBones {
 
 XBase::Bounce::Settings s_settings{};
 double s_phase = 0.0;
-bool s_subscribed = false;
+bool s_initialized = false;
+bool s_hooksActive = false;
 std::vector<SavedFrame> s_savedFrames;
 std::vector<SavedBones> s_savedBones;
 
@@ -226,22 +227,38 @@ void OnPedDestroyed(CPed*) {
     RestoreFrames();
 }
 
+// 只在至少一项特效开启时才订阅渲染/析构事件并打 hook；全关时解挂，
+// 避免默认未使用的 Bounce 去挂钩载具/行人渲染函数与其他载具插件冲突。
+void SetRenderHooksActive(bool active) {
+    if (s_hooksActive == active) return;
+    s_hooksActive = active;
+    if (active) {
+        plugin::Events::vehicleRenderEvent += OnVehicleRender;
+        plugin::Events::pedRenderEvent += OnPedRender;
+        plugin::Events::vehicleDtorEvent += OnVehicleDestroyed;
+        plugin::Events::pedDtorEvent += OnPedDestroyed;
+        plugin::Events::gameProcessEvent.before += RestoreFrames;
+        plugin::Events::drawingEvent.before += RestoreFrames;
+    } else {
+        plugin::Events::vehicleRenderEvent -= OnVehicleRender;
+        plugin::Events::pedRenderEvent -= OnPedRender;
+        plugin::Events::vehicleDtorEvent -= OnVehicleDestroyed;
+        plugin::Events::pedDtorEvent -= OnPedDestroyed;
+        plugin::Events::gameProcessEvent.before -= RestoreFrames;
+        plugin::Events::drawingEvent.before -= RestoreFrames;
+    }
+}
+
 } // namespace
 
 bool Init() {
-    if (s_subscribed) return true;
+    if (s_initialized) return true;
+    s_initialized = true;
+    s_hooksActive = false;
     s_settings = {};
     s_phase = 0.0;
     s_savedFrames.clear();
     s_savedBones.clear();
-
-    plugin::Events::vehicleRenderEvent += OnVehicleRender;
-    plugin::Events::pedRenderEvent += OnPedRender;
-    plugin::Events::vehicleDtorEvent += OnVehicleDestroyed;
-    plugin::Events::pedDtorEvent += OnPedDestroyed;
-    plugin::Events::gameProcessEvent.before += RestoreFrames;
-    plugin::Events::drawingEvent.before += RestoreFrames;
-    s_subscribed = true;
     return true;
 }
 
@@ -261,14 +278,8 @@ void Process() {
 
 void Shutdown() {
     RestoreFrames();
-    if (!s_subscribed) return;
-    plugin::Events::vehicleRenderEvent -= OnVehicleRender;
-    plugin::Events::pedRenderEvent -= OnPedRender;
-    plugin::Events::vehicleDtorEvent -= OnVehicleDestroyed;
-    plugin::Events::pedDtorEvent -= OnPedDestroyed;
-    plugin::Events::gameProcessEvent.before -= RestoreFrames;
-    plugin::Events::drawingEvent.before -= RestoreFrames;
-    s_subscribed = false;
+    SetRenderHooksActive(false);
+    s_initialized = false;
     s_phase = 0.0;
 }
 
@@ -279,6 +290,7 @@ bool SetSettings(const XBase::Bounce::Settings& settings) {
     s_settings.bpm = std::clamp(settings.bpm, 20.0f, 300.0f);
     s_settings.amplitude = std::clamp(settings.amplitude, 0.0f, 0.75f);
     s_settings.easing = std::clamp(settings.easing, 0, 3);
+    SetRenderHooksActive(AnyEffectEnabled());
     return true;
 }
 

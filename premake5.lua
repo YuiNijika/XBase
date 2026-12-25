@@ -7,7 +7,7 @@ workspace "XBase"
     characterset "MBCS"
     staticruntime "On"
     toolset "msc"
-    buildoptions { "/utf-8", "/FS", "/MP4" }
+    buildoptions { "/utf-8", "/FS" }
     location "build"
     targetdir "build/bin/%{cfg.buildcfg}"
     objdir "build/obj/%{prj.name}/%{cfg.buildcfg}"
