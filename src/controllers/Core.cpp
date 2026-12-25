@@ -1,45 +1,47 @@
 #include <XBase/Core.h>
+#include <XBase/Player.h>
 
 #include "CoreLifecycle.h"
 
-#include "CWorld.h"
-
 namespace XBase::Core {
+namespace {
 
-bool s_gameInitialized = false;
-DomainMask s_requestedDomains = 0;
-DomainMask s_activeDomains = 0;
+bool g_gameInitialized = false;
+DomainMask g_requestedDomains = 0;
+DomainMask g_activeDomains = 0;
+
+} // namespace
 
 void Init(DomainMask enabledDomains) {
-    Detail::SetEnabledDomains(s_requestedDomains, s_activeDomains, s_gameInitialized, enabledDomains);
+    Detail::SetEnabledDomains(g_requestedDomains, g_activeDomains, g_gameInitialized, enabledDomains);
 }
 
 void Shutdown() {
-    Detail::Shutdown(s_requestedDomains, s_activeDomains, s_gameInitialized);
+    Detail::Shutdown(g_requestedDomains, g_activeDomains, g_gameInitialized);
 }
 
 void Process() {
-    Detail::Process(s_activeDomains, s_gameInitialized, IsWorldReady());
+    Detail::Process(g_activeDomains, g_gameInitialized, IsWorldReady());
 }
 
 void SetEnabledDomains(DomainMask enabledDomains) {
-    Detail::SetEnabledDomains(s_requestedDomains, s_activeDomains, s_gameInitialized, enabledDomains);
+    Detail::SetEnabledDomains(g_requestedDomains, g_activeDomains, g_gameInitialized, enabledDomains);
 }
 
 DomainMask GetEnabledDomains() {
-    return s_activeDomains;
+    return g_activeDomains;
 }
 
 bool IsDomainEnabled(Domain domain) {
-    return Detail::IsEnabled(s_activeDomains, domain);
+    return Detail::IsEnabled(g_activeDomains, domain);
 }
 
 bool IsWorldReady() {
-    return CWorld::Players && CWorld::Players[CWorld::PlayerInFocus].m_pPed != nullptr;
+    return Player::IsAvailable();
 }
 
 void NotifyGameInit() {
-    Detail::NotifyGameInit(s_activeDomains, s_gameInitialized);
+    Detail::NotifyGameInit(g_activeDomains, g_gameInitialized);
 }
 
 } // namespace XBase::Core

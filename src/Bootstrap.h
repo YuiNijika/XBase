@@ -10,7 +10,7 @@ using ModuleHandle = std::uintptr_t;
 
 bool Attach(ModuleHandle loaderModule);
 
-// 只把共享运行时拉起来，不找 payload。XBase.asi 用它，mod 的入口用 Attach
+// 只把共享运行时拉起来，不找 payload。供只需运行时本身的 loader 使用；业务 mod 用 Attach。
 bool AttachRuntime(ModuleHandle loaderModule);
 void Detach();
 bool IsAttached();

@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <cwchar>
 #include <cwctype>
-#include <fstream>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -21,7 +20,6 @@ namespace {
 constexpr int kScriptsDepth = 64;
 constexpr int kPluginsDepth = 64;
 constexpr int kAsisDepth = 64;
-constexpr int kModsDepth = 64;
 
 std::mutex g_mutex;
 bool g_installed = false;
@@ -196,31 +194,24 @@ std::vector<std::wstring> CollectCandidates(
     return unique;
 }
 
-// 加载器自身的日志。不依赖 XBase::Log 初始化，写到 <game>\XBase\Logs\Xbase\ASILoader.log。
-// 保证即使 Log 域尚未初始化也能留下加载痕迹，方便排查为什么某个 asi 没进来。
+// 加载器日志统一并入 <game>\XBase\Logs\Boot.log（tag = asiloader），与 shim、SilentPatch、
+// 崩溃记录共用同一时间线，不再维护第二份截断式日志文件。
 class LoaderLog {
 public:
-    explicit LoaderLog(const std::string& xbaseDirectory) {
-        const std::string logsDirectory = xbaseDirectory + "Logs\\Xbase\\";
-        XBase::Platform::EnsureDirectory(xbaseDirectory + "Logs\\");
-        XBase::Platform::EnsureDirectory(logsDirectory);
-        stream_.open(Utf8ToWide(logsDirectory + "ASILoader.log"), std::ios::out | std::ios::trunc);
+    explicit LoaderLog(const std::string&) {}
+    void Write(const std::string& line) const {
+        XBase::Loader::BootLogLine("asiloader", "INFO", line.c_str());
     }
-    void Write(const std::string& line) {
-        // 并入全局启动日志（带时间戳），同时保留独立的 ASILoader.log（也带时间戳）
-        XBase::Loader::BootLog(line.c_str());
-        if (!stream_.is_open()) return;
-        SYSTEMTIME st; GetLocalTime(&st);
-        char ts[48];
-        wsprintfA(ts, "[%04d-%02d-%02d %02d:%02d:%02d.%03d] ", st.wYear, st.wMonth, st.wDay,
-                  st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-        stream_ << ts << line << '\n';
-        stream_.flush();
-    }
-
-private:
-    std::ofstream stream_;
 };
+
+void SafeFreeModule(HMODULE module) {
+    if (!module) return;
+    __try {
+        FreeLibrary(module);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        XBase::Loader::BootLog("asi unload: FreeLibrary raised exception, skipped");
+    }
+}
 
 } // namespace
 
@@ -433,9 +424,9 @@ void Install() {
 
 void Shutdown() {
     std::lock_guard<std::mutex> lock(g_mutex);
-    // 逆序卸载。仅在进程正常退出时调用；强制终止时不走到这里。
+    // 仅在显式卸载 XBase.dll（非进程退出）时逆序卸载；进程退出由 OS 统一回收，避免 loader lock 连锁崩溃。
     for (auto it = g_modules.rbegin(); it != g_modules.rend(); ++it) {
-        if (*it) FreeLibrary(*it);
+        SafeFreeModule(*it);
     }
     g_modules.clear();
 }

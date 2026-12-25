@@ -91,6 +91,8 @@ namespace XBase::Loader {
 
 void SingleDllAttach(void* module) {
     (void)module;
+    static volatile LONG attachedOnce = 0;
+    if (InterlockedCompareExchange(&attachedOnce, 1, 0) != 0) return;
     InstallCrashHandler();
     BootLog("DllMain: single-dll attach; checking integrated capabilities");
 

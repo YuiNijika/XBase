@@ -165,17 +165,16 @@ std::string AppDataDirectory() {
     return WideToUtf8(root) + "com.yuinijika.xbase\\";
 }
 
-// 每个模组的数据放在 XBase 目录下以模组名命名的子目录，二进制统一放 Library 子目录，两者分开
-// Mod 开头的函数与目录同名是正式命名，Runtime 开头的函数只是兼容别名，两者返回同一路径
-std::string RuntimeDirectory(const char* modName) {
+// Mod* 是正式命名；Runtime* 仅为兼容别名，内部统一转到 Mod*，避免双向实现漂移。
+std::string ModDirectory(const char* modName) {
     const std::string name = (modName && modName[0]) ? modName : "Common";
     const std::string directory = XBaseDirectory() + "Mods\\" + name + "\\";
     EnsureDirectory(directory);
     return directory;
 }
 
-std::string RuntimeConfigPath(const char* modName) {
-    return RuntimeDirectory(modName) + "config.json";
+std::string ModConfigPath(const char* modName) {
+    return ModDirectory(modName) + "config.json";
 }
 
 std::string LogsDirectory() {
@@ -189,13 +188,13 @@ std::string ModLogDirectory(const char* modName) {
     return directory;
 }
 
-std::string RuntimeLogPath(const char* modName) {
+std::string ModLogPath(const char* modName) {
     return ModLogDirectory(modName) + "debug.log";
 }
 
-std::string ModDirectory(const char* modName) { return RuntimeDirectory(modName); }
-std::string ModConfigPath(const char* modName) { return RuntimeConfigPath(modName); }
-std::string ModLogPath(const char* modName) { return RuntimeLogPath(modName); }
+std::string RuntimeDirectory(const char* modName) { return ModDirectory(modName); }
+std::string RuntimeConfigPath(const char* modName) { return ModConfigPath(modName); }
+std::string RuntimeLogPath(const char* modName) { return ModLogPath(modName); }
 
 std::string PluginsDirectory() {
     return XBaseDirectory() + "Plugins\\";
@@ -367,7 +366,8 @@ bool ReadTextFile(const std::string& path, std::string& output) {
     if (wide.empty()) return false;
 
     HANDLE handle = CreateFileW(
-        wide.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        wide.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
     if (handle == INVALID_HANDLE_VALUE) return false;
 
     std::string buffer;
@@ -389,19 +389,29 @@ bool ReadTextFile(const std::string& path, std::string& output) {
     return true;
 }
 
+// 先写同目录 .tmp 再原子替换，避免写一半进程崩溃把 config.json 截断成半个 JSON。
 bool WriteTextFile(const std::string& path, const std::string& content) {
     const std::wstring wide = Utf8ToWide(path);
     if (wide.empty()) return false;
+    const std::wstring tempPath = wide + L".tmp";
 
     HANDLE handle = CreateFileW(
-        wide.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        tempPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (handle == INVALID_HANDLE_VALUE) return false;
 
     DWORD written = 0;
     const bool ok = WriteFile(handle, content.data(), static_cast<DWORD>(content.size()), &written, nullptr)
         && written == content.size();
     CloseHandle(handle);
-    return ok;
+    if (!ok) {
+        DeleteFileW(tempPath.c_str());
+        return false;
+    }
+    if (!MoveFileExW(tempPath.c_str(), wide.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tempPath.c_str());
+        return false;
+    }
+    return true;
 }
 
 std::vector<std::string> ListDirectories(const std::string& path) {

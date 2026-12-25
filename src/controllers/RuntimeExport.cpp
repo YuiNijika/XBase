@@ -11,20 +11,43 @@
 #include <XBase/Version.h>
 
 #include "PanelAbi.h"
+#include "ConfigInternal.h"
+#include "LogInternal.h"
 #include "../plugins/PluginEngine.h"
 #include "../plugins/PluginHost.h"
 
 #include <cstring>
+#include <intrin.h>
 #include <mutex>
 #include <string>
 #include <vector>
+#include <windows.h>
+
+#pragma intrinsic(_ReturnAddress)
 
 namespace {
+
+HMODULE ModuleFromReturnAddress(void* address) {
+    if (!address) return nullptr;
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCSTR>(address), &module)) {
+        return nullptr;
+    }
+    return module;
+}
+
+// 调用方模组 HMODULE：同一个 XBase.dll 服务多个 asi 时，用它隔离各模组的回调、日志与配置。
+__forceinline HMODULE CallerModule() {
+    return ModuleFromReturnAddress(_ReturnAddress());
+}
 
 struct HostSink {
     void (*onGameInit)(void*) = nullptr;
     void (*onProcess)(void*) = nullptr;
     void* userData = nullptr;
+    HMODULE owner = nullptr;
 };
 
 std::mutex g_mutex;
@@ -71,21 +94,26 @@ void DispatchProcess() {
     }
 }
 
-int Acquire(const char*) {
+int Acquire(const char* modName) {
     std::lock_guard<std::mutex> lock(g_mutex);
     ++g_refCount;
+    XBase::Log::Info(std::string("runtime acquire: mod=") + (modName ? modName : "?") +
+        " refcount=" + std::to_string(g_refCount));
     if (g_started) return 1;
     g_started = true;
     XBase::Plugins::SetHost(XBase::Plugins::CreateRuntimeHost());
     XBase::Core::Init(XBase::Core::AllDomains);
     XBase::Host::Install({DispatchGameInit, DispatchProcess});
+    XBase::Log::Info("runtime acquire: Core and Host initialized");
     return 1;
 }
 
-int Release(const char*) {
+int Release(const char* modName) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_refCount > 0) --g_refCount;
-    // 归零也不拆钩子，避免 mod 反复启停时重建 D3D 钩子
+    // 归零也不拆钩子，避免 mod 反复启停时重建 D3D 钩子；日志中保留释放痕迹。
+    XBase::Log::Info(std::string("runtime release: mod=") + (modName ? modName : "?") +
+        " refcount=" + std::to_string(g_refCount));
     return 1;
 }
 
@@ -106,25 +134,28 @@ int AppDataDirectory(char* buffer, std::uint32_t capacity) {
 }
 
 void LogInitForMod(const char* modName) {
-    XBase::Log::InitForMod(modName ? modName : "Common");
+    XBase::Log::Detail::InitForModule(
+        CallerModule(), (modName && modName[0]) ? modName : "Common", nullptr);
 }
 
 void LogWrite(int level, const char* message) {
     if (!message) return;
-    switch (level) {
-    case 1: XBase::Log::Write(XBase::Log::Level::Warn, message); break;
-    case 2: XBase::Log::Write(XBase::Log::Level::Error, message); break;
-    default: XBase::Log::Write(XBase::Log::Level::Info, message); break;
-    }
+    XBase::Log::Level mapped = XBase::Log::Level::Info;
+    if (level == 1) mapped = XBase::Log::Level::Warn;
+    else if (level == 2 || level == 3) mapped = XBase::Log::Level::Error;
+    else if (level < 0) mapped = XBase::Log::Level::Debug;
+    XBase::Log::Detail::WriteForModule(CallerModule(), mapped, message);
 }
 
 void LogShutdown() {
-    XBase::Log::Shutdown();
+    // 只关闭调用方模组自己的日志绑定，不关闭共享日志与崩溃钩子。
+    XBase::Log::Detail::ShutdownForModule(CallerModule());
 }
 
 void LogInitForModWithPath(const char* modName, const char* filePath) {
-    XBase::Log::InitForMod(
-        modName ? modName : "Common",
+    XBase::Log::Detail::InitForModule(
+        CallerModule(),
+        (modName && modName[0]) ? modName : "Common",
         (filePath && filePath[0]) ? filePath : nullptr);
 }
 
@@ -138,50 +169,55 @@ int ModLogDirectory(const char* modName, char* buffer, std::uint32_t capacity) {
 }
 
 void ConfigInitForMod(const char* modName) {
-    XBase::Config::InitForMod(modName ? modName : "Common");
+    XBase::Config::Detail::InitForModule(
+        CallerModule(), (modName && modName[0]) ? modName : "Common");
 }
 
 int ConfigGetString(const char* key, char* buffer, std::uint32_t capacity) {
     if (!key) return 0;
-    return CopyText(XBase::Config::GetString(key), buffer, capacity);
+    return CopyText(XBase::Config::Detail::GetStringForModule(CallerModule(), key, ""), buffer, capacity);
 }
 
 void ConfigSetString(const char* key, const char* value) {
     if (!key || !value) return;
-    XBase::Config::SetString(key, value);
+    XBase::Config::Detail::SetStringForModule(CallerModule(), key, value);
 }
 
 int ConfigGetInt(const char* key, int defaultValue) {
-    return key ? XBase::Config::GetInt(key, defaultValue) : defaultValue;
+    return key ? XBase::Config::Detail::GetIntForModule(CallerModule(), key, defaultValue) : defaultValue;
 }
 
 void ConfigSetInt(const char* key, int value) {
-    if (key) XBase::Config::SetInt(key, value);
+    if (key) XBase::Config::Detail::SetIntForModule(CallerModule(), key, value);
 }
 
 int ConfigGetBool(const char* key, int defaultValue) {
-    return (key && XBase::Config::GetBool(key, defaultValue != 0)) ? 1 : 0;
+    return (key && XBase::Config::Detail::GetBoolForModule(CallerModule(), key, defaultValue != 0)) ? 1 : 0;
 }
 
 void ConfigSetBool(const char* key, int value) {
-    if (key) XBase::Config::SetBool(key, value != 0);
+    if (key) XBase::Config::Detail::SetBoolForModule(CallerModule(), key, value != 0);
 }
 
 void ConfigSave() {
-    XBase::Config::Save();
+    XBase::Config::Detail::SaveForModule(CallerModule());
 }
 
 int HostInstall(void (*onGameInit)(void*), void (*onProcess)(void*), void* userData) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_started) return 0;
-    g_sinks.push_back(HostSink{onGameInit, onProcess, userData});
+    g_sinks.push_back(HostSink{onGameInit, onProcess, userData, CallerModule()});
     return 1;
 }
 
 void HostShutdown() {
-    // 只摘掉全部订阅，宿主事件本身随共享库一起存活
+    // 只摘掉调用方模组自己的订阅；宿主事件分发本身保留给其他模组。
+    const HMODULE caller = CallerModule();
     std::lock_guard<std::mutex> lock(g_mutex);
-    g_sinks.clear();
+    for (auto it = g_sinks.begin(); it != g_sinks.end(); ) {
+        if (it->owner == caller) it = g_sinks.erase(it);
+        else ++it;
+    }
 }
 
 void HostShowMessage(const char* message) {

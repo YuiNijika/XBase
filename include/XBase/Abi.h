@@ -15,6 +15,9 @@
 #define XBASE_ABI_PANEL_OFFSET offsetof(XBaseRuntime, panelMount)
 // 插件段起点。宿主用这个偏移判断共享库是否已经带有 XPlugins 接口。
 #define XBASE_ABI_PLUGINS_OFFSET offsetof(XBaseRuntime, setHostServices)
+// v1 基础段的最小 size。新头文件编译的 mod 接旧运行时时，达到该 size 且 abiVersion >= 1 即可安全调用 v1 字段，
+// 更高版本字段（panel / plugins / logWithPath 等）继续用 table->size 或对应 OFFSET 判断是否存在。
+#define XBASE_ABI_V1_SIZE (offsetof(XBaseRuntime, drawText) + sizeof(void*))
 
 // 只有共享运行时工程会定义 XBASE_RUNTIME_DLL，其余工程把入口当成普通声明
 #if defined(XBASE_RUNTIME_DLL)
@@ -113,7 +116,9 @@ struct XBaseRuntime {
     int (*modDirectory)(const char* modName, char* buffer, std::uint32_t capacity);
     int (*appDataDirectory)(char* buffer, std::uint32_t capacity);
 
-    // 日志。level 取 0 信息 1 警告 2 错误
+    // 日志。level 取 0 信息 1 警告 2 错误。
+    // 自 v26.12.25 重构版起，共享运行时会按调用方 asi 模块隔离日志文件与订阅：
+    // logInitForMod 只绑定调用方模块的日志文件；logShutdown 只关闭该绑定，不影响其他模组与全局崩溃日志。
     void (*logInitForMod)(const char* modName);
     void (*logWrite)(int level, const char* message);
     void (*logShutdown)();

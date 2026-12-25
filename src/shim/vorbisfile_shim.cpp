@@ -2,19 +2,23 @@
 
 #include <string>
 
-// vorbisFile.dll 加载桩（SA）。
-// SA 从 vorbisFile.dll 取 Ogg vorbisfile 接口，且这是 SA 默认的 ASI loader 槽位。
-// 每个 ov_* 导出是一个 naked 的 "jmp [g_ptr]" thunk，DllMain 里从改名后的原版
-// vorbisHooked.dll 解析真实地址；调用时寄存器/栈原样透传，等于透明转发，无需知道签名。
-// 同时 DllMain 加载同目录 XBase.dll，由 XBase 的内置加载器接管 asi。
-// dinput8.dll 不动（那是游戏自带的正版微软 DirectInput8）。
+#include "ShimBoot.h"
 
-// ---- 全局导出（必须在匿名 namespace 之外，否则是内部链接，.def 无法导出）----
+// vorbisFile.dll proxy shim (SA): forwards ov_* exports to the renamed original
+// vorbisHooked.dll and loads XBase.dll from the game root.
+// Every thunk pointer defaults to a zero-return stub so an unrenamed or partial
+// vorbisHooked.dll degrades to silence instead of jumping to address 0.
 HMODULE g_vorbis = nullptr;
 
 extern "C" {
+
+__declspec(naked) void MissingExportStub() {
+    __asm { xor eax, eax }
+    __asm { ret }
+}
+
 #define VF_FWD(name) \
-    void* g_##name = nullptr; \
+    void* g_##name = reinterpret_cast<void*>(&MissingExportStub); \
     __declspec(dllexport) __declspec(naked) void name() { __asm { jmp dword ptr [g_##name] } }
 
 VF_FWD(ov_bitrate)
@@ -56,64 +60,30 @@ VF_FWD(ov_time_total)
 
 namespace {
 
-void WriteBoot(const char* message) {
-    wchar_t exe[MAX_PATH]{};
-    const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH) return;
-    std::wstring path(exe, n);
-    const std::size_t slash = path.find_last_of(L"\\/");
-    if (slash == std::wstring::npos) return;
-    const std::wstring base = path.substr(0, slash + 1);
-    const std::wstring xbaseDir = base + L"XBase";
-    const std::wstring logsDir = xbaseDir + L"\\Logs\\Xbase";
-    CreateDirectoryW(xbaseDir.c_str(), nullptr);
-    CreateDirectoryW((xbaseDir + L"\\Logs").c_str(), nullptr);
-    CreateDirectoryW(logsDir.c_str(), nullptr);
-    const std::wstring file = logsDir + L"\\Boot.log";
-    HANDLE h = CreateFileW(file.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
-        nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return;
-    std::string line = "[vorbisFile.shim] ";
-    line += message ? message : "";
-    line += "\r\n";
-    DWORD written = 0;
-    SetFilePointer(h, 0, nullptr, FILE_END);
-    WriteFile(h, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
-    CloseHandle(h);
+void* ResolveOrKeep(HMODULE module, const char* name, void* fallback) {
+    const FARPROC proc = module ? GetProcAddress(module, name) : nullptr;
+    return proc ? reinterpret_cast<void*>(proc) : fallback;
 }
 
 std::wstring ModuleDirectory(HMODULE self) {
     wchar_t path[MAX_PATH]{};
     const DWORD length = GetModuleFileNameW(self, path, MAX_PATH);
     if (length == 0 || length >= MAX_PATH) return {};
-    std::wstring full(path, length);
-    const std::size_t slash = full.find_last_of(L"\\/");
-    return slash == std::wstring::npos ? std::wstring() : full.substr(0, slash + 1);
-}
-
-void LoadXBase(const std::wstring& dir) {
-    WriteBoot("loading XBase.dll");
-    HMODULE loaded = dir.empty() ? nullptr : LoadLibraryW((dir + L"XBase.dll").c_str());
-    if (loaded) {
-        WriteBoot("XBase.dll loaded");
-    } else {
-        char buffer[64]{};
-        wsprintfA(buffer, "XBase.dll load FAILED err=%lu", GetLastError());
-        WriteBoot(buffer);
-    }
+    const wchar_t* slash = wcsrchr(path, L'\\');
+    return slash ? std::wstring(path, static_cast<size_t>(slash - path) + 1) : std::wstring();
 }
 
 void ResolveExports() {
     g_vorbis = LoadLibraryW(L"vorbisHooked.dll");
     if (!g_vorbis) g_vorbis = LoadLibraryW(L"vorbisFileHooked.dll");
     if (!g_vorbis) {
-        char buffer[64]{};
-        wsprintfA(buffer, "vorbisHooked.dll load FAILED err=%lu", GetLastError());
-        WriteBoot(buffer);
+        char buffer[96]{};
+        wsprintfA(buffer, "vorbisHooked.dll load FAILED err=%lu; ov_* returning zero", GetLastError());
+        XBase::ShimBoot::Append(L"shim.vorbisFile", buffer);
         return;
     }
-    WriteBoot("vorbisHooked.dll loaded; resolving ov_* exports");
-#define VF_RESOLVE(name) g_##name = reinterpret_cast<void*>(GetProcAddress(g_vorbis, #name));
+    XBase::ShimBoot::Append(L"shim.vorbisFile", "vorbisHooked.dll loaded; resolving ov_* exports");
+#define VF_RESOLVE(name) g_##name = ResolveOrKeep(g_vorbis, #name, g_##name);
     VF_RESOLVE(ov_bitrate) VF_RESOLVE(ov_bitrate_instant) VF_RESOLVE(ov_clear) VF_RESOLVE(ov_comment)
     VF_RESOLVE(ov_crosslap) VF_RESOLVE(ov_halfrate) VF_RESOLVE(ov_halfrate_p) VF_RESOLVE(ov_info)
     VF_RESOLVE(ov_open) VF_RESOLVE(ov_open_callbacks) VF_RESOLVE(ov_pcm_seek) VF_RESOLVE(ov_pcm_seek_lap)
@@ -126,12 +96,24 @@ void ResolveExports() {
 #undef VF_RESOLVE
 }
 
+void LoadXBase(const std::wstring& dir) {
+    XBase::ShimBoot::Append(L"shim.vorbisFile", "loading XBase.dll");
+    const HMODULE loaded = dir.empty() ? nullptr : LoadLibraryW((dir + L"XBase.dll").c_str());
+    if (loaded) {
+        XBase::ShimBoot::Append(L"shim.vorbisFile", "XBase.dll loaded");
+    } else {
+        char buffer[64]{};
+        wsprintfA(buffer, "XBase.dll load FAILED err=%lu", GetLastError());
+        XBase::ShimBoot::Append(L"shim.vorbisFile", buffer);
+    }
+}
+
 } // namespace
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(module);
-        WriteBoot("process attach");
+        XBase::ShimBoot::Append(L"shim.vorbisFile", "process attach");
         const std::wstring dir = ModuleDirectory(module);
         ResolveExports();
         LoadXBase(dir);

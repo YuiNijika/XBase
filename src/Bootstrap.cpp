@@ -1,10 +1,13 @@
 #include "Bootstrap.h"
-#include <XBase/Log.h>
 #include <XBase/Package.h>
+#include <XBase/Platform.h>
 #include <XBase/Version.h>
 
+#include "logging/NativeLog.h"
+
+#include <cstddef>
 #include <cstdio>
-#include <string>
+#include <mutex>
 #include <string>
 #include <windows.h>
 
@@ -13,6 +16,14 @@ namespace {
 
 HMODULE runtimeModule = nullptr;
 const XBaseRuntime* runtimeTable = nullptr;
+HMODULE payloadModule = nullptr;
+bool runtimeAcquired = false;
+bool attached = false;
+std::string attachedHostName;
+std::mutex g_mutex;
+
+std::wstring ToWide(const std::string& value) { return XBase::Platform::Utf8ToWide(value); }
+std::string ToUtf8(const std::wstring& value) { return XBase::Platform::WideToUtf8(value); }
 
 enum class DetectedGame {
     Unknown,
@@ -21,26 +32,13 @@ enum class DetectedGame {
     III,
 };
 
-HMODULE payloadModule = nullptr;
-
-std::wstring Utf8ToWide(const std::string& value) {
-    if (value.empty()) return {};
-    const int size = MultiByteToWideChar(
-        CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), nullptr, 0);
-    if (size <= 0) return {};
-    std::wstring wide(static_cast<std::size_t>(size), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), wide.data(), size);
-    return wide;
-}
-
-std::string WideToUtf8(const std::wstring& value) {
-    if (value.empty()) return {};
-    const int size = WideCharToMultiByte(
-        CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr);
-    if (size <= 0) return {};
-    std::string utf8(static_cast<std::size_t>(size), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, value.c_str(), static_cast<int>(value.size()), utf8.data(), size, nullptr, nullptr);
-    return utf8;
+const char* GameSuffix(DetectedGame game) {
+    switch (game) {
+    case DetectedGame::SanAndreas: return "SA";
+    case DetectedGame::ViceCity: return "VC";
+    case DetectedGame::III: return "III";
+    default: return "";
+    }
 }
 
 bool ReadUInt(std::uintptr_t address, unsigned int& value) {
@@ -79,9 +77,6 @@ DetectedGame DetectGame() {
     return DetectedGame::Unknown;
 }
 
-// 载荷目录与文件名优先取宿主 ASI 导出的基名，未导出时按 ASI 文件名推导。
-// XMenu 与 WebView2 都导出基名，三个游戏版本因此共用同一个目录与同一份清单，
-// asi 文件名带的 SA / VC / III 后缀不会进到模组名里
 using PayloadBaseNameFn = const char*(*)();
 
 std::string ExportedHostName(HMODULE loaderModule) {
@@ -98,9 +93,6 @@ bool EndsWithToken(const std::string& value, const char* suffix) {
     return value.compare(value.size() - token.size(), token.size(), token) == 0;
 }
 
-// 载荷文件名是基名 + 游戏后缀，按 asi 文件名推导基名时必须先把后缀剥掉，
-// 否则 XMenuVC.asi 推成 XMenuVC，载荷会去找 XMenuVCVC.dll、数据目录也变成 XMenuVC。
-// 剥完为空说明这个名字本来就只有后缀，保留原样交给后面的兜底处理。
 std::string StripGameSuffix(const std::string& name) {
     static const char* const suffixes[] = { "III", "SA", "VC" };
     for (const char* suffix : suffixes) {
@@ -110,56 +102,6 @@ std::string StripGameSuffix(const std::string& name) {
         }
     }
     return name;
-}
-
-std::string HostNameFromModule(HMODULE loaderModule) {
-    const std::string exported = ExportedHostName(loaderModule);
-    if (!exported.empty()) return exported;
-
-    std::wstring path(MAX_PATH, L'\0');
-    for (;;) {
-        const DWORD size = GetModuleFileNameW(loaderModule, path.data(), static_cast<DWORD>(path.size()));
-        if (size == 0) return "XMenu";
-        if (size < path.size() - 1) {
-            path.resize(size);
-            break;
-        }
-        path.resize(path.size() * 2);
-    }
-
-    const std::string utf8 = WideToUtf8(path);
-    const std::size_t slash = utf8.find_last_of("\\/");
-    std::string name = slash == std::string::npos ? utf8 : utf8.substr(slash + 1);
-    const std::size_t dot = name.find_last_of('.');
-    if (dot != std::string::npos) {
-        name.resize(dot);
-    }
-    if (name.empty()) return std::string("XMenu");
-    return StripGameSuffix(name);
-}
-
-std::string PayloadFileName(DetectedGame game, const std::string& hostName) {
-    switch (game) {
-    case DetectedGame::SanAndreas:
-        return hostName + "SA.dll";
-    case DetectedGame::ViceCity:
-        return hostName + "VC.dll";
-    case DetectedGame::III:
-        return hostName + "III.dll";
-    case DetectedGame::Unknown:
-    default:
-        return {};
-    }
-}
-
-// 单文件 asi 通过导出 XBaseModTargetGame 声明自己只跑在哪个游戏版本上，
-// 不匹配时 Bootstrap 静默跳过，避免多 asi 同目录时非本游戏的 asi 误初始化或弹错误框。
-std::string ModTargetGame(HMODULE loaderModule) {
-    using Fn = const char*(*)();
-    const auto fn = reinterpret_cast<Fn>(GetProcAddress(loaderModule, "XBaseModTargetGame"));
-    if (!fn) return {};
-    const char* game = fn();
-    return game ? std::string(game) : std::string();
 }
 
 std::string DirectoryFromModule(HMODULE module) {
@@ -174,19 +116,45 @@ std::string DirectoryFromModule(HMODULE module) {
         path.resize(path.size() * 2);
     }
 
-    const std::string utf8 = WideToUtf8(path);
+    const std::string utf8 = ToUtf8(path);
     const std::size_t slash = utf8.find_last_of("\\/");
     if (slash == std::string::npos) return {};
     return utf8.substr(0, slash + 1);
 }
 
+std::string HostNameFromModule(HMODULE loaderModule) {
+    const std::string exported = ExportedHostName(loaderModule);
+    if (!exported.empty()) return exported;
+
+    wchar_t full[MAX_PATH]{};
+    GetModuleFileNameW(loaderModule, full, MAX_PATH);
+    const std::string utf8 = ToUtf8(full);
+    const std::size_t slash = utf8.find_last_of("\\/");
+    std::string name = slash == std::string::npos ? utf8 : utf8.substr(slash + 1);
+    const std::size_t dot = name.find_last_of('.');
+    if (dot != std::string::npos) name.resize(dot);
+    if (name.empty()) return "XMenu";
+    return StripGameSuffix(name);
+}
+
+std::string PayloadFileName(DetectedGame game, const std::string& hostName) {
+    const char* suffix = GameSuffix(game);
+    return suffix[0] ? (hostName + suffix + ".dll") : std::string();
+}
+
+std::string ModTargetGame(HMODULE loaderModule) {
+    using Fn = const char*(*)();
+    const auto fn = reinterpret_cast<Fn>(GetProcAddress(loaderModule, "XBaseModTargetGame"));
+    if (!fn) return {};
+    const char* game = fn();
+    return game ? std::string(game) : std::string();
+}
+
 bool FileExists(const std::string& path) {
-    const DWORD attributes = GetFileAttributesW(Utf8ToWide(path).c_str());
+    const DWORD attributes = GetFileAttributesW(ToWide(path).c_str());
     return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-// 载荷属于模组自己，和它的数据放在 XBase 下以模组名命名的子目录，公用库在 Library 所以不在这里找
-// asi 同级目录仍作为兼容路径
 std::string PayloadPath(HMODULE loaderModule, DetectedGame game) {
     const std::string hostName = HostNameFromModule(loaderModule);
     const std::string fileName = PayloadFileName(game, hostName);
@@ -204,28 +172,58 @@ std::string PayloadPath(HMODULE loaderModule, DetectedGame game) {
 }
 
 void ShowError(const std::string& hostName, const char* message) {
-    MessageBoxW(HWND_DESKTOP, Utf8ToWide(message).c_str(), Utf8ToWide(hostName).c_str(), MB_OK | MB_ICONERROR);
+    NativeLog::Write("bootstrap", "ERROR", message ? message : "");
+    MessageBoxW(HWND_DESKTOP, ToWide(message ? message : "").c_str(),
+        ToWide(hostName).c_str(), MB_OK | MB_ICONERROR);
 }
 
-// 共享运行时必须先于任何业务代码就位，mod 拿到的函数表全部指向它
-bool EnsureRuntime(HMODULE module, DetectedGame game, const std::string& hostName) {
-    (void)module;
-    (void)game;
+void SafeFreeLibrary(HMODULE module) {
+    if (!module) return;
+    __try {
+        FreeLibrary(module);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+// 加载共享运行时并做双向 ABI 兼容校验：
+// - 新 mod 配新运行时：直接拿到完整表。
+// - 新 mod 配旧运行时：xbaseGetRuntime 对新 abiVersion 返回空则回退请求 1，只要求 v1 基础段存在，
+//   更高版本字段一律由调用方按 table->size / 偏移检查后再用。
+// - 旧 mod 配新运行时：结构只追加字段，旧 mod 读自己认识的 size 段即可。
+bool EnsureRuntime(HMODULE /*module*/, DetectedGame game, const std::string& hostName) {
     if (runtimeTable) return true;
 
-    // 单文件形态：运行时就是根目录 XBase.dll，由 dinput8.dll / vorbisFile.dll 加载桩在启动时注入。
-    // 进程内已有实例就直接复用（多个 mod 共用同一份），不再有 XBase\Library\XBase{ver}.dll 形态。
-    if (!runtimeModule) {
-        HMODULE inlineModule = GetModuleHandleW(L"XBase.dll");
-        if (inlineModule && GetProcAddress(inlineModule, XBASE_GET_RUNTIME_NAME)) {
-            runtimeModule = inlineModule;
+    const std::string gameRoot = DirectoryFromModule(nullptr);
+    const std::string suffix = GameSuffix(game);
+
+    // 1. 单文件主形态：进程内已加载的根目录 XBase.dll（通常由 shim 拉起）。
+    HMODULE candidate = GetModuleHandleW(L"XBase.dll");
+    if (candidate) {
+        // LoadLibrary 已加载模块只增加引用计数、不重跑 DllMain，保证我们持有一份自己的引用。
+        wchar_t full[MAX_PATH]{};
+        GetModuleFileNameW(candidate, full, MAX_PATH);
+        HMODULE owned = LoadLibraryW(full);
+        runtimeModule = owned ? owned : candidate;
+    }
+
+    // 2. 游戏根目录 XBase.dll（shim 未注入时的按需拉起）。
+    if (!runtimeModule && !gameRoot.empty()) {
+        const std::string rootPath = gameRoot + "XBase.dll";
+        if (FileExists(rootPath)) {
+            runtimeModule = LoadLibraryW(ToWide(rootPath).c_str());
         }
     }
-    if (!runtimeModule) {
-        // 兜底：按需从游戏根目录加载 XBase.dll（正常情况下加载桩已注入）
-        const std::string rootPath = DirectoryFromModule(nullptr) + "XBase.dll";
-        if (FileExists(rootPath)) {
-            runtimeModule = LoadLibraryW(Utf8ToWide(rootPath).c_str());
+
+    // 3. 兼容旧安装的多文件共享运行时（仅兜底，不再由构建产出）。
+    if (!runtimeModule && !gameRoot.empty() && suffix[0]) {
+        const std::string legacyPath =
+            gameRoot + "XBase\\Library\\XBase" + suffix + ".dll";
+        if (FileExists(legacyPath)) {
+            runtimeModule = LoadLibraryW(ToWide(legacyPath).c_str());
+            if (runtimeModule) {
+                NativeLog::Write("bootstrap", "WARN",
+                    ("using legacy multi-file runtime: " + legacyPath).c_str());
+            }
         }
     }
 
@@ -239,60 +237,68 @@ bool EnsureRuntime(HMODULE module, DetectedGame game, const std::string& hostNam
     const auto getRuntime = reinterpret_cast<XBaseGetRuntimeFn>(
         GetProcAddress(runtimeModule, XBASE_GET_RUNTIME_NAME));
     if (!getRuntime) {
-        ShowError(hostName, "The XBase shared runtime does not export xbaseGetRuntime.\n\n"
+        ShowError(hostName, "The XBase runtime does not export xbaseGetRuntime.\n\n"
                             "The file is probably from an older XBase version.");
         return false;
     }
 
     const XBaseRuntime* table = getRuntime(XBASE_ABI_VERSION);
-    // 共享库只追加字段，拿到比自己头文件更长的表是正常情况，新字段用 size 判断；
-    // 共享库的 ABI 比本 mod 的头文件更新也可以用，只有更旧才真的缺能力
-    if (!table || table->size < sizeof(XBaseRuntime) || table->abiVersion < XBASE_ABI_VERSION) {
-        const std::string message = std::string(
-            "The XBase shared runtime was built for a different ABI version.\n\n"
-            "This mod requires XBase ")
-            + std::string(XBase::GetVersionString()) + " or newer. Rebuild the mod and XBase together.";
-        ShowError(hostName, message.c_str());
+    if (!table) table = getRuntime(1);
+
+    if (!table || table->abiVersion == 0 || table->size < XBASE_ABI_V1_SIZE || !table->acquire) {
+        const std::string msg =
+            std::string("The XBase runtime is too old or incompatible (missing base ABI v1 fields).\n\n") +
+            "Mod XBase version: " + XBase::GetVersionString();
+        ShowError(hostName, msg.c_str());
+        return false;
+    }
+
+    if (table->acquire(hostName.c_str()) == 0) {
+        ShowError(hostName, "Failed to initialize the XBase runtime.");
         return false;
     }
 
     runtimeTable = table;
-    if (!runtimeTable->acquire || runtimeTable->acquire(hostName.c_str()) == 0) {
-        runtimeTable = nullptr;
-        ShowError(hostName, "Failed to initialize the XBase shared runtime.");
-        return false;
-    }
+    runtimeAcquired = true;
+    NativeLog::Write("bootstrap", "INFO",
+        (std::string("runtime ready for ") + hostName +
+            " (runtime abi=" + std::to_string(table->abiVersion) +
+            ", size=" + std::to_string(table->size) + ")").c_str());
     return true;
 }
 
 } // namespace
 
 bool Attach(ModuleHandle loaderModule) {
-    if (payloadModule) return true;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (attached) return true;
 
     const HMODULE module = reinterpret_cast<HMODULE>(loaderModule);
     const std::string hostName = HostNameFromModule(module);
     const DetectedGame game = DetectGame();
+    NativeLog::Write("bootstrap", "INFO",
+        ("Attach begin: mod=" + hostName + " game=" + GameSuffix(game)).c_str());
 
-    // 声明了目标游戏就只在匹配时初始化，否则静默跳过，避免同目录里其他游戏的 asi 弹错误框
     const std::string modTarget = ModTargetGame(module);
     if (!modTarget.empty()) {
         const bool match =
             (modTarget == "SA"  && game == DetectedGame::SanAndreas) ||
             (modTarget == "VC"  && game == DetectedGame::ViceCity)   ||
             (modTarget == "III" && game == DetectedGame::III);
-        if (!match) return false;
+        if (!match) {
+            NativeLog::Write("bootstrap", "INFO",
+                ("Attach skipped (target game " + modTarget + " mismatch)").c_str());
+            return false;
+        }
     }
 
     if (game == DetectedGame::Unknown) {
-        ShowError(
-            hostName,
+        ShowError(hostName,
             "Failed to detect supported GTA runtime.\n\n"
             "Supported games: GTA SA, GTA Vice City, GTA III.");
         return false;
     }
 
-    // mod 清单的格式错误仍然阻止载入；版本约束不满足只告警，保持游戏与模组正常进入。
     std::string packageFailure;
     std::string packageWarning;
     if (!XBase::Package::Validate(hostName, packageFailure, &packageWarning)) {
@@ -302,53 +308,75 @@ bool Attach(ModuleHandle loaderModule) {
 
     if (!EnsureRuntime(module, game, hostName)) return false;
 
+    attached = true;
+    attachedHostName = hostName;
+
     if (!packageWarning.empty()) {
-        // Bootstrap 自己所在的静态库能写入当前 MOD 的 debug.log；
-        // 游戏内提示则交给共享运行时在下一个安全的逻辑帧发出。
-        XBase::Log::InitForMod(hostName.c_str());
-        XBase::Log::Warn(packageWarning);
+        NativeLog::Write("bootstrap", "WARN", packageWarning.c_str());
         if (runtimeTable->hostQueueMessage) {
             runtimeTable->hostQueueMessage(packageWarning.c_str());
         }
     }
 
-    // 入口就在本模块时不需要 payload，这是单文件 asi 形态
-    if (GetProcAddress(module, "XBasePayloadAttach")) return true;
+    // 单文件 asi：业务入口就在本模块内，无需外部 payload dll。
+    if (GetProcAddress(module, "XBasePayloadAttach")) {
+        NativeLog::Write("bootstrap", "INFO", ("Attach ok (single-file): " + hostName).c_str());
+        return true;
+    }
 
     const std::string payloadPath = PayloadPath(module, game);
-    payloadModule = LoadLibraryW(Utf8ToWide(payloadPath).c_str());
-    if (payloadModule) return true;
+    NativeLog::Write("bootstrap", "INFO", ("loading payload: " + payloadPath).c_str());
+    payloadModule = LoadLibraryW(ToWide(payloadPath).c_str());
+    if (payloadModule) {
+        NativeLog::Write("bootstrap", "INFO", ("Attach ok (payload loaded): " + payloadPath).c_str());
+        return true;
+    }
 
     const DWORD errorCode = GetLastError();
     char message[768]{};
-    std::snprintf(
-        message,
-        sizeof(message),
+    std::snprintf(message, sizeof(message),
         "Failed to load the plugin payload.\n\nExpected file:\n%s\n\nError code: %lu",
-        payloadPath.c_str(),
-        static_cast<unsigned long>(errorCode));
+        payloadPath.c_str(), static_cast<unsigned long>(errorCode));
     ShowError(hostName, message);
     return false;
 }
 
 void Detach() {
-    if (!payloadModule) return;
-    FreeLibrary(payloadModule);
-    payloadModule = nullptr;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    // 仅显式卸载（FreeLibrary）会走到这里；进程退出时入口层已跳过 Detach。
+    if (payloadModule) {
+        NativeLog::Write("bootstrap", "INFO", "Detaching payload (FreeLibrary)");
+        SafeFreeLibrary(payloadModule);
+        payloadModule = nullptr;
+    }
+    if (runtimeAcquired && runtimeTable && runtimeTable->release) {
+        runtimeTable->release(attachedHostName.c_str());
+    }
+    runtimeAcquired = false;
+    runtimeTable = nullptr;
+    if (runtimeModule) {
+        SafeFreeLibrary(runtimeModule);
+        runtimeModule = nullptr;
+    }
+    attached = false;
+    // 卸载属于本二进制（本 asi）安装的原生钩子；进程退出路径不会走到这里。
+    NativeLog::Uninstall();
 }
 
 bool AttachRuntime(ModuleHandle loaderModule) {
+    std::lock_guard<std::mutex> lock(g_mutex);
     const HMODULE module = reinterpret_cast<HMODULE>(loaderModule);
     const std::string hostName = HostNameFromModule(module);
     const DetectedGame game = DetectGame();
     if (game == DetectedGame::Unknown) {
-        ShowError(
-            hostName,
+        ShowError(hostName,
             "Failed to detect supported GTA runtime.\n\n"
             "Supported games: GTA SA, GTA Vice City, GTA III.");
         return false;
     }
-    return EnsureRuntime(module, game, hostName);
+    const bool ok = EnsureRuntime(module, game, hostName);
+    if (ok) attached = true;
+    return ok;
 }
 
 const XBaseRuntime* GetRuntimeTable() {
@@ -356,7 +384,7 @@ const XBaseRuntime* GetRuntimeTable() {
 }
 
 bool IsAttached() {
-    return payloadModule != nullptr;
+    return attached;
 }
 
 } // namespace XBase::Bootstrap

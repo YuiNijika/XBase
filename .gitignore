@@ -1,4 +1,5 @@
 archives/
+!modloader/deps/cereal/include/cereal/archives/
 build/
 tools/pack/
 archive/

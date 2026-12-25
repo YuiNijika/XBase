@@ -1,51 +1,52 @@
 #include <XBase/Log.h>
 #include <XBase/Platform.h>
-#include <filesystem>
-#include <fstream>
-#include <sstream>
-#include <mutex>
-#include <ctime>
-#include <exception>
-#include <cstdlib>
-#include <csignal>
-#include <utility>
-#include <cstdint>
-#include <cstring>
-#include <map>
-#include <vector>
-#include <string>
+#include <XBase/Version.h>
+
 #include <algorithm>
-#include <initializer_list>
 #include <cctype>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <initializer_list>
+#include <map>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
 #include <Windows.h>
 #include <dbghelp.h>
+
+#include "LogInternal.h"
+#include "../logging/NativeLog.h"
 
 namespace {
 
 static constexpr size_t MAX_ENTRIES = 600;
 
-struct LogState {
-    std::ofstream file;
+struct Channel {
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    std::string pathUtf8;
     std::vector<XBase::Log::Entry> entries;
     std::size_t totalCount = 0;
-    bool initialized = false;
-    std::string filePath;
+    int refCount = 0;
     std::mutex mtx;
 };
 
-LogState& State() {
-    // 故意常驻：日志流在进程退出阶段会被 CRT 收尾流程反复触碰，
-    // std::ofstream 的静态析构可能落在 stdio 已失效之后，触发 invalid parameter。
-    // 句柄交给操作系统回收，换掉退出路径上的这次 flush。
-    static LogState* state = new LogState();
-    return *state;
+struct Registry {
+    std::map<std::wstring, Channel*> byPath;
+    std::map<HMODULE, Channel*> byCallerModule;
+    Channel* defaultChannel = nullptr;
+    std::mutex mtx;
+};
+
+Registry& GetRegistry() {
+    // 故意常驻：进程退出阶段 CRT 析构顺序不可控，日志注册表交操作系统回收。
+    static Registry* registry = new Registry();
+    return *registry;
 }
 
-LPTOP_LEVEL_EXCEPTION_FILTER s_previousExceptionFilter = nullptr;
-std::terminate_handler s_previousTerminateHandler = nullptr;
-_invalid_parameter_handler s_previousInvalidParameterHandler = nullptr;
-void (*s_previousAbortHandler)(int) = nullptr;
-bool s_crashHandlersInstalled = false;
 bool s_stackTraceEnabled = true;
 thread_local bool s_inBacktrace = false;
 std::mutex s_dbgMutex;
@@ -535,39 +536,55 @@ std::string GetDefaultLogPath() {
 }
 
 bool EnsureDir(const std::string& path) {
-    auto pos = path.find_last_of('\\');
+    const std::size_t pos = path.find_last_of("\\/");
     if (pos == std::string::npos) return false;
-    std::string dir = path.substr(0, pos);
-    return XBase::Platform::EnsureDirectory(dir);
+    return XBase::Platform::EnsureDirectory(path.substr(0, pos));
 }
 
-void WriteRawUnlocked(XBase::Log::Level level, const char* message) {
-    if (!State().initialized) return;
+std::wstring LowerPathKey(const std::wstring& path) {
+    std::wstring key = path;
+    if (!key.empty()) CharLowerBuffW(key.data(), static_cast<DWORD>(key.size()));
+    return key;
+}
 
-    std::string ts = Timestamp();
-    const std::string utf8Message = NormalizeToUtf8(message);
-    std::string line = "[" + ts + "] [" + LevelName(level) + "] " + utf8Message;
-
-    if (State().file.is_open()) {
-        // 二进制模式逐字节写入，避免文本模式对换行和本地化码页做转换
-        State().file.write(line.data(), static_cast<std::streamsize>(line.size()));
-        State().file.put('\n');
-        State().file.flush();
+std::wstring PreviousLogPath(const std::wstring& path) {
+    const std::size_t slash = path.find_last_of(L"\\/");
+    const std::size_t dot = path.find_last_of(L'.');
+    if (dot == std::wstring::npos || (slash != std::wstring::npos && dot < slash)) {
+        return path + L".previous";
     }
+    return path.substr(0, dot) + L".previous" + path.substr(dot);
+}
+
+// 直接把字节写入未缓冲内核句柄：WriteFile 返回即进入内核缓存，进程崩溃时无需 flush 也不会丢尾部。
+bool WriteBytesUnlocked(Channel* channel, const std::string& bytes) {
+    if (!channel || channel->handle == INVALID_HANDLE_VALUE || bytes.empty()) return false;
+    DWORD written = 0;
+    const BOOL ok = WriteFile(
+        channel->handle, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
+    return ok != FALSE && written == bytes.size();
+}
+
+void WriteRawUnlocked(Channel* channel, XBase::Log::Level level, const char* message) {
+    if (!channel) return;
+    const std::string ts = Timestamp();
+    const std::string utf8Message = NormalizeToUtf8(message);
+    const std::string line =
+        "[" + ts + "] [" + LevelName(level) + "] " + utf8Message + "\r\n";
+    WriteBytesUnlocked(channel, line);
 
     XBase::Log::Entry entry;
     entry.level = level;
     entry.text = utf8Message;
     entry.timestamp = ts;
-    State().entries.push_back(std::move(entry));
-    if (State().entries.size() > MAX_ENTRIES) {
-        State().entries.erase(State().entries.begin());
+    channel->entries.push_back(std::move(entry));
+    if (channel->entries.size() > MAX_ENTRIES) {
+        channel->entries.erase(channel->entries.begin());
     }
-    State().totalCount++;
+    channel->totalCount++;
 }
 
-// 采集当前调用栈并逐帧写入符号化后的地址。skip 用于跳过日志自身的栈帧。
-void AppendBacktraceUnlocked(XBase::Log::Level level, int skip) {
+void AppendBacktraceUnlocked(Channel* channel, XBase::Log::Level level, int skip) {
     if (s_inBacktrace) return;
     s_inBacktrace = true;
 
@@ -581,118 +598,120 @@ void AppendBacktraceUnlocked(XBase::Log::Level level, int skip) {
         std::ostringstream line;
         line << "  调用栈 " << std::dec << index << ": "
              << ResolveFrame(reinterpret_cast<std::uintptr_t>(frames[index]));
-        WriteRawUnlocked(level, line.str().c_str());
+        WriteRawUnlocked(channel, level, line.str().c_str());
     }
 
     s_inBacktrace = false;
 }
 
-void WriteUnlocked(XBase::Log::Level level, const char* message) {
-    WriteRawUnlocked(level, message);
-    // Error 日志默认附带调用栈，便于沿调用链定位问题来源
+void WriteChannel(Channel* channel, XBase::Log::Level level, const char* message) {
+    if (!channel) return;
+    std::lock_guard<std::mutex> lock(channel->mtx);
+    WriteRawUnlocked(channel, level, message);
     if (level == XBase::Log::Level::Error && s_stackTraceEnabled && !s_inBacktrace) {
-        AppendBacktraceUnlocked(level, 2);
+        AppendBacktraceUnlocked(channel, level, 2);
     }
 }
 
-void WriteBackTrace(DWORD exceptionCode) {
-    // 栈溢出时栈已不可信，跳过回溯避免二次崩溃
-    if (exceptionCode == EXCEPTION_STACK_OVERFLOW) {
-        return;
+Channel* AcquireChannel(const std::string& pathUtf8) {
+    if (pathUtf8.empty()) return nullptr;
+    EnsureDir(pathUtf8);
+    Registry& reg = GetRegistry();
+    const std::wstring widePath = XBase::Platform::Utf8ToWide(pathUtf8);
+    const std::wstring key = LowerPathKey(widePath);
+
+    std::lock_guard<std::mutex> lock(reg.mtx);
+    auto existing = reg.byPath.find(key);
+    if (existing != reg.byPath.end() && existing->second->handle != INVALID_HANDLE_VALUE) {
+        ++existing->second->refCount;
+        return existing->second;
     }
-    AppendBacktraceUnlocked(XBase::Log::Level::Error, 1);
+
+    // 首次打开该路径时把上一次会话日志改名为 .previous 保留，绝不 trunc 抹掉崩溃现场。
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (GetFileAttributesExW(widePath.c_str(), GetFileExInfoStandard, &info) &&
+        (info.nFileSizeLow != 0 || info.nFileSizeHigh != 0)) {
+        const std::wstring prevPath = PreviousLogPath(widePath);
+        MoveFileExW(widePath.c_str(), prevPath.c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
+
+    HANDLE handle = CreateFileW(
+        widePath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        XBase::NativeLog::Write("log", "WARN", ("failed to open log file: " + pathUtf8).c_str());
+        return nullptr;
+    }
+
+    Channel* channel = new Channel();
+    channel->handle = handle;
+    channel->pathUtf8 = pathUtf8;
+    channel->refCount = 1;
+
+    DWORD sizeLow = GetFileSize(handle, nullptr);
+    if (sizeLow == 0) {
+        const char bom[] = { '\xEF', '\xBB', '\xBF' };
+        WriteBytesUnlocked(channel, bom);
+    }
+
+    XBase::NativeLog::RegisterChannelHandle(handle, true);
+    reg.byPath[key] = channel;
+    return channel;
 }
 
-LONG WINAPI HandleUnhandledException(EXCEPTION_POINTERS* exceptionInfo) {
-    if (State().initialized && exceptionInfo && exceptionInfo->ExceptionRecord) {
-        std::ostringstream message;
-        message << "Unhandled exception code=0x" << std::hex << std::uppercase
-                << exceptionInfo->ExceptionRecord->ExceptionCode
-                << " address=0x"
-                << reinterpret_cast<std::uintptr_t>(exceptionInfo->ExceptionRecord->ExceptionAddress)
-                << " thread=" << std::dec << GetCurrentThreadId();
-        MEMORY_BASIC_INFORMATION mbi{};
-        if (VirtualQuery(exceptionInfo->ExceptionRecord->ExceptionAddress, &mbi, sizeof(mbi))
-            && mbi.AllocationBase) {
-            char moduleName[MAX_PATH] = {};
-            if (GetModuleFileNameA(static_cast<HMODULE>(mbi.AllocationBase), moduleName, MAX_PATH)) {
-                const char* name = std::strrchr(moduleName, '\\');
-                message << " module=" << (name ? name + 1 : moduleName)
-                        << " base=0x" << std::hex << std::uppercase
-                        << reinterpret_cast<std::uintptr_t>(mbi.AllocationBase);
-            }
-        }
-        message << " target="
-                << ResolveFrame(reinterpret_cast<std::uintptr_t>(
-                       exceptionInfo->ExceptionRecord->ExceptionAddress));
-        std::lock_guard<std::mutex> lock(State().mtx);
-        WriteRawUnlocked(XBase::Log::Level::Error, message.str().c_str());
-        WriteBackTrace(exceptionInfo->ExceptionRecord->ExceptionCode);
-    }
-    return s_previousExceptionFilter
-        ? s_previousExceptionFilter(exceptionInfo)
-        : EXCEPTION_CONTINUE_SEARCH;
-}
-
-void HandleTerminate() {
+// 从注册表摘除并关闭一个 Channel 引用；Channel 结构体本身常驻不 delete，
+// 避免并发写者已取出指针尚未进锁时被释放。
+void ReleaseChannel(Channel* channel) {
+    if (!channel) return;
     {
-        std::lock_guard<std::mutex> lock(State().mtx);
-        WriteUnlocked(XBase::Log::Level::Error, "std::terminate invoked");
-    }
-    if (s_previousTerminateHandler) {
-        s_previousTerminateHandler();
-        return;
-    }
-    std::abort();
-}
-
-// CRT 的非法参数在触发 __fastfail 之前会先进入这里，
-// 记下表达式与调用栈后继续执行，既避免静默退出也能定位是哪个调用点。
-void __cdecl HandleInvalidParameter(
-    const wchar_t* expression,
-    const wchar_t* function,
-    const wchar_t* file,
-    unsigned int line,
-    uintptr_t) {
-    if (!State().initialized) return;
-    std::ostringstream message;
-    message << "CRT 非法参数";
-    if (function && function[0]) {
-        message << " function=" << XBase::Platform::WideToUtf8(function);
-    }
-    if (expression && expression[0]) {
-        message << " expression=" << XBase::Platform::WideToUtf8(expression);
-    }
-    if (file && file[0]) {
-        message << " file=" << XBase::Platform::WideToUtf8(file);
-    }
-    if (line != 0) {
-        message << " line=" << line;
-    }
-    std::unique_lock<std::mutex> lock(State().mtx, std::try_to_lock);
-    if (!lock.owns_lock()) return;
-    WriteRawUnlocked(XBase::Log::Level::Error, message.str().c_str());
-    AppendBacktraceUnlocked(XBase::Log::Level::Error, 2);
-}
-
-void HandleAbortSignal(int) {
-    if (State().initialized) {
-        std::unique_lock<std::mutex> lock(State().mtx, std::try_to_lock);
-        if (lock.owns_lock()) {
-            WriteRawUnlocked(XBase::Log::Level::Error, "收到 SIGABRT，进程即将终止");
-            AppendBacktraceUnlocked(XBase::Log::Level::Error, 1);
+        Registry& reg = GetRegistry();
+        std::lock_guard<std::mutex> lock(reg.mtx);
+        --channel->refCount;
+        if (channel->refCount > 0) return;
+        for (auto it = reg.byPath.begin(); it != reg.byPath.end(); ) {
+            if (it->second == channel) it = reg.byPath.erase(it);
+            else ++it;
         }
     }
-    std::_Exit(3);
+
+    std::lock_guard<std::mutex> lock(channel->mtx);
+    WriteRawUnlocked(channel, XBase::Log::Level::Info, "Log channel closed");
+    XBase::NativeLog::RegisterChannelHandle(channel->handle, false);
+    if (channel->handle != INVALID_HANDLE_VALUE) {
+        CloseHandle(channel->handle);
+        channel->handle = INVALID_HANDLE_VALUE;
+    }
 }
 
-void InstallCrashHandlers() {
-    if (s_crashHandlersInstalled) return;
-    s_previousExceptionFilter = SetUnhandledExceptionFilter(HandleUnhandledException);
-    s_previousTerminateHandler = std::set_terminate(HandleTerminate);
-    s_previousInvalidParameterHandler = _set_invalid_parameter_handler(HandleInvalidParameter);
-    s_previousAbortHandler = std::signal(SIGABRT, HandleAbortSignal);
-    s_crashHandlersInstalled = true;
+void SetDefaultChannel(Channel* channel) {
+    Registry& reg = GetRegistry();
+    Channel* previous = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(reg.mtx);
+        previous = reg.defaultChannel;
+        reg.defaultChannel = channel;
+    }
+    ReleaseChannel(previous);
+}
+
+Channel* DefaultOrAutoInit() {
+    {
+        Registry& reg = GetRegistry();
+        std::lock_guard<std::mutex> lock(reg.mtx);
+        if (reg.defaultChannel && reg.defaultChannel->handle != INVALID_HANDLE_VALUE) {
+            return reg.defaultChannel;
+        }
+    }
+    // 未显式 Init 时也保证初始化阶段的日志能落盘，不静默丢弃。
+    XBase::NativeLog::Install();
+    const std::string path = GetDefaultLogPath();
+    Channel* channel = AcquireChannel(path);
+    if (channel) {
+        const std::string msg = std::string("XBase Log auto-initialized (") + XBase::GetVersionString() + ")";
+        WriteChannel(channel, XBase::Log::Level::Info, msg.c_str());
+    }
+    SetDefaultChannel(channel);
+    return channel;
 }
 
 } // namespace
@@ -700,59 +719,40 @@ void InstallCrashHandlers() {
 namespace XBase::Log {
 
 void Init(const char* filePath) {
-    std::lock_guard<std::mutex> lock(State().mtx);
-    if (State().initialized) return;
-
-    State().filePath = filePath ? filePath : GetDefaultLogPath();
-    EnsureDir(State().filePath);
-
-    // 每次启动都清空上次日志，二进制写入加 UTF-8 字节序标记，保证任何编辑器都能正确显示
-    const std::wstring widePath = XBase::Platform::Utf8ToWide(State().filePath);
-    State().file.open(std::filesystem::path(widePath), std::ios::binary | std::ios::out | std::ios::trunc);
-    State().initialized = true;
-    if (State().file.is_open()) {
-        const char bom[] = { '\xEF', '\xBB', '\xBF' };
-        State().file.write(bom, sizeof(bom));
-        State().file.flush();
-    }
-    InstallCrashHandlers();
-    WriteUnlocked(Level::Info, "XBase Log initialized");
+    const std::string path = (filePath && filePath[0]) ? filePath : GetDefaultLogPath();
+    XBase::NativeLog::Install();
+    Channel* channel = AcquireChannel(path);
+    if (!channel) return;
+    SetDefaultChannel(channel);
+    const std::string msg = std::string("XBase Log initialized (") + XBase::GetVersionString() + ", " + path + ")";
+    WriteChannel(channel, Level::Info, msg.c_str());
 }
 
 void InitForMod(const char* modName, const char* filePath) {
     const std::string path = (filePath && filePath[0])
         ? std::string(filePath)
-        : XBase::Platform::ModLogPath(modName);
-    Init(path.c_str());
+        : XBase::Platform::ModLogPath((modName && modName[0]) ? modName : "Common");
+    XBase::NativeLog::Install();
+    Channel* channel = AcquireChannel(path);
+    if (!channel) return;
+    SetDefaultChannel(channel);
+    const std::string msg = std::string("Log initialized for mod ") +
+        (modName ? modName : "Common") + " (" + XBase::GetVersionString() + ")";
+    WriteChannel(channel, Level::Info, msg.c_str());
 }
 
 void Shutdown() {
-    std::lock_guard<std::mutex> lock(State().mtx);
-    if (!State().initialized) return;
-    WriteUnlocked(Level::Info, "XBase Log shutdown");
-    if (s_crashHandlersInstalled) {
-        SetUnhandledExceptionFilter(s_previousExceptionFilter);
-        std::set_terminate(s_previousTerminateHandler);
-        _set_invalid_parameter_handler(s_previousInvalidParameterHandler);
-        std::signal(SIGABRT, s_previousAbortHandler);
-        s_previousExceptionFilter = nullptr;
-        s_previousTerminateHandler = nullptr;
-        s_previousInvalidParameterHandler = nullptr;
-        s_previousAbortHandler = nullptr;
-        s_crashHandlersInstalled = false;
-    }
-    State().file.close();
-    State().initialized = false;
+    SetDefaultChannel(nullptr);
 }
 
 bool IsInitialized() {
-    std::lock_guard<std::mutex> lock(State().mtx);
-    return State().initialized;
+    Registry& reg = GetRegistry();
+    std::lock_guard<std::mutex> lock(reg.mtx);
+    return reg.defaultChannel && reg.defaultChannel->handle != INVALID_HANDLE_VALUE;
 }
 
 void Write(Level level, const char* message) {
-    std::lock_guard<std::mutex> lock(State().mtx);
-    WriteUnlocked(level, message);
+    WriteChannel(DefaultOrAutoInit(), level, message);
 }
 
 void Write(Level level, const std::string& message) {
@@ -778,9 +778,11 @@ bool IsStackTraceEnabled() {
 }
 
 void Trace(const char* message) {
-    std::lock_guard<std::mutex> lock(State().mtx);
-    WriteRawUnlocked(Level::Info, message ? message : "");
-    AppendBacktraceUnlocked(Level::Info, 2);
+    Channel* channel = DefaultOrAutoInit();
+    if (!channel) return;
+    std::lock_guard<std::mutex> lock(channel->mtx);
+    WriteRawUnlocked(channel, Level::Info, message ? message : "");
+    AppendBacktraceUnlocked(channel, Level::Info, 2);
 }
 
 void Trace(const std::string& message) {
@@ -788,9 +790,11 @@ void Trace(const std::string& message) {
 }
 
 void ErrorWithTrace(const char* message) {
-    std::lock_guard<std::mutex> lock(State().mtx);
-    WriteRawUnlocked(Level::Error, message ? message : "");
-    AppendBacktraceUnlocked(Level::Error, 2);
+    Channel* channel = DefaultOrAutoInit();
+    if (!channel) return;
+    std::lock_guard<std::mutex> lock(channel->mtx);
+    WriteRawUnlocked(channel, Level::Error, message ? message : "");
+    AppendBacktraceUnlocked(channel, Level::Error, 2);
 }
 
 void ErrorWithTrace(const std::string& message) {
@@ -802,33 +806,97 @@ std::string ResolveAddress(const void* address) {
 }
 
 std::vector<Entry> GetEntries() {
-    std::lock_guard<std::mutex> lock(State().mtx);
-    return State().entries;
+    Channel* channel = DefaultOrAutoInit();
+    if (!channel) return {};
+    std::lock_guard<std::mutex> lock(channel->mtx);
+    return channel->entries;
 }
 
 std::size_t GetTotalCount() {
-    std::lock_guard<std::mutex> lock(State().mtx);
-    return State().totalCount;
+    Channel* channel = DefaultOrAutoInit();
+    if (!channel) return 0;
+    std::lock_guard<std::mutex> lock(channel->mtx);
+    return channel->totalCount;
 }
 
 std::string GetText() {
-    std::lock_guard<std::mutex> lock(State().mtx);
+    Channel* channel = DefaultOrAutoInit();
+    if (!channel) return {};
+    std::lock_guard<std::mutex> lock(channel->mtx);
     std::ostringstream oss;
-    for (const auto& e : State().entries) {
+    for (const auto& e : channel->entries) {
         oss << "[" << e.timestamp << "] [" << LevelName(e.level) << "] " << e.text << "\n";
     }
     return oss.str();
 }
 
 std::string GetLogDirectory() {
-    std::lock_guard<std::mutex> lock(State().mtx);
-    const std::size_t slash = State().filePath.find_last_of("\\/");
-    return slash == std::string::npos ? std::string() : State().filePath.substr(0, slash + 1);
+    Channel* channel = DefaultOrAutoInit();
+    if (!channel) return {};
+    std::lock_guard<std::mutex> lock(channel->mtx);
+    const std::size_t slash = channel->pathUtf8.find_last_of("\\/");
+    return slash == std::string::npos ? std::string() : channel->pathUtf8.substr(0, slash + 1);
 }
 
 std::string GetLogFilePath() {
-    std::lock_guard<std::mutex> lock(State().mtx);
-    return State().filePath;
+    Channel* channel = DefaultOrAutoInit();
+    if (!channel) return {};
+    std::lock_guard<std::mutex> lock(channel->mtx);
+    return channel->pathUtf8;
 }
+
+namespace Detail {
+
+void InitForModule(HMODULE caller, const char* modName, const char* filePath) {
+    const std::string name = (modName && modName[0]) ? modName : "Common";
+    const std::string path = (filePath && filePath[0])
+        ? std::string(filePath)
+        : XBase::Platform::ModLogPath(name.c_str());
+    NativeLog::Install();
+    Channel* channel = AcquireChannel(path);
+    if (!channel) return;
+
+    Channel* previous = nullptr;
+    {
+        Registry& reg = GetRegistry();
+        std::lock_guard<std::mutex> lock(reg.mtx);
+        auto it = reg.byCallerModule.find(caller);
+        if (it != reg.byCallerModule.end()) {
+            previous = it->second;
+            it->second = channel;
+        } else {
+            reg.byCallerModule[caller] = channel;
+        }
+    }
+    ReleaseChannel(previous);
+    WriteChannel(channel, Level::Info, ("Log initialized for mod " + name).c_str());
+}
+
+void WriteForModule(HMODULE caller, Level level, const char* message) {
+    Channel* channel = nullptr;
+    {
+        Registry& reg = GetRegistry();
+        std::lock_guard<std::mutex> lock(reg.mtx);
+        auto it = reg.byCallerModule.find(caller);
+        if (it != reg.byCallerModule.end()) channel = it->second;
+    }
+    WriteChannel(channel ? channel : DefaultOrAutoInit(), level, message);
+}
+
+void ShutdownForModule(HMODULE caller) {
+    Channel* target = nullptr;
+    {
+        Registry& reg = GetRegistry();
+        std::lock_guard<std::mutex> lock(reg.mtx);
+        auto it = reg.byCallerModule.find(caller);
+        if (it != reg.byCallerModule.end()) {
+            target = it->second;
+            reg.byCallerModule.erase(it);
+        }
+    }
+    if (target) ReleaseChannel(target);
+}
+
+} // namespace Detail
 
 } // namespace XBase::Log

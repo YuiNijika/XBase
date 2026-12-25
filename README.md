@@ -1,6 +1,8 @@
 # XBase
 
-> GTA SA / VC / III 的底层能力库与运行时。上层模组只通过 `include/XBase` 的公共头调用它，不碰 plugin-sdk、ImGui、D3D 或裸地址。
+> GTA SA / VC / III 的底层能力库与单文件运行时。上层模组只通过 `include/XBase` 的公共头调用它，不碰 plugin-sdk、ImGui、D3D 或裸地址。
+
+当前版本：`v26.12.25`（`VersionTriple{26, 12, 25}`，编码 `26<<16 | 12<<8 | 25`）。当前 C ABI 版本：`XBASE_ABI_VERSION = 6`。
 
 ## 边界
 
@@ -12,64 +14,51 @@ flowchart LR
   BE --> LOW[plugin-sdk / Hook / RW / D3D / Win32]
 ```
 
-- 公共头：`include/XBase/*.h`，`XBase.h` 聚合全部头。
-- 私有实现：`src/controllers/`、`src/backends/`。
+- 公共头：`include/XBase/*.h`，`XBase.h` 聚合全部头（VI 独立头单独包含）。
+- 私有实现：`src/controllers/`、`src/backends/`、`src/loader/`、`src/logging/`。
 - 宿主只能 include `include/XBase`，不得引用 `XBase/src`、plugin-sdk、ImGui、D3D 或裸地址。
 - `XBaseSA` / `XBaseVC` / `XBaseIII` 按游戏版本分别链接，禁止交叉使用。
-
-不属于 XBase 的内容：具体模组的业务编排、数据内容与界面文案，归各自模组。
+- 模组业务编排、界面文案与玩法状态归各模组自身，不属于 XBase。
 
 ## 交付形态
 
-XBase 有三种交付形态，按使用方式区分：
-
-| 形态 | 产物 | 谁用 |
+| 形态 | 产物 | 用途 |
 | --- | --- | --- |
-| 静态库 | `XBaseSA.lib` / `XBaseVC.lib` / `XBaseIII.lib` | 宿主直接链接（如 XMenu） |
-| 单文件前置 | `XBase.dll`（根目录，每游戏各一份） | 注入进程，内置 ASI 加载器 + SilentPatch（VC/III）；运行时统一为这一份 |
+| 版本静态库 | `XBaseSA.lib` / `XBaseVC.lib` / `XBaseIII.lib` | 宿主直接静态链接（如 XMenu） |
+| 单文件运行时 | `<游戏根目录>\XBase.dll`（每游戏一份） | 进程内唯一运行时，内置 ASI 加载器与 SilentPatch（VC/III），导出 `xbaseGetRuntime` |
+| 代理加载桩 | `dinput8.dll`（VC/III）/ `vorbisFile.dll`（SA） | 转发系统/原版 DLL 导出并在启动早期拉起根目录 `XBase.dll` |
+| 入口静态库 | `XBaseBootstrap.lib` / `XBasePayloadEntry.lib` / `XBaseModEntry.lib` | loader asi、两段式 payload dll、单文件 asi 的入口 |
 
-两类共用同一套 `include/XBase` 与领域实现，区别只在装载方式。原「共享运行时（多文件，`XBase\Library\XBase{ver}.dll`）」形态已**移除**。
+入口静态库已自足：清单校验、路径与编码转换、原生启动日志和异常钩子所需源码全部在 `ENTRY_SUPPORT_SOURCES` 中，只链 `XBaseBootstrap.lib` 的宿主不需要再链 `XBaseSA.lib`。已废弃的 `XBaseRuntimeEntry.lib`、`src/main.cpp`、`src/controllers/CoreStub.cpp` 与独立 viewer 工程不再存在。
 
-### 单文件 XBase.dll（VC / III / SA）
+### 单文件运行时与 ASI 加载
 
-目标：前置组件只装一个 XBase 运行时入口，并由 XBase 统一承载 ASI 加载和版本补丁。
+- VC / III：`XBase.dll` + `dinput8.dll` 代理桩 + `d3d8.dll`（随包 `d3d8to9`）。内置 SilentPatch（外部已放 SilentPatch asi 时自动停用内置实现）。
+- SA：`XBase.dll` + `vorbisFile.dll` 代理桩（原版改名为 `vorbisHooked.dll`），内置 ASI 加载器，未内置 SilentPatch。若 `vorbisHooked.dll` 缺失或导出解析失败，`ov_*` thunk 跳到返回 0 的安全桩而不是空地址，避免安装错误直接触发 AV。
+- 加载时机：入口阶段给游戏 EXE 的 kernel32 导入项安装启动触发器（`GetStartupInfoA/W`、`GetModuleHandleA/W`、`GetProcAddress`），游戏线程首次触发后恢复原导入表并加载 ASI；触发器不可用时回退 worker 线程加载。
+- 内置扫描顺序（先子目录、后本目录）：
+  1. `XBase.dll` 所在目录（不递归）
+  2. `<游戏根目录>\`（不递归）
+  3. `scripts\`（递归，跳过 junction/symlink）
+  4. `plugins\`（递归，跳过 junction/symlink）
+  5. `XBase\Asis\`（递归）
+- `XBase\Mods\` 不由内置扫描器处理，由 `XBase\Asis\XBaseModLoader.asi` 交给内置 ModLoader 统一加载。`XBaseModLoader.asi` 必须留在 `Asis`（放 `Library` 会导致 `std.asi` 找不到调用者 ASI 而崩溃）。
+- 只认 `.asi` 扩展名（大小写不敏感），按全路径去重；加载期间临时切换当前目录到 asi 目录并在结束后恢复；单个 asi 加载失败只记日志并继续后续模组，抑制系统「损坏映像」弹窗。
 
-- VC / III 产物：`XBase.dll` + `dinput8.dll` 加载桩；XBase.dll 内置 SilentPatch 与 ASI 加载器。
-- SA 产物：`XBase.dll` + `vorbisFile.dll` 加载桩；XBase.dll 内置 ASI 加载器，SilentPatch SA 仍未接入。
-- 加载时机兼容 Ultimate ASI Loader：XBase 在入口阶段只安装游戏 EXE 的启动 API 触发器，等游戏线程首次进入 `GetStartupInfo*` / `GetModuleHandle*` / `GetProcAddress` 后，再恢复导入表并加载 ASI。触发器不可用时才回退到 worker 加载。
-- ASI 加载日志：`XBase\\Logs\\XBase_ASI_Loader.log`；启动和崩溃日志：`XBase\\Logs\\XBase_Boot.log`。
-- 直丢包：`Build.bat Release --no-pause` 产出 `build/bin/Release/XBase-VC/`、`XBase-III/`、`XBase-SA/`，按游戏把对应目录内容覆盖进游戏根目录。
+### 与第三方加载器/补丁共存
 
-VC / III / SA 都已具备单文件前置形态；modloader 通过 `XBaseModLoader.asi` 接入 `XBase\\Mods` 资源目录，避免 XBase 内置扫描器与 ModLoader 重复加载同一批 ASI。
-
-### ASI 加载目录（单文件形态）
-
-内置加载器按下列顺序扫描（先子目录，后本目录）：
-
-| # | 目录 | 递归 |
-| :-: | --- | --- |
-| 1 | `XBase.dll` 所在目录 | 否 |
-| 2 | `<游戏根目录>\` | 否 |
-| 3 | `<游戏根目录>\scripts\` | 递归扫描 |
-| 4 | `<游戏根目录>\plugins\` | 递归扫描 |
-| 5 | `<游戏根目录>\XBase\Asis\` | 递归扫描 |
-
-- 只认 `*.asi`（大小写不敏感，排除 `*.asix`）。
-- 跳过 junction / symlink，避免目录环。
-- 加载前把工作目录切到该 asi 所在目录，全部加载后恢复。
-- 已加载（同全路径）跳过。
-- `XBase\\Mods` 不由内置扫描器处理，由 `XBaseModLoader.asi` 交给 ModLoader 统一扫描，避免重复加载。
-- 加载时机遵循 UAL 兼容模型：优先由游戏线程启动 API 触发，不能安装触发器时才使用 worker fallback。
-- 日志写入 `<游戏根目录>\\XBase\\Logs\\XBase_ASI_Loader.log`，逐行记录 `OK / SKIP / FAIL(err)`。
+| 外部组件 | XBase 行为 | 逃生开关（放 `<游戏根目录>\`） |
+| --- | --- | --- |
+| 外部 ASI Loader（存在 `global.ini` 或常见 loader asi 名） | 内置加载器只加载 `XBase\Asis`，把根目录/`scripts`/`plugins` 留给外部加载器 | 建空文件 `XBase_no_external_asiloader.txt` 强制内置全量扫描 |
+| 外部 SilentPatch asi（VC/III） | 跳过内置 SilentPatch，避免重复打补丁触发 `0xC0000409` | 建空文件 `XBase_no_silentpatch.txt` 只关闭内置 SilentPatch |
+| 已加载过的 asi（同全路径） | `GetModuleHandleW` 命中则记 `SKIP(loaded)`，不重复初始化 | — |
 
 ## 前置条件
 
 - Windows x86 工具链，Visual Studio C++ Desktop Development。
 - Premake 5：优先 `tools/premake5.exe`。
 - plugin-sdk：设置 `PLUGIN_SDK_DIR`，或在相邻目录提供 `../plugin-sdk`。
-- 工程固定 C++20、Win32 / x86、静态运行库 `/MT`、MBCS。
-
-面板前端改 `panel/` 时才需要 Node.js。
+- 工程固定 C++20、Win32 / x86、静态运行库 `/MT`、MBCS、`/MP4`。
 
 ## 构建
 
@@ -77,110 +66,97 @@ VC / III / SA 都已具备单文件前置形态；modloader 通过 `XBaseModLoad
 Build.bat Release --no-pause
 ```
 
-批处理必须保持 CRLF 行尾，`cmd` 在 LF 下会找不到 `call :label` 标签。`.gitattributes` 固定 `*.bat` 为 CRLF。
+批处理必须保持 CRLF 行尾，`.bat` 内注释与标签保持 ASCII（避免 CP936 下多字节注释被拆行后误执行命令片段）。
 
 | 参数 | 说明 |
 | --- | --- |
 | `Release` / `Debug` | 构建配置，默认 Release |
 | `--toolset v143` | 覆盖平台工具集，默认 `v145` |
-| `--no-pause` | 结束不暂停，适合 CI 与脚本调用 |
+| `--no-pause` | 结束不暂停 |
 
-构建产出：
-
-| 产物 | 职责 |
+| 构建输出 | 说明 |
 | --- | --- |
-| `XBaseBootstrap.lib` | 加载器 asi 入口，含版本探测与共享库引导 |
-| `XBasePayloadEntry.lib` | 两段式形态 payload dll 入口 |
-| `XBaseRuntimeEntry.lib` | `XBase.asi` 入口，只引导共享运行时 |
-| `XBaseModEntry.lib` | 单文件 asi 入口，引导后跑本模块业务 |
-| `XBaseSA.lib` / `XBaseVC.lib` / `XBaseIII.lib` | 按版本的静态后端 |
-| `XBase/Library/XBase.dll` | VC 单文件运行时（内置 SilentPatch + ASI 加载器） |
-| `XBase-III/XBase.dll` | III 单文件运行时（内置 SilentPatch + ASI 加载器） |
-| `XBase-SA/XBase.dll` | SA 单文件运行时（内置 ASI 加载器；SilentPatch SA 待接 libFLAC） |
-| `XBase-VC/` / `XBase-III/` / `XBase-SA/` | 三游戏直丢包：`XBase.dll` + `XBase\` 目录 + `dinput8.dll` 桩 + README |
+| `build/bin/Release/*.lib` | 6 个静态库/入口库 |
+| `build/bin/Release/Runtime/{SA,VC,III}/XBase.dll` | 单文件运行时中间输出（三版本目录对称） |
+| `build/bin/Release/Runtime/SA/vorbisFile.dll` | SA `vorbisFile` 代理桩 |
+| `build/bin/Release/Runtime/Shim/dinput8.dll` | VC/III `dinput8` 代理桩 |
+| `build/bin/Release/XBase-SA/`、`XBase-VC/`、`XBase-III/` | 组装完成的直丢包，内容直接覆盖对应游戏根目录 |
 
-共享运行时只出 Release：plugin-sdk 的 `output/lib` 只有 Release 库，Debug 链接会因运行库与迭代器调试级别不匹配失败。
+单文件运行时只出 Release：plugin-sdk 的 `output/lib` 只有 Release 库。Release 通过后自动 stage 公共头与 `.lib` 到 `../XMenu`、`../III.VC.SA.WebView2`（存在时）与 `example/`，同时生成 `.sym` 符号包并从 `panel/dist` 打包面板前端。
 
-Release 成功后自动 stage：
-
-```text
-../XMenu/include/XBase/*.h       相邻宿主存在时同步
-../XMenu/lib/XBase*.lib
-../III.VC.SA.WebView2/...
-example/include/XBase/*.h        示例骨架共用同一份 SDK
-example/lib/*.lib
-build/bin/Release/XBase/Library/panel/          通用面板前端
-build/bin/Release/XBase-VC/                      VC 直丢包
-```
-
-同步只在全部 Release 目标通过产物核验后执行，不用旧库顶替缺失库。
-
-## 安装（单文件形态）
-
-把 `XBase-VC/` 内容覆盖进游戏根目录：
+## 安装布局（以 VC 为例）
 
 ```text
 <游戏根目录>\
-  XBase.dll                 ← 与 gta-vc.exe 同级：唯一的 XBase 运行时（单文件）
-  dinput8.dll               ← 自动加载桩：转发 dinput8 + 加载 XBase.dll（ASI 统一由它加载）
-  d3d8.dll                  ← VC/III 自带 d3d8to9；勿再叠 Ultimate ASI Loader（双加载器会崩）
+  XBase.dll                 ← 单文件运行时（SA/III 同理放各自根目录）
+  dinput8.dll               ← dinput8 代理桩（SA 对应为 vorbisFile.dll）
+  d3d8.dll                  ← d3d8to9（仅 VC/III）
   XBase\
-    Library\                ← 公用二进制与中央配置
-      config.json           ← XBase 库配置（用 XBase Launcher 配置编辑器改，勿手改）
+    Library\
+      config.json           ← 库级中央配置模板（modloader 开关）
       WebView2Loader.dll
       panel\                ← 通用面板前端
-      symbols\              ← 游戏函数符号，供崩溃栈解析
-    Asis\                   ← XBase 自带/受控 asi（含 XBaseModLoader.asi），内置加载器加载
-    Mods\<mod>\             ← 用户自定义 Mod / asi / 数据，交由 XBaseModLoader(modloader) 加载
+      symbols\              ← 游戏函数符号包
+    Asis\                   ← 自带 asi（含 XBaseModLoader.asi）
+    Mods\<mod>\             ← 模组目录（ModLoader 接管），放配置、package.json、资源
+    Logs\                   ← 统一日志目录（见下节）
 ```
 
-> ASI 加载职责单一化：**自带 asi 走 `Asis`，自定义 Mod/asi 走 `Mods`**。两套加载链互不重叠，避免同一批 asi 被重复加载导致 modloader 的 `std.asi` 认不出“调用者 ASI”。
->
-> 运行时统一为根目录 `XBase.dll`（单文件）；`XBase\Library\XBase{ver}.dll` 已**软弃用**——不再随包产出，仅保留对旧安装的回退读取。
-> VC/III 直丢包自带的 `d3d8.dll` 就是 **d3d8to9**（vc/iii 为 d3d8 游戏）；SA 为原生 d3d9，不含此文件。
+## 全局日志与崩溃记录
 
-双击 `gta-vc.exe` 启动即可，不需要注入器。若已有别的东西占用 `dinput8.dll`，需要串联而不是覆盖。
+日志根目录统一为 `<游戏根目录>\XBase\Logs\`：
 
-## 目录约定
+| 文件 | 写入方 | 内容 | 轮转/保留策略 |
+| --- | --- | --- | --- |
+| `Boot.log` | shim、`BootLog`/`NativeLog`、Bootstrap、AsiLoader、异常钩子 | 启动早期到模组加载全链路（带毫秒时间戳与来源 tag），正常 `ExitProcess` 退出码 | 永不截断清空；单次进程首写时若超过 8 MB 滚动为 `Boot.previous.log` |
+| `XBase.log` | `Log::Init()` / 框架运行时默认通道 | 框架运行时主日志（UTF-8 BOM，`[YYYY-MM-DD HH:MM:SS] [LEVEL] ...`） | 每进程首次打开时把旧文件改名为 `XBase.previous.log` 再新建，保留上次会话尾部 |
+| `Mods\<mod>\debug.log` | `Log::InitForMod("<mod>")` | 模组独立日志 | 首次打开时改名为 `debug.previous.log` |
+| `Crash.log` | 崩溃钩子保底直写 | 致命异常码、故障地址、出错模块、EBP 帧链 + 栈扫描帧、符号名、minidump 路径 | 纯追加，跨多次崩溃累积，不覆盖 |
+| `Crash\crash_<时间>_<pid>.dmp` | `dbghelp!MiniDumpWriteDump` | minidump 转储文件 | 每次崩溃独立新文件，SEH 保护写失败不影响文本栈 |
+| `session-<exe名>.state` | 会话跟踪 | 当前 `<pid> running` / `<pid> clean` | 下次启动若旧 pid 进程已不存在且状态仍是 `running`，在 `Boot.log` 记异常退出告警（多开时旧进程仍存活不误报） |
 
-```text
-<游戏根目录>\
-  XBase.dll                 ← VC 单文件运行时（注入）
-  XBase\
-    Library\                ← 公用二进制与中央配置
-      XBase.dll             ← 单文件形态（VC）
-      XBaseSA.dll / XBaseIII.dll  ← 多文件形态（SA / III）
-      config.json           ← 中央库配置（modloader 等；Launcher 编辑器维护）
-      WebView2Loader.dll
-      panel\                ← 通用面板前端
-      symbols\              ← 游戏函数符号，供崩溃栈解析
-    Asis\                   ← XBase 自带/受控 asi（含 XBaseModLoader.asi）
-    Mods\
-      <mod>\                ← 用户自定义 Mod 的 payload、数据、asi（由 modloader 处理）
-        package.json
-        config.json
-    Logs\                   ← 结构化日志
-      XBase.log             ← 框架日志（顶层）
-      XBase_ASI_Loader.log       ← ASI 加载器日志
-      Mods\<mod>\debug.log  ← 模组日志
-```
+日志链路契约：
 
-`Library\` 只放公用二进制；`Mods\<mod>\` 放模组自身的一切。日志统一在 `Logs\`：框架日志在顶层，模组日志在 `Logs\Mods\<mod>\`。
+- 未显式调用 `Log::Init*` 就写 `Log::Info` 时会自动打开框架 `XBase.log`，初始化早期日志不丢弃。
+- 文件写入使用未缓冲 `CreateFileW(FILE_APPEND_DATA)` + `WriteFile` 直达内核，不依赖 `ofstream` flush；崩溃路径零 `std::mutex`、零堆分配、零流对象，符号表在 `Install()` 时预加载进固定静态数组，崩溃时只做内存二分查找。
+- 崩溃捕获覆盖 VEH（过滤栈 guard page 正常增长与 C++ 异常噪声，防覆盖）+ UEF（链式调用前任，不吞第三方 crashdump）+ `std::terminate` + CRT 非法参数回调 + `SIGABRT`（链式/恢复默认后重新 raise）。所有 VEH/UEF 最终返回 `EXCEPTION_CONTINUE_SEARCH`，不拦截其他 MOD 或系统 WER 的后续处理。
+- 正常关闭由 MinHook 钩 `kernel32`/`kernelbase` 的 `ExitProcess` 记录退出码并写 clean 状态，只记录日志与状态文件、不在退出钩子里析构游戏对象。
+- 模组 `Log::Shutdown()` 只关闭当前模块默认日志通道，**不会**卸载进程级崩溃钩子；`XBase.dll` 被显式 `FreeLibrary`（非进程退出）时自动摘除本模块安装的 VEH/UEF/ExitProcess 钩子，杜绝悬空函数指针。
+- `Error` 默认附带最多 32 帧符号化调用栈（可用 `SetStackTraceEnabled(false)` 关闭）；`Trace` / `ErrorWithTrace` 始终带栈；`ResolveAddress` 依次尝试 PDB → `.sym` → PE 导出 → 序言扫描 → 段/模块偏移。
 
-`Platform::ModDirectory()` 带建目录副作用，只读路径不要用它。
+## 多模组隔离与 ABI 兼容
+
+共享运行时（`XBase.dll`）对通过 `Abi.h` 函数表接入的多个 mod 按**调用方 asi 模块（HMODULE）**隔离：
+
+| ABI 接口组 | 隔离行为 |
+| --- | --- |
+| `logInitForMod` / `logInitForModWithPath` / `logWrite` / `logShutdown` | 每个 asi 绑定各自的日志文件；`logShutdown` 只关闭本模块绑定，其他模组与崩溃日志不受影响 |
+| `configInitForMod` / `configGet*` / `configSet*` / `configSave` | 每个 asi 读写各自 `Mods\<名>\config.json` 对应的配置 Store，互不覆盖内存树 |
+| `hostInstall` / `hostShutdown` | `hostShutdown` 只移除本模块注册的回调，不再清空其他模组的订阅 |
+
+C++ 命名空间的 `Config` / `Log` 在多 Store / 多通道模型下同样保留原有函数签名：同一模块内 `InitForMod` 后调用的 `Get*`/`Write` 落到该模块当前绑定对象。配置与文本写入统一走 `Platform::WriteTextFile`（先写 `.tmp` 再原子替换），避免写到一半崩溃损坏 JSON。
+
+### ABI 向下/向上兼容
+
+- `XBaseRuntime` 字段只追加、不重排、不改类型；`XBASE_ABI_VERSION` 当前为 `6`，与已发布 v6 运行时二进制兼容。
+- `xbaseGetRuntime(abiVersion)`：只拒绝 `abiVersion == 0 || abiVersion > XBASE_ABI_VERSION`。
+- 判断新字段用 `table->size` 或 `XBASE_ABI_PANEL_OFFSET` / `XBASE_ABI_PLUGINS_OFFSET` 等偏移宏，不只看 `abiVersion`。
+- `Bootstrap` 加载运行时只要求 `table->abiVersion >= 1 && table->size >= XBASE_ABI_V1_SIZE`（新宏）且 `acquire` 非空；若老运行时拒绝新 `abiVersion` 请求，`Bootstrap` 自动回退以 `getRuntime(1)` 取表，因此新 mod 只要不用高版本字段即可接旧运行时。
+- `Bootstrap` 查找运行时顺序：进程内已加载 `XBase.dll` → `<游戏根目录>\XBase.dll` → 旧安装回退 `<游戏根目录>\XBase\Library\XBase{SA,VC,III}.dll`（仅兼容读取，不再产出）。`acquire` 与显式卸载时的 `release` 成对调用。
+- 进程退出阶段（`DLL_PROCESS_DETACH` 且 `reserved != nullptr`）不回调业务 `Detach`、不逆序 `FreeLibrary` 其他模组，资源由 OS 回收；显式 `FreeLibrary`（`reserved == nullptr`）才走有序卸载。
 
 ## 模组接入
 
-单文件 asi 形态的四个导出缺一不可，且必须带 `__declspec(dllexport)`：
+单文件 asi 需导出以下符号（必须带 `__declspec(dllexport)`）：
 
 ```cpp
-extern "C" __declspec(dllexport) const char* XBasePayloadBaseName();   // 基名，决定目录名
-extern "C" __declspec(dllexport) const char* XBaseModTargetGame();     // "SA" / "VC" / "III"
+extern "C" __declspec(dllexport) const char* XBasePayloadBaseName();   // 基名，决定 Mods 目录与清单名
+extern "C" __declspec(dllexport) const char* XBaseModTargetGame();     // 可选："SA" / "VC" / "III"
 extern "C" __declspec(dllexport) void XBasePayloadAttach();
 extern "C" __declspec(dllexport) void XBasePayloadDetach();
 ```
 
-不导出基名时 Bootstrap 按 asi 文件名推导，`MyModVC.asi` 会被推成 `MyModVC`，目录名、载荷名、清单校验三处一起错。
+未导出 `XBasePayloadBaseName()` 时按 asi 文件名推导，并自动剥离 `SA` / `VC` / `III` 后缀（如 `MyModVC.asi` 推得 `MyMod`）。
 
 premake 写法：
 
@@ -189,124 +165,46 @@ links { "XBaseModEntry", "XBase" .. upperID, "Plugin" .. upperID }
 linkoptions { "/WHOLEARCHIVE:XBaseModEntry.lib" }
 ```
 
-`/WHOLEARCHIVE` 必需：入口只由系统加载时调用，静态链接器不会因普通符号引用而自动选择含 `DllMain` 的对象文件。
-
-入口库整包拉入，必须自足：`Bootstrap.cpp` 用到的 `Package.cpp` / `Json.cpp` / `Platform.cpp` 由 `ENTRY_SUPPORT_SOURCES` 一起编入。往 `Bootstrap.cpp` 引新 controller 时同步这份清单，否则只链入口库的宿主会 LNK2019。
-
-## 共享运行时与 ABI
-
-单文件形态下进程内只加载一份根 `XBase.dll`，所有模组共用同一套 Hooks、ImGui 上下文、输入键态与配置。契约在 `include/XBase/Abi.h`：
-
-- 唯一导出 `xbaseGetRuntime(uint32 abiVersion)` 返回函数指针表。
-- 字段只追加不改，调用方用 `size` 判断新字段是否存在。
-- 字符串由调用方提供缓冲区。
-- 回调用 `void(*)(void*)` 加 `userData`。
-
-XBase 用 `/MT`，跨模块传 `std::string` / `std::function` / `std::vector` 会因 CRT 堆不匹配崩溃，所以 ABI 只有 C 风格类型。
-
-单文件形态下 `XBase.dll` 本身就是这份运行时，模组 `Bootstrap` 通过 `GetModuleHandleW("XBase.dll")` 复用它，不再去 `Library\` 找 `XBaseVC.dll`。
-
-## 能力矩阵（粗粒度）
-
-与 `src/controllers/Capabilities.cpp` 一致。✅ Supported　◐ Partial　✖ Unsupported
-
-| Capability | SA | VC | III |
-| --- | :-: | :-: | :-: |
-| Player | ✅ | ◐ | ◐ |
-| Ped | ◐ | ◐ | ◐ |
-| Vehicle | ✅ | ◐ | ◐ |
-| Weapon | ✅ | ◐ | ◐ |
-| World | ◐ | ◐ | ◐ |
-| Visual | ✅ | ◐ | ◐ |
-| Teleport | ✅ | ◐ | ◐ |
-| Scene | ◐ | ◐ | ◐ |
-| Camera | ✅ | ✖ | ✖ |
-| Cheats | ✅ | ◐ | ◐ |
-| VehicleEffects | ✅ | ✖ | ✖ |
-| BulletAssist | ◐ | ◐ | ◐ |
-| Hooks / Ui / WebView / Panel | ✅ | ✅ | ✅ |
-| Overlay | ◐ | ◐ | ◐ |
-
-细粒度 `FeatureCapability` 支持级别见线上 [能力矩阵](https://blog.miomoe.cn/docs/xbase)，以 `Capabilities.cpp` 为准。`VehicleEffects` 是 SA 专属，VC/III 不提供。
+`XBaseCore` 三版本统一用 `Player::IsAvailable()` 判定 `IsWorldReady()`，`Core.h` 不再暴露内部 `s_gameInitialized` 变量。`Platform::Mod*` 为正式路径接口，`Runtime*` 为等价兼容别名。
 
 ## 配置一致性
 
-- Release 宿主只能链 Release 库，Debug 链 Debug，禁止混链。
-- 禁止混用 x86 / x64，或不同源码版本的头文件与 `.lib`。
-- 更新 XBase 后必须重新构建并同步，二者必须同源。
+- Release 宿主只链 Release 库，Debug 链 Debug；x86/x64 与头文件、`.lib` 必须同源。
+- 修改公共 API 后先构建 XBase（自动 stage 到宿主），再重建宿主。
 
 ## 排查路径
 
 | 现象 | 优先检查 |
 | --- | --- |
-| MSB6001「字典中的关键字 HTTPS_PROXY」 | 环境有大小写重复代理变量，构建前 `unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY` |
-| `build\bin\*.lib` 没产出 | 看构建日志哪个目标失败；共享运行时 Release 才有 |
-| 单文件形态 asi 没被加载 | 确认根目录有 `dinput8.dll`（加载桩）与 `XBase.dll`；看 `XBase\Logs\XBase_ASI_Loader.log` 的候选数与该 asi 的 `OK / FAIL` 行 |
-| 同一个 asi 被加载两次 | 同时存在另一套 ASI 加载器（如 UAL 的 dinput8.dll），移除其一 |
-| 启动弹 Failed to detect | 游戏版本不支持，或 asi 放错目录 |
-| 弹共享运行时加载失败 | 多文件形态缺 `XBase\Library\XBase{ver}.dll`，重装 XBase |
-| 弹 ABI 版本不符 | 模组与本库不同源，一起重建 |
-| 数据目录名带版本后缀 | 没导出 `XBasePayloadBaseName`，被按文件名推导 |
-| 只链入口库的宿主 LNK2019 | `Bootstrap.cpp` 引了新 controller，补 `ENTRY_SUPPORT_SOURCES` |
-| 面板打不开 | `XBase\Library\panel\index.html` 是否存在，机器是否有 WebView2 运行时 |
-| 面板打开后短暂空白 | WebView2 是异步创建的；面板会在 ImGui 层显示“XBase WebView2 正在初始化中”，检查 `XBase.log` 是否出现控制器就绪或初始化失败 |
-| 多个 ASI 启动只剩进程 | 确认没有第二套 ASI Loader；检查 `XBase_ASI_Loader.log` 是否出现启动 API 触发，加载失败时再逐个隔离 ASI |
-| `std.asi: translator.SetupASI failed to identify caller ASI!` 或启动即崩 | `XBaseModLoader.asi` 被放进了 `Library`（放这里必崩）；必须放 `Asis`，并保证 asi 只走一条加载链（自带→Asis，自定义→Mods） |
-| VC 下 WebView2 原生面板空白（能交互区却没有画面） | 运行环境是 `d3d8to9` 时原生 HWND 叠层常被交换链盖住、DWM 不合成；XBase 自动回退抓帧回显。要原生网页请在真 d3d9 代理（如 RTX Remix）环境运行 |
-| 打开面板先闪旧样式 / 需等一会才正常 | WebView2 冷启动首帧未按面板尺寸重排；XBase 打开时丢弃旧帧并强制重抓，通常很快恢复 |
-
-日志统一在 `XBase\Logs\`：框架日志为 `XBase.log`，模组日志在 `XBase\Logs\Mods\<模组名>\debug.log`，ASI 加载器日志为 `XBase\Logs\XBase_ASI_Loader.log`，启动崩溃排查日志为 `XBase\Logs\XBase_Boot.log`。`Log::InitForMod(name, filePath)` 传 `filePath` 可自定义输出文件；`Platform::ModLogDirectory(name)` 返回该模组日志目录。
+| MSB6001「字典中的关键字 HTTPS_PROXY」 | 构建前清空大小写重复的代理变量（`$env:http_proxy=''` 等） |
+| 游戏起不来 / 黑屏 | 看 `XBase\Logs\Boot.log` 最后一条：定位卡在 `shim` → `SilentPatch` → `asiloader TRY` 哪一步；`Boot.log` 或 `Crash.log` 有 `FATAL` 段与 `Crash\*.dmp` 则直接定位崩溃地址 |
+| 启动后立刻报错弹窗 | 看 `Boot.log` 中 `[bootstrap]` 行（`DetectGame` 失败、`XBase.dll` 缺失或 payload 路径不存在） |
+| 上次崩溃原因不明 | 查 `XBase\Logs\Crash.log` 追加段、`XBase\Logs\Crash\` 的 `.dmp`、`Boot.log` 是否缺 `clean exit via ExitProcess`、是否有 `previous session ended abnormally` |
+| asi 没被内置加载器加载 | 查 `Boot.log` 里 `[asiloader]`：是否因外部 UAL 只加载了 `XBase\Asis`；要强制全量扫描可放 `XBase_no_external_asiloader.txt` |
+| `std.asi: translator.SetupASI failed to identify caller ASI!` | `XBaseModLoader.asi` 放错位置；必须在 `XBase\Asis\` 下 |
+| SA 没声音（不崩） | 检查原 `vorbisFile.dll` 是否已改名为 `vorbisHooked.dll`；`Boot.log` 会记 `vorbisHooked.dll load FAILED` |
+| 只链 `XBaseBootstrap.lib` LNK2019 | 若在 `Bootstrap.cpp` 引新 `.cpp` 依赖，需同步 premake 的 `ENTRY_SUPPORT_SOURCES` |
 
 ## 配置（`XBase\Library\config.json`）
 
-统一库配置，目标是用它替代逐项修改 `XBase\Mods\.data`。首次部署由构建投放模板，**请使用 XBase Launcher 配置编辑器修改，不要直接手改**（避免被覆盖）。
-
-```json
-{
-  "schema": "xbase-library-config/v1",
-  "asiLoader": { "loadLibraryAsis": true, "extraSearchPaths": [] },
-  "modloader": {
-    "enabled": true,
-    "modsRoot": "XBase\\Mods",
-    "dataRoot": "XBase\\Mods\\.data",
-    "profile": "Default",
-    "priorityLimit": 100,
-    "ignoreMods": ["_ignore"],
-    "includeMods": [],
-    "plugins": {
-      "std.asi": true, "std.data": true, "std.stream": true,
-      "std.text": true, "std.txd": true
-    }
-  }
-}
-```
-
-- `modloader.enabled=false`：整组 modloader 插件不加载（用于排除 mod 冲突、排查启动问题）。
-- `modloader.plugins.<name>`：按插件名开关，含 mod 自带的前置组件（如 `std.asi`/`std.data`），`false` 即跳过该 dll 插件。
-- 界面 / 窗口模式 / 热键等**属于各模组自身配置**（如 XMenu 的 `config.json`），不放进库配置。
-- 现状：`modloader.enabled` 与 `modloader.plugins.*` 已生效；`profile / priorityLimit / ignoreMods / includeMods` 暂仍从 `XBase\Mods\modloader.ini` 读取（后续接入中央配置）。
+库级中央配置，首次部署由构建投放模板，使用 XBase Launcher 配置编辑器维护（schema `xbase-library-config/v1`）。`modloader.enabled` 与 `modloader.plugins.<name>` 已生效；界面、窗口模式与热键属于各模组自身 `Mods\<mod>\config.json`。
 
 ## 开源引用与致谢
 
-本项目站在这些开源项目之上（致敬原作者，遵循各自许可证）：
-
 | 项目 | 用途 |
 | --- | --- |
-| [kiero](https://github.com/Rebzzel/kiero) | D3D9 vtable 挂钩辅助 |
-| [MinHook](https://github.com/TsudaKageyu/minhook) | x86 inline hook 引擎 |
+| [kiero](https://github.com/Rebzzel/kiero) | D3D vtable 挂钩辅助 |
+| [MinHook](https://github.com/TsudaKageyu/minhook) | x86 inline hook 引擎（含 `ExitProcess` 正常退出日志钩子） |
 | [Dear ImGui](https://github.com/ocornut/imgui) | 即时渲染原生界面 |
 | [Microsoft WebView2](https://learn.microsoft.com/microsoft-edge/webview2/) | 网页 UI 运行容器 |
 | [plugin-sdk](https://github.com/DK22Pac/plugin-sdk) | GTA SA/VC/III 插件开发 SDK |
-| [ModLoader](https://github.com/thelink2012/modloader) | `XBaseModLoader.asi` 基础（含 injector / cereal / boost 等依赖） |
+| [ModLoader](https://github.com/thelink2012/modloader) | `XBaseModLoader.asi` 基础 |
 | [injector](https://github.com/thelink2012/injector) | 运行期打补丁 |
-| [stb_image](https://github.com/nothings/stb) | 图像解码（抓帧回显纹理） |
-| [SilentPatch](https://github.com/CookiePLMonster/SilentPatch) | VC/III 兼容补丁（SA 待接 libFLAC） |
+| [SilentPatch](https://github.com/CookiePLMonster/SilentPatch) | VC/III 内置兼容补丁 |
 | [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) | 加载时机兼容参考 |
-| [d3d8to9](https://github.com/crosire/d3d8to9) | VC 的 d3d8→d3d9 转换（运行环境） |
+| [d3d8to9](https://github.com/crosire/d3d8to9) | VC/III 的 d3d8→d3d9 转换 |
 | [Premake 5](https://premake.github.io/) | 构建工程生成 |
-
-如有遗漏或需调整署名，以各依赖仓库的 LICENSE 为准。
 
 ## 文档
 
-完整 API 说明在线上 https://blog.miomoe.cn/docs/xbase ，本地不保留文档副本。
+线上文档：https://blog.miomoe.cn/docs/xbase （唯一真源，本地不维护 `Docs/` 副本）。
