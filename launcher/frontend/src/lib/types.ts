@@ -178,6 +178,51 @@ export interface GamePrerequisiteEntry {
   required?: boolean
 }
 
+export interface PrerequisiteInstallResult {
+  installed: string[]
+  missing: string[]
+  copiedFiles: number
+  prerequisiteRoot?: string
+  gameRoot?: string
+}
+
+export interface GameProcessInfo {
+  pid: number
+  known: boolean
+  alive: boolean
+  exited: boolean
+  crashed: boolean
+  exitCode: number
+}
+
+export interface TerminateGameResult {
+  pid: number
+  terminated: boolean
+  alive: boolean
+}
+
+export interface CrashLogResult {
+  path: string
+  exitCode: number
+  dumps: string[]
+}
+
+export interface EnsureDirectoryResult {
+  path: string
+  created: boolean
+}
+
+export interface RuntimeConfigResult {
+  path: string
+  exists: boolean
+  config: Record<string, unknown>
+}
+
+export interface WriteRuntimeConfigResult {
+  path: string
+  ok: boolean
+}
+
 export interface GameModsSnapshot {
   gameRoot: string
   gameType?: string

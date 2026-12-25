@@ -14,6 +14,7 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  X,
 } from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 
@@ -26,6 +27,7 @@ import {
 import {
   formatError,
   importGameMod,
+  installPrerequisites,
   listGameMods,
   pickDirectory,
   pickModArchive,
@@ -53,15 +55,11 @@ type GameModsPanelProps = {
   ) => void
 }
 
-type ModFilter = "all" | "launcher" | "broken"
+type ModFilter = string
 
 type EnvState = "ok" | "warn" | "unknown"
 
-const FILTER_LABELS: Record<ModFilter, string> = {
-  all: "全部",
-  launcher: "Launcher 安装",
-  broken: "链接异常",
-}
+// 筛选标签按 MOD 类型动态生成（默认“全部”），不再使用固定标签表
 
 const linkModeLabels: Record<string, string> = {
   symlink: "软链接",
@@ -69,6 +67,64 @@ const linkModeLabels: Record<string, string> = {
   copy: "复制",
   mixed: "混合链接",
 }
+
+type PrereqTag = "传统" | "可选"
+type PrereqCatalogItem = {
+  key: string
+  label: string
+  desc: string
+  tag: PrereqTag
+  xbaseRecommended: boolean
+}
+
+// III / VC / SA 的常规前置目录与说明（顺序即安装建议）。
+const LEGACY_PREREQ_CATALOG: PrereqCatalogItem[] = [
+  {
+    key: "asiloader",
+    label: "ASI Loader",
+    desc: "Ultimate ASI Loader，以 dinput8.dll 代理加载 .asi 插件。传统前置，必装。",
+    tag: "传统",
+    xbaseRecommended: true,
+  },
+  {
+    key: "modloader",
+    label: "ModLoader",
+    desc: "thelink ModLoader，按 modloader\\ 目录加载模型、纹理与数据资源。传统前置，必装。",
+    tag: "传统",
+    xbaseRecommended: true,
+  },
+  {
+    key: "cleo",
+    label: "CLEO",
+    desc: "CLEO 脚本引擎，运行 .cs 脚本。",
+    tag: "传统",
+    xbaseRecommended: false,
+  },
+  {
+    key: "cleo_redux",
+    label: "CLEO Redux",
+    desc: "CLEO Redux，运行 .js / .ts 脚本。",
+    tag: "传统",
+    xbaseRecommended: false,
+  },
+  {
+    key: "silentpatch",
+    label: "SilentPatch",
+    desc: "修复游戏已知问题的补丁，可选。",
+    tag: "可选",
+    xbaseRecommended: false,
+  },
+  {
+    key: "d3d8to9",
+    label: "D3D8to9",
+    desc: "把 D3D8 调用转为 D3D9 的渲染兼容层，可选。",
+    tag: "可选",
+    xbaseRecommended: false,
+  },
+]
+const XBASE_RECOMMENDED_KEYS = LEGACY_PREREQ_CATALOG.filter(
+  (item) => item.xbaseRecommended,
+).map((item) => item.key)
 
 function formatInstalledAt(value?: number) {
   if (!value) {
@@ -104,6 +160,12 @@ export function GameModsPanel({
   const [expandedMod, setExpandedMod] = useState<string | null>(null)
   const importMenuRef = useRef<HTMLDivElement | null>(null)
   const importTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const [prereqOpen, setPrereqOpen] = useState(false)
+  const [prereqMode, setPrereqMode] = useState<"xbase" | "custom">("xbase")
+  const [prereqSelected, setPrereqSelected] = useState<string[]>(
+    XBASE_RECOMMENDED_KEYS,
+  )
+  const [prereqInstalling, setPrereqInstalling] = useState(false)
 
   const hasPath =
     Boolean(game.gamePath.trim()) || Boolean(game.workingDirectory.trim())
@@ -221,6 +283,45 @@ export function GameModsPanel({
     void action()
   }
 
+  function togglePrereqKey(key: string) {
+    setPrereqSelected((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key],
+    )
+  }
+
+  async function handleInstallPrerequisites() {
+    const keys =
+      prereqMode === "xbase" ? XBASE_RECOMMENDED_KEYS : prereqSelected
+    if (keys.length === 0) {
+      onNotify("info", "未选择前置", "请至少选择一个前置组件。")
+      return
+    }
+    setPrereqInstalling(true)
+    try {
+      const result = await installPrerequisites(game, prereqMode, keys)
+      const missing = result.missing ?? []
+      if (missing.length) {
+        onNotify(
+          "info",
+          "部分前置未随包提供",
+          `已安装 ${result.installed.length} 个；缺 ${missing.join("、")}（放入 launcher 的 prerequisites/<game>/ 后重试）。共写入 ${result.copiedFiles} 个文件。`,
+        )
+      } else {
+        onNotify(
+          "success",
+          "前置安装完成",
+          `已安装 ${result.installed.length} 个，写入 ${result.copiedFiles} 个文件。`,
+        )
+      }
+      setPrereqOpen(false)
+      await refresh()
+    } catch (reason) {
+      onNotify("error", "安装前置失败", formatError(reason))
+    } finally {
+      setPrereqInstalling(false)
+    }
+  }
+
   async function togglePlugin(id: string, enabled: boolean, name: string) {
     setToggling(id)
     try {
@@ -271,7 +372,12 @@ export function GameModsPanel({
     }
   }
 
-  const mods = snapshot?.mods ?? []
+  const mods = (snapshot?.mods ?? []).filter((mod) => {
+    const basename =
+      (mod.id || mod.path || "").split(/[\\/]/).pop()?.toLocaleLowerCase("en") ??
+      ""
+    return basename !== ".data" && basename !== ".profiles"
+  })
   const plugins = snapshot?.plugins ?? []
   const gta5 = isGta5Type(game.type)
   const gta6 = isGta6Type(game.type)
@@ -280,19 +386,26 @@ export function GameModsPanel({
   const directories = snapshot?.modDirectories ?? []
   const launcherMods = mods.filter((mod) => mod.origin === "launcher")
   const brokenMods = launcherMods.filter((mod) => mod.linkHealth === "broken")
-  const filterCounts: Record<ModFilter, number> = {
-    all: mods.length,
-    launcher: launcherMods.length,
-    broken: brokenMods.length,
-  }
+  const modTypes = Array.from(
+    new Set(mods.map((mod) => (mod.type ?? "").trim()).filter(Boolean)),
+  )
+  const filterChips: Array<{ key: string; label: string; count: number }> = [
+    { key: "all", label: "全部", count: mods.length },
+    ...modTypes.map((type) => ({
+      key: type,
+      label: type,
+      count: mods.filter((mod) => (mod.type ?? "").trim() === type).length,
+    })),
+    { key: "broken", label: "链接异常", count: brokenMods.length },
+  ]
   const filteredMods = mods.filter((mod) => {
-    if (filter === "launcher" && mod.origin !== "launcher") {
-      return false
+    if (filter === "all") {
+      return true
     }
-    if (filter === "broken" && mod.linkHealth !== "broken") {
-      return false
+    if (filter === "broken") {
+      return mod.linkHealth === "broken"
     }
-    return true
+    return (mod.type ?? "").trim() === filter
   })
   const normalizedQuery = query.trim().toLocaleLowerCase("zh-CN")
   const visibleMods = normalizedQuery
@@ -743,21 +856,19 @@ export function GameModsPanel({
                     role="tablist"
                     aria-label="筛选已安装 MOD"
                   >
-                    {(["all", "launcher", "broken"] as ModFilter[]).map(
-                      (key) => (
-                        <button
-                          key={key}
-                          type="button"
-                          role="tab"
-                          data-active={filter === key ? "true" : "false"}
-                          aria-selected={filter === key}
-                          onClick={() => setFilter(key)}
-                        >
-                          {FILTER_LABELS[key]}
-                          <span>{filterCounts[key]}</span>
-                        </button>
-                      ),
-                    )}
+                    {filterChips.map((chip) => (
+                      <button
+                        key={chip.key}
+                        type="button"
+                        role="tab"
+                        data-active={filter === chip.key ? "true" : "false"}
+                        aria-selected={filter === chip.key}
+                        onClick={() => setFilter(chip.key)}
+                      >
+                        {chip.label}
+                        <span>{chip.count}</span>
+                      </button>
+                    ))}
                   </div>
                 </div>
               ) : null}
@@ -986,19 +1097,32 @@ export function GameModsPanel({
                     仅为已安装 MOD 所需的前置组件，缺失时相关 MOD 可能不会生效。
                   </span>
                 </div>
-                <button
-                  type="button"
-                  className="cb-button cb-button-ghost"
-                  onClick={() => void refresh()}
-                  disabled={loading}
-                >
-                  <RefreshCw
-                    className={loading ? "spin" : ""}
-                    size={13}
-                    strokeWidth={1.9}
-                  />
-                  重新检测
-                </button>
+                <div className="cb-prereq-head-actions">
+                  {legacy ? (
+                    <button
+                      type="button"
+                      className="cb-button cb-button-primary"
+                      onClick={() => setPrereqOpen(true)}
+                      disabled={!runtime.available || !hasPath}
+                    >
+                      <Download size={13} strokeWidth={1.9} />
+                      安装前置
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="cb-button cb-button-ghost"
+                    onClick={() => void refresh()}
+                    disabled={loading}
+                  >
+                    <RefreshCw
+                      className={loading ? "spin" : ""}
+                      size={13}
+                      strokeWidth={1.9}
+                    />
+                    重新检测
+                  </button>
+                </div>
               </header>
               <ul className="cb-prereq-grid">
                 {requiredPrerequisites.map((item) => (
@@ -1032,6 +1156,107 @@ export function GameModsPanel({
                   </li>
                 ))}
               </ul>
+            </div>
+          ) : null}
+
+          {prereqOpen ? (
+            <div
+              className="cb-modal-backdrop"
+              role="dialog"
+              aria-modal="true"
+              aria-label="安装前置组件"
+            >
+              <div className="cb-modal cb-prereq-modal">
+                <header className="cb-modal-head">
+                  <div>
+                    <h3>安装前置组件</h3>
+                    <span>选择来源；推荐使用 XBase 附带，或自定义勾选传统前置。</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="cb-icon-button"
+                    onClick={() => setPrereqOpen(false)}
+                    aria-label="关闭"
+                  >
+                    <X size={15} strokeWidth={1.9} />
+                  </button>
+                </header>
+                <div className="cb-prereq-modes" role="tablist">
+                  <button
+                    type="button"
+                    role="tab"
+                    data-active={prereqMode === "xbase" ? "true" : "false"}
+                    aria-selected={prereqMode === "xbase"}
+                    onClick={() => setPrereqMode("xbase")}
+                  >
+                    <strong>XBase 推荐</strong>
+                    <small>随 XBase 附带：ASI 加载桩 + XBaseModLoader</small>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    data-active={prereqMode === "custom" ? "true" : "false"}
+                    aria-selected={prereqMode === "custom"}
+                    onClick={() => setPrereqMode("custom")}
+                  >
+                    <strong>自定义</strong>
+                    <small>手动勾选传统前置（ASI Loader / ModLoader / CLEO…）</small>
+                  </button>
+                </div>
+                {prereqMode === "xbase" ? (
+                  <p className="cb-panel-note">
+                    将安装 XBase 自带的 ASI 加载桩（dinput8）与
+                    XBaseModLoader；需要 CLEO、SilentPatch 等请切到「自定义」勾选。
+                  </p>
+                ) : null}
+                <ul className="cb-prereq-catalog">
+                  {LEGACY_PREREQ_CATALOG.map((item) => {
+                    const checked =
+                      prereqMode === "xbase"
+                        ? XBASE_RECOMMENDED_KEYS.includes(item.key)
+                        : prereqSelected.includes(item.key)
+                    return (
+                      <li key={item.key} data-checked={checked ? "true" : "false"}>
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={prereqMode === "xbase"}
+                            onChange={() => togglePrereqKey(item.key)}
+                          />
+                          <span>
+                            <strong>{item.label}</strong>
+                            <em data-tag={item.tag}>{item.tag}</em>
+                          </span>
+                        </label>
+                        <p>{item.desc}</p>
+                      </li>
+                    )
+                  })}
+                </ul>
+                <footer className="cb-modal-actions">
+                  <button
+                    type="button"
+                    className="cb-button cb-button-ghost"
+                    onClick={() => setPrereqOpen(false)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="cb-button cb-button-primary"
+                    onClick={() => void handleInstallPrerequisites()}
+                    disabled={prereqInstalling}
+                  >
+                    {prereqInstalling ? (
+                      <LoaderCircle className="spin" size={14} />
+                    ) : (
+                      <Download size={14} strokeWidth={1.9} />
+                    )}
+                    安装
+                  </button>
+                </footer>
+              </div>
             </div>
           ) : null}
         </>

@@ -46,9 +46,16 @@ constexpr char kPickModArchiveCommand[] = "app.xbase.pickModArchive";
 constexpr char kPickModFileCommand[] = "app.xbase.pickModFile";
 constexpr char kImportModCommand[] = "app.xbase.importMod";
 constexpr char kRemoveModCommand[] = "app.xbase.removeMod";
+constexpr char kInstallPrereqCommand[] = "app.xbase.installPrerequisites";
 constexpr char kScanModSourceCommand[] = "app.xbase.scanModSource";
 constexpr char kWriteModManifestCommand[] = "app.xbase.writeModManifest";
 constexpr char kPackageModCommand[] = "app.xbase.packageMod";
+constexpr char kGameProcessInfoCommand[] = "app.xbase.gameProcessInfo";
+constexpr char kTerminateGameCommand[] = "app.xbase.terminateGame";
+constexpr char kCollectCrashLogCommand[] = "app.xbase.collectCrashLog";
+constexpr char kEnsureDirectoryCommand[] = "app.xbase.ensureDirectory";
+constexpr char kReadRuntimeConfigCommand[] = "app.xbase.readRuntimeConfig";
+constexpr char kWriteRuntimeConfigCommand[] = "app.xbase.writeRuntimeConfig";
 constexpr char kPermission[] = "app.xbase";
 
 std::filesystem::path LauncherDirectory();
@@ -5313,6 +5320,402 @@ Json ImportMod(const Json& args) {
     };
 }
 
+bool GetProcessExitCode(DWORD pid, DWORD& exit_code, bool& still_active) {
+    exit_code = 0;
+    still_active = false;
+    if (pid == 0) {
+        return false;
+    }
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) {
+        return false;
+    }
+    DWORD code = 0;
+    const bool ok = GetExitCodeProcess(process, &code) != 0;
+    CloseHandle(process);
+    if (!ok) {
+        return false;
+    }
+    exit_code = code;
+    still_active = (code == STILL_ACTIVE);
+    return true;
+}
+
+Json GameProcessInfo(const Json& args) {
+    const DWORD pid = static_cast<DWORD>(OptionalIntField(args, "pid", 0));
+    DWORD exit_code = 0;
+    bool still_active = false;
+    const bool known = GetProcessExitCode(pid, exit_code, still_active);
+    const bool alive = known && still_active;
+    const bool exited = known && !still_active;
+    return Json{
+        {"pid", static_cast<long long>(pid)},
+        {"known", known},
+        {"alive", alive},
+        {"exited", exited},
+        {"crashed", exited && exit_code != 0},
+        {"exitCode", static_cast<long long>(exit_code)}
+    };
+}
+
+Json TerminateGame(const Json& args) {
+    const DWORD pid = static_cast<DWORD>(OptionalIntField(args, "pid", 0));
+    bool terminated = false;
+    if (pid != 0) {
+        HANDLE process = OpenProcess(
+            PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            FALSE,
+            pid);
+        if (process) {
+            terminated = TerminateProcess(process, 1) != FALSE;
+            WaitForSingleObject(process, 3000);
+            CloseHandle(process);
+        }
+    }
+    DWORD exit_code = 0;
+    bool still_active = false;
+    const bool known = GetProcessExitCode(pid, exit_code, still_active);
+    return Json{
+        {"pid", static_cast<long long>(pid)},
+        {"terminated", terminated},
+        {"alive", known && still_active}
+    };
+}
+
+Json EnsureDirectoryCommand(const Json& args) {
+    const auto path = PathFromString(StringField(args, "path"));
+    const bool existed = PathEntryExists(path);
+    EnsureDirectory(path);
+    return Json{
+        {"path", ToUtf8(path.wstring())},
+        {"created", !existed && PathEntryExists(path)}
+    };
+}
+
+Json CollectCrashLog(const Json& args) {
+    const std::string game_type = OptionalStringField(args, "gameType");
+    const auto game_root = CanonicalGameRoot(ResolveGameRoot(args), game_type);
+    const DWORD pid = static_cast<DWORD>(OptionalIntField(args, "pid", 0));
+    DWORD exit_code = 0;
+    bool still_active = false;
+    GetProcessExitCode(pid, exit_code, still_active);
+
+    std::vector<std::string> dumps;
+    const auto collect_dumps = [&dumps](const std::filesystem::path& dir) {
+        if (!IsExistingDirectory(dir)) {
+            return;
+        }
+        std::error_code ec;
+        for (auto it = std::filesystem::directory_iterator(dir, ec);
+             it != std::filesystem::directory_iterator();
+             it.increment(ec)) {
+            if (ec) {
+                break;
+            }
+            if (!it->is_regular_file()) {
+                continue;
+            }
+            if (LowerWide(it->path().extension().wstring()) == L".dmp") {
+                dumps.push_back(ToUtf8(it->path().wstring()));
+            }
+        }
+    };
+    collect_dumps(game_root / L"crashdumps");
+    wchar_t local_appdata[32768]{};
+    const DWORD len = GetEnvironmentVariableW(
+        L"LOCALAPPDATA", local_appdata,
+        static_cast<DWORD>(std::size(local_appdata)));
+    if (len > 0 && len < std::size(local_appdata)) {
+        collect_dumps(
+            std::filesystem::path(std::wstring(local_appdata, len)) / L"CrashDumps");
+    }
+
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    char stamp[32]{};
+    std::snprintf(stamp, sizeof(stamp), "%04d%02d%02d-%02d%02d%02d",
+                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+
+    const auto records = LauncherRecordsDirectory(game_root);
+    EnsureDirectory(records);
+    const auto log_path =
+        records / ToWide(std::string("crash-") + stamp + ".log");
+    std::ofstream out(log_path, std::ios::binary | std::ios::trunc);
+    out << "XBase Launcher - game crash report\n";
+    out << "time=" << stamp << "\n";
+    out << "gameRoot=" << ToUtf8(game_root.wstring()) << "\n";
+    out << "pid=" << pid << "\n";
+    out << "exitCode=" << exit_code << "\n";
+    out << "dumps=" << dumps.size() << "\n";
+    for (const auto& dump : dumps) {
+        out << "  " << dump << "\n";
+    }
+    out.close();
+
+    return Json{
+        {"path", ToUtf8(log_path.wstring())},
+        {"exitCode", static_cast<long long>(exit_code)},
+        {"dumps", dumps}
+    };
+}
+
+Json ReadRuntimeConfig(const Json& args) {
+    const std::string game_type = OptionalStringField(args, "gameType");
+    const auto game_root = CanonicalGameRoot(ResolveGameRoot(args), game_type);
+    const auto path = game_root / L"XBase" / L"Library" / L"config.json";
+    Json config = Json::object();
+    const bool exists = IsExistingFile(path);
+    if (exists) {
+        if (const auto parsed = ParseJsonObject(ReadFileText(path))) {
+            config = *parsed;
+        }
+    }
+    return Json{
+        {"path", ToUtf8(path.wstring())},
+        {"exists", exists},
+        {"config", config}
+    };
+}
+
+Json WriteRuntimeConfig(const Json& args) {
+    const std::string game_type = OptionalStringField(args, "gameType");
+    const auto game_root = CanonicalGameRoot(ResolveGameRoot(args), game_type);
+    const auto path = game_root / L"XBase" / L"Library" / L"config.json";
+    EnsureDirectory(path.parent_path());
+    Json config = args.contains("config") ? args.at("config") : Json::object();
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << config.dump(2) << "\n";
+    out.close();
+    return Json{
+        {"path", ToUtf8(path.wstring())},
+        {"ok", true}
+    };
+}
+
+namespace {
+
+// 复制前置文件到游戏目录；已存在则先备份为 *.xbasebak（与 MOD 安装一致的备份策略）。
+bool CopyPrereqFileWithBackup(
+    const std::filesystem::path& source,
+    const std::filesystem::path& target
+) {
+    if (!IsExistingFile(source)) {
+        return false;
+    }
+    EnsureDirectory(target.parent_path());
+    if (PathEntryExists(target)) {
+        const auto backup = UniqueBackupPath(target);
+        std::error_code backup_error;
+        std::filesystem::rename(target, backup, backup_error);
+        if (backup_error) {
+            std::error_code copy_backup_error;
+            std::filesystem::copy_file(
+                target,
+                backup,
+                std::filesystem::copy_options::overwrite_existing,
+                copy_backup_error);
+        }
+    }
+    std::error_code copy_error;
+    std::filesystem::copy_file(
+        source,
+        target,
+        std::filesystem::copy_options::overwrite_existing,
+        copy_error);
+    return !copy_error;
+}
+
+} // namespace
+
+// 参照老版 Tauri 的 game_prerequisites：从内置 resources/modules/*.zip 解压，
+// 按各类前置的文件映射铺到游戏目录（asiloader/modloader/cleo/cleo_redux/silentpatch/d3d8to9）。
+// 返回是否由 zip 资源处理（true 表示已尝试，不存在的文件按映射自然跳过）。
+bool InstallPrereqFromZip(
+    const std::string& key,
+    const std::string& family,
+    const std::filesystem::path& game_root,
+    int& copied_files
+) {
+    const auto modules = LauncherDirectory() / L"resources" / L"modules";
+    const std::string k = LowerAscii(key);
+    const std::string fam = LowerAscii(family);
+    std::filesystem::path archive;
+    if (k == "asiloader") {
+        archive = modules / L"ASILoader.zip";
+    } else if (k == "d3d8to9") {
+        archive = modules / L"D3D8to9.zip";
+    } else if (k == "modloader") {
+        archive = modules / L"ModLoader.zip";
+    } else if (k == "cleo") {
+        archive = modules / L"CLEO" /
+            (fam == "gtaiii" ? L"III.zip" : fam == "gtavc" ? L"VC.zip" : L"SA.zip");
+    } else if (k == "cleo_redux") {
+        archive = modules / L"CLEO" / L"Redux.zip";
+    } else if (k == "silentpatch") {
+        archive = modules / L"SilentPatch" /
+            (fam == "gtaiii" ? L"III.zip" : fam == "gtavc" ? L"VC.zip" : L"SA.zip");
+    } else {
+        return false;
+    }
+    if (!IsExistingFile(archive)) {
+        return false;
+    }
+    const auto temp =
+        std::filesystem::temp_directory_path() / ("xbase-prereq-" + GenerateModId());
+    EnsureDirectory(temp);
+    const bool extracted = ExtractZipArchive(archive, temp);
+    if (extracted) {
+        std::error_code walk_error;
+        for (auto it = std::filesystem::recursive_directory_iterator(temp, walk_error);
+             it != std::filesystem::recursive_directory_iterator();
+             it.increment(walk_error)) {
+            if (walk_error) {
+                break;
+            }
+            if (!it->is_regular_file()) {
+                continue;
+            }
+            std::error_code rel_error;
+            const std::string rel =
+                std::filesystem::relative(it->path(), temp, rel_error).generic_string();
+            if (rel_error) {
+                continue;
+            }
+            const std::string lower = LowerAscii(rel);
+            const std::string base =
+                std::filesystem::path(rel).filename().generic_string();
+            std::vector<std::string> targets;
+            const auto ends_with = [&lower](const char* suffix) {
+                const std::string s(suffix);
+                return lower.size() >= s.size() &&
+                    lower.compare(lower.size() - s.size(), s.size(), s) == 0;
+            };
+            if (k == "asiloader") {
+                if (lower == "dinput8.dll") targets = {"dinput8.dll"};
+            } else if (k == "d3d8to9") {
+                if (lower == "d3d8.dll") targets = {"d3d8.dll"};
+            } else if (k == "modloader") {
+                if (lower == "modloader.asi") {
+                    targets = {"scripts/modloader.asi"};
+                } else if (lower.rfind("modloader/", 0) == 0) {
+                    targets = {rel};
+                }
+            } else if (k == "cleo") {
+                if (ends_with(".asi")) {
+                    targets = {"plugins/" + base};
+                } else if (lower.rfind("cleo/", 0) == 0) {
+                    const std::string rem = rel.substr(5);
+                    targets = {"CLEO/" + rem, "plugins/CLEO/" + rem};
+                } else {
+                    targets = {rel};
+                }
+            } else if (k == "cleo_redux") {
+                if (lower == "cleo_redux.asi") {
+                    targets = {"plugins/cleo_redux.asi"};
+                } else if (lower.rfind("cleo/", 0) == 0) {
+                    const std::string rem = rel.substr(5);
+                    targets = {"CLEO/" + rem, "plugins/CLEO/" + rem};
+                }
+            } else if (k == "silentpatch") {
+                if (ends_with(".asi") || ends_with(".ini")) {
+                    targets = {"scripts/" + base};
+                } else if (lower.rfind("data/", 0) == 0) {
+                    targets = {"scripts/modloader/[G2M] SilentPatch/" + rel};
+                }
+            }
+            for (const auto& target : targets) {
+                if (CopyPrereqFileWithBackup(it->path(), game_root / ToWide(target))) {
+                    ++copied_files;
+                }
+            }
+        }
+    }
+    std::error_code remove_error;
+    std::filesystem::remove_all(temp, remove_error);
+    return true;
+}
+
+Json InstallPrerequisites(const Json& args) {
+    const std::string game_type = args.value("gameType", std::string());
+    const auto game_root = CanonicalGameRoot(ResolveGameRoot(args), game_type);
+    const std::string family = LowerAscii(game_type);
+    // 打包前置根：<launcher>\prerequisites\<family>\<key>\，每个 key 目录内的相对结构会原样铺到游戏根目录。
+    // 例如 prerequisites\gtavc\asiloader\dinput8.dll -> <game>\dinput8.dll
+    //      prerequisites\gtavc\modloader\scripts\modloader.asi -> <game>\scripts\modloader.asi
+    const auto prereq_root =
+        LauncherDirectory() / L"prerequisites" / ToWide(family);
+
+    std::vector<std::string> installed;
+    std::vector<std::string> missing;
+    int copied_files = 0;
+
+    const Json keys = (args.contains("keys") && args.at("keys").is_array())
+        ? args.at("keys")
+        : Json::array();
+    for (const auto& key_value : keys) {
+        if (!key_value.is_string()) {
+            continue;
+        }
+        const std::string key = key_value.get<std::string>();
+        if (InstallPrereqFromZip(key, family, game_root, copied_files)) {
+            installed.push_back(key);
+            continue;
+        }
+        const auto source = prereq_root / ToWide(key);
+        if (!IsExistingDirectory(source)) {
+            missing.push_back(key);
+            continue;
+        }
+        std::error_code ec;
+        std::filesystem::recursive_directory_iterator it(source, ec);
+        const std::filesystem::recursive_directory_iterator end;
+        if (ec) {
+            missing.push_back(key);
+            continue;
+        }
+        for (; it != end && !ec; it.increment(ec)) {
+            const auto& entry = *it;
+            const auto relative =
+                std::filesystem::relative(entry.path(), source, ec);
+            if (ec) {
+                break;
+            }
+            if (entry.is_directory()) {
+                std::error_code create_ec;
+                std::filesystem::create_directories(game_root / relative, create_ec);
+            } else if (entry.is_regular_file()) {
+                if (entry.path().filename() == L"package.json") {
+                    continue;  // 清单仅用于识别，不铺到游戏根目录
+                }
+                const auto target = game_root / relative;
+                std::error_code create_ec;
+                if (!target.parent_path().empty()) {
+                    std::filesystem::create_directories(
+                        target.parent_path(), create_ec);
+                }
+                std::error_code copy_ec;
+                std::filesystem::copy_file(
+                    entry.path(),
+                    target,
+                    std::filesystem::copy_options::overwrite_existing,
+                    copy_ec);
+                if (!copy_ec) {
+                    ++copied_files;
+                }
+            }
+        }
+        installed.push_back(key);
+    }
+
+    return Json{
+        {"installed", installed},
+        {"missing", missing},
+        {"copiedFiles", copied_files},
+        {"prerequisiteRoot", ToUtf8(prereq_root.wstring())},
+        {"gameRoot", ToUtf8(game_root.wstring())}
+    };
+}
+
 Json RemoveMod(const Json& args) {
     const auto game_root = CanonicalGameRoot(
         ResolveGameRoot(args),
@@ -5813,9 +6216,16 @@ public:
             kPickModFileCommand,
             kImportModCommand,
             kRemoveModCommand,
+            kInstallPrereqCommand,
             kScanModSourceCommand,
             kWriteModManifestCommand,
-            kPackageModCommand
+            kPackageModCommand,
+            kGameProcessInfoCommand,
+            kTerminateGameCommand,
+            kCollectCrashLogCommand,
+            kEnsureDirectoryCommand,
+            kReadRuntimeConfigCommand,
+            kWriteRuntimeConfigCommand
         };
         return commands;
     }
@@ -5948,6 +6358,61 @@ public:
         }
         if (command == kPickModFileCommand) {
             return args.empty();
+        }
+        if (command == kInstallPrereqCommand) {
+            const bool has_game_path =
+                args.contains("gamePath") &&
+                args.at("gamePath").is_string() &&
+                !args.at("gamePath").get<std::string>().empty();
+            const bool has_working_directory =
+                args.contains("workingDirectory") &&
+                args.at("workingDirectory").is_string() &&
+                !args.at("workingDirectory").get<std::string>().empty();
+            if (!has_game_path && !has_working_directory) {
+                return false;
+            }
+            if (!args.contains("keys") || !args.at("keys").is_array()) {
+                return false;
+            }
+            return true;
+        }
+        if (command == kGameProcessInfoCommand || command == kTerminateGameCommand) {
+            return args.contains("pid") && args.at("pid").is_number_integer();
+        }
+        if (command == kCollectCrashLogCommand) {
+            const bool has_game_path =
+                args.contains("gamePath") &&
+                args.at("gamePath").is_string() &&
+                !args.at("gamePath").get<std::string>().empty();
+            return has_game_path && args.contains("pid") &&
+                args.at("pid").is_number_integer();
+        }
+        if (command == kEnsureDirectoryCommand) {
+            return args.contains("path") && args.at("path").is_string() &&
+                !args.at("path").get<std::string>().empty();
+        }
+        if (command == kReadRuntimeConfigCommand) {
+            const bool has_game_path =
+                args.contains("gamePath") &&
+                args.at("gamePath").is_string() &&
+                !args.at("gamePath").get<std::string>().empty();
+            const bool has_working_directory =
+                args.contains("workingDirectory") &&
+                args.at("workingDirectory").is_string() &&
+                !args.at("workingDirectory").get<std::string>().empty();
+            return has_game_path || has_working_directory;
+        }
+        if (command == kWriteRuntimeConfigCommand) {
+            const bool has_game_path =
+                args.contains("gamePath") &&
+                args.at("gamePath").is_string() &&
+                !args.at("gamePath").get<std::string>().empty();
+            const bool has_working_directory =
+                args.contains("workingDirectory") &&
+                args.at("workingDirectory").is_string() &&
+                !args.at("workingDirectory").get<std::string>().empty();
+            return (has_game_path || has_working_directory) &&
+                args.contains("config") && args.at("config").is_object();
         }
         if (
             command == kImportModCommand ||
@@ -6093,6 +6558,24 @@ public:
         if (command == kLaunchGameCommand) {
             return LaunchGame(args);
         }
+        if (command == kGameProcessInfoCommand) {
+            return GameProcessInfo(args);
+        }
+        if (command == kTerminateGameCommand) {
+            return TerminateGame(args);
+        }
+        if (command == kCollectCrashLogCommand) {
+            return CollectCrashLog(args);
+        }
+        if (command == kEnsureDirectoryCommand) {
+            return EnsureDirectoryCommand(args);
+        }
+        if (command == kReadRuntimeConfigCommand) {
+            return ReadRuntimeConfig(args);
+        }
+        if (command == kWriteRuntimeConfigCommand) {
+            return WriteRuntimeConfig(args);
+        }
         if (command == kDetectPathsCommand) {
             return DetectPaths(args);
         }
@@ -6134,6 +6617,9 @@ public:
         }
         if (command == kRemoveModCommand) {
             return RemoveMod(args);
+        }
+        if (command == kInstallPrereqCommand) {
+            return InstallPrerequisites(args);
         }
         if (command == kScanModSourceCommand) {
             return ScanModSource(args);

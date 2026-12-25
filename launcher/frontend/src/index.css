@@ -9357,6 +9357,176 @@ a {
   color: color-mix(in srgb, #f0b429 82%, var(--text));
 }
 
+.cb-prereq-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cb-prereq-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.cb-prereq-modes button {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 1px solid var(--cb-border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--canvas) 55%, transparent);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.cb-prereq-modes button strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.cb-prereq-modes button small {
+  color: var(--faint);
+  font-size: 10.5px;
+}
+.cb-prereq-modes button[data-active="true"] {
+  border-color: color-mix(in srgb, #6ea8fe 55%, transparent);
+  background: color-mix(in srgb, #6ea8fe 12%, var(--canvas));
+}
+
+.cb-prereq-catalog {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 42vh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.cb-prereq-catalog li {
+  padding: 9px 11px;
+  border: 1px solid var(--cb-border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--canvas) 45%, transparent);
+}
+.cb-prereq-catalog li[data-checked="true"] {
+  border-color: color-mix(in srgb, #35c98a 45%, transparent);
+  background: color-mix(in srgb, #35c98a 8%, var(--canvas));
+}
+.cb-prereq-catalog label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.cb-prereq-catalog label span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.cb-prereq-catalog label strong {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.cb-prereq-catalog label em {
+  padding: 0 6px;
+  border: 1px solid var(--cb-border);
+  border-radius: 999px;
+  color: var(--faint);
+  font-size: 9.5px;
+  font-style: normal;
+}
+.cb-prereq-catalog p {
+  margin: 5px 0 0 24px;
+  color: var(--faint);
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+
+.cb-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--cb-border);
+}
+
+.cb-files-prereq {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--cb-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--canvas) 45%, transparent);
+}
+.cb-files-prereq-group h4 {
+  margin: 0 0 6px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.cb-files-prereq-group ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cb-files-prereq-group li {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: 4px 10px;
+  padding: 7px 9px;
+  border: 1px solid var(--cb-border);
+  border-radius: 8px;
+}
+.cb-files-prereq-group strong {
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.cb-files-prereq-group code {
+  color: color-mix(in srgb, var(--text) 80%, transparent);
+  font-size: 10.5px;
+  word-break: break-all;
+}
+.cb-files-prereq-group small {
+  grid-column: 1 / -1;
+  color: var(--faint);
+  font-size: 10px;
+}
+
+.cb-runtime-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.cb-runtime-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+.cb-runtime-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.cb-runtime-field > span {
+  color: var(--faint);
+  font-size: 10.5px;
+}
+.cb-runtime-field input {
+  padding: 7px 9px;
+  border: 1px solid var(--cb-border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--canvas) 60%, transparent);
+  color: var(--text);
+  font-size: 12px;
+}
+
 .cb-prereq-panel {
   display: flex;
   flex-direction: column;
@@ -10911,5 +11081,470 @@ a {
   .cb-type-picker.cb-picker-2,
   .cb-type-picker.cb-picker-3 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* =========================================================================
+   MOD 管理 / 文件位置 —— 排版与样式重写（卡片栅格 + 徽章 + 微交互）
+   纯 CSS，复用项目色板变量，不改组件逻辑。
+   ========================================================================= */
+
+/* —— MOD 管理：整体节奏与工具栏 —— */
+.cb-mods-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.cb-mods-page .cb-mods-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--canvas) 62%, var(--text) 4%);
+  backdrop-filter: blur(8px);
+}
+.cb-mods-page .cb-mods-support {
+  margin: 0;
+  max-width: 62ch;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.cb-mods-page .cb-mods-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* —— KPI 统计卡 —— */
+.cb-mods-page .cb-mod-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+.cb-mods-page .cb-mod-stats > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--canvas) 58%, var(--text) 4%);
+  color: var(--muted);
+  font-size: 11.5px;
+  transition: border-color 0.18s ease, transform 0.18s ease;
+}
+.cb-mods-page .cb-mod-stats > div:hover {
+  border-color: var(--hover-border);
+  transform: translateY(-1px);
+}
+.cb-mods-page .cb-mod-stats > div strong {
+  margin-left: auto;
+  color: var(--text);
+  font-size: 20px;
+  font-weight: 640;
+  font-variant-numeric: tabular-nums;
+}
+.cb-mods-page .cb-mod-stats > div[data-state="warning"] strong {
+  color: var(--danger);
+}
+
+/* —— 主区两栏 —— */
+.cb-mods-page .cb-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.cb-mods-page .cb-panel {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--canvas) 54%, var(--text) 3%);
+  padding: 18px;
+}
+.cb-mods-page .cb-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.cb-mods-page .cb-panel-head h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.cb-mods-page .cb-panel-head span {
+  color: var(--faint);
+  font-size: 11px;
+}
+
+/* —— 搜索 + 筛选 chips —— */
+.cb-mods-page .cb-mods-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.cb-mods-page .cb-mods-search {
+  flex: 1 1 220px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--subtle-fill);
+  color: var(--faint);
+}
+.cb-mods-page .cb-mods-search input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  outline: none;
+}
+.cb-mods-page .cb-mods-filters {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cb-mods-page .cb-mods-filters button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+.cb-mods-page .cb-mods-filters button:hover {
+  border-color: var(--hover-border);
+  color: var(--text);
+}
+.cb-mods-page .cb-mods-filters button span {
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}
+.cb-mods-page .cb-mods-filters button[data-active="true"] {
+  border-color: color-mix(in srgb, var(--pink) 60%, transparent);
+  background: color-mix(in srgb, var(--pink) 16%, transparent);
+  color: var(--text);
+}
+
+/* —— MOD 列表：卡片行 —— */
+.cb-mods-page .cb-mod-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cb-mods-page .cb-mod-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--subtle-fill);
+  transition: border-color 0.18s ease, transform 0.18s ease,
+    background 0.18s ease;
+}
+.cb-mods-page .cb-mod-row:hover {
+  border-color: var(--hover-border);
+  background: var(--surface-fill);
+  transform: translateY(-1px);
+}
+.cb-mods-page .cb-mod-row[data-expanded="true"] {
+  border-color: color-mix(in srgb, var(--aqua) 40%, transparent);
+  background: color-mix(in srgb, var(--canvas) 50%, var(--text) 5%);
+}
+.cb-mods-page .cb-mod-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cb-mods-page .cb-mod-main > strong {
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+}
+.cb-mods-page .cb-mod-main > span {
+  color: var(--faint);
+  font-size: 11px;
+}
+.cb-mods-page .cb-mod-main p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.cb-mods-page .cb-mod-badges {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.cb-mods-page .cb-mod-badges em {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 10px;
+  font-style: normal;
+  color: var(--muted);
+}
+.cb-mods-page .cb-mod-badges em[data-tone="ok"] {
+  border-color: color-mix(in srgb, #35c98a 45%, transparent);
+  color: color-mix(in srgb, #35c98a 85%, var(--text));
+}
+.cb-mods-page .cb-mod-badges em[data-tone="warn"] {
+  border-color: color-mix(in srgb, #f0b429 45%, transparent);
+  color: color-mix(in srgb, #f0b429 85%, var(--text));
+}
+.cb-mods-page .cb-mod-badges em[data-tone="danger"] {
+  border-color: color-mix(in srgb, var(--danger) 55%, transparent);
+  color: color-mix(in srgb, var(--danger) 88%, var(--text));
+}
+.cb-mods-page .cb-mod-actions {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+.cb-mods-page .cb-mod-actions .cb-icon-button {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  transition: all 0.16s ease;
+}
+.cb-mods-page .cb-mod-actions .cb-icon-button:hover {
+  border-color: var(--hover-border);
+  background: var(--surface-fill-hover);
+}
+.cb-mods-page .cb-mod-detail {
+  margin-top: 6px;
+  padding: 12px 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  background: var(--subtle-fill);
+}
+.cb-mods-page .cb-mod-detail dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 20px;
+  margin: 0;
+}
+.cb-mods-page .cb-mod-detail dt {
+  color: var(--faint);
+  font-size: 10.5px;
+}
+.cb-mods-page .cb-mod-detail dd {
+  margin: 2px 0 0;
+  color: var(--text-2);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* —— 插件行 —— */
+.cb-mods-page .cb-plugin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--subtle-fill);
+}
+
+/* —— 前置组件网格 —— */
+.cb-mods-page .cb-prereq-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+}
+.cb-mods-page .cb-prereq-item {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--subtle-fill);
+}
+.cb-mods-page .cb-prereq-item[data-state="missing"] {
+  border-color: color-mix(in srgb, #f0b429 40%, transparent);
+}
+
+/* —— 文件位置：卡片化 —— */
+.cb-files-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.cb-files-panel .cb-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.cb-files-panel .cb-panel-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+}
+.cb-files-panel .cb-panel-head span {
+  color: var(--faint);
+  font-size: 11px;
+}
+.cb-files-panel .cb-files-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 20px;
+  margin: 0;
+}
+.cb-files-panel .cb-files-list > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--subtle-fill);
+}
+.cb-files-panel .cb-files-list dt {
+  color: var(--faint);
+  font-size: 10.5px;
+}
+.cb-files-panel .cb-files-list dd {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cb-files-panel .cb-files-mods,
+.cb-files-panel .cb-files-prereq {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--canvas) 55%, var(--text) 3%);
+}
+.cb-files-panel .cb-files-mods-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.cb-files-panel .cb-files-mods-head h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 620;
+}
+.cb-files-panel .cb-files-mods-head span {
+  color: var(--faint);
+  font-size: 10.5px;
+}
+.cb-files-panel .cb-files-moddirs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cb-files-panel .cb-files-moddir {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--subtle-fill);
+  transition: border-color 0.18s ease, transform 0.18s ease;
+}
+.cb-files-panel .cb-files-moddir:hover {
+  border-color: var(--hover-border);
+  transform: translateY(-1px);
+}
+.cb-files-panel .cb-files-moddir[data-exists="false"] {
+  border-style: dashed;
+  opacity: 0.75;
+}
+.cb-files-panel .cb-files-moddir-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cb-files-panel .cb-files-moddir-main strong {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.cb-files-panel .cb-files-moddir-main small {
+  color: var(--faint);
+  font-size: 10.5px;
+}
+.cb-files-panel .cb-files-moddir-main code {
+  color: var(--muted);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cb-files-panel .cb-files-modstate {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 10px;
+  color: var(--faint);
+}
+.cb-files-panel .cb-files-moddir[data-exists="true"] .cb-files-modstate {
+  border-color: color-mix(in srgb, #35c98a 45%, transparent);
+  color: color-mix(in srgb, #35c98a 85%, var(--text));
+}
+
+@media (max-width: 1180px) {
+  .cb-mods-page .cb-detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cb-mods-page .cb-mod-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px) {
+  .cb-files-panel .cb-files-list {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

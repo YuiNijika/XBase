@@ -8,6 +8,8 @@ import {
   RefreshCw,
   Save,
   Wrench,
+  Copy,
+  Square,
 } from "lucide-react"
 import { useEffect, useState } from "react"
 
@@ -25,11 +27,14 @@ import {
 } from "@/lib/game-types"
 import {
   formatError,
+  ensureDirectory,
   listGameMods,
   pickDirectory,
   pickExecutable,
   readImage,
+  readRuntimeConfig,
   revealPath,
+  writeRuntimeConfig,
 } from "@/lib/runtime"
 import type {
   AppNotice,
@@ -65,9 +70,11 @@ type GameViewProps = {
   onPatchGame: (patch: Partial<GameProfile>) => void
   onPatchGta6: (patch: Partial<Gta6RuntimeConfig>) => void
   onNotify: Notify
+  runningPid?: number | null
+  onTerminateGame?: () => void
 }
 
-type DetailTab = "overview" | "config" | "mods" | "files"
+type DetailTab = "overview" | "config" | "mods" | "files" | "runtime"
 
 function CustomGamePanel({
   game,
@@ -340,6 +347,8 @@ function OverviewPanel({
   launching,
   menuLoading,
   menuLoadedPid,
+  runningPid,
+  onTerminateGame,
   onLaunch,
   onLoadMenu,
   onInspect,
@@ -352,6 +361,8 @@ function OverviewPanel({
   | "launching"
   | "menuLoading"
   | "menuLoadedPid"
+  | "runningPid"
+  | "onTerminateGame"
   | "onLaunch"
   | "onLoadMenu"
   | "onInspect"
@@ -427,13 +438,6 @@ function OverviewPanel({
           ))}
         </dl>
 
-        <div className="cb-path-bar">
-          <span>游戏目录</span>
-          <code title={game.workingDirectory || game.gamePath}>
-            {game.workingDirectory || game.gamePath || "尚未选择游戏目录"}
-          </code>
-        </div>
-
         {vi && inspection.error ? (
           <p className="cb-form-error" role="alert">
             {inspection.error}
@@ -488,11 +492,255 @@ function OverviewPanel({
             {inspection.status === "checking" ? "检测中…" : "重新检测路径"}
           </button>
         ) : null}
+        {runningPid ? (
+          <button
+            type="button"
+            className="cb-button cb-button-ghost cb-overview-action cb-overview-terminate"
+            onClick={onTerminateGame}
+            disabled={!runtime.available}
+          >
+            <Square size={14} strokeWidth={1.9} />
+            结束游戏进程 · PID {runningPid}
+          </button>
+        ) : null}
         <p className="cb-overview-note">
           进入游戏后按 <kbd>M</kbd> 打开 XMenu，<kbd>Esc</kbd> 关闭。
         </p>
       </aside>
     </div>
+  )
+}
+
+function RuntimeConfigPanel({
+  game,
+  runtime,
+  onNotify,
+}: {
+  game: GameProfile
+  runtime: RuntimeInfo
+  onNotify: Notify
+}) {
+  const hasPath =
+    Boolean(game.gamePath.trim()) || Boolean(game.workingDirectory.trim())
+  const [config, setConfig] = useState<Record<string, any> | null>(null)
+  const [path, setPath] = useState("")
+  const [loading, setLoading] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState("")
+  const [reloadKey, setReloadKey] = useState(0)
+
+  useEffect(() => {
+    let active = true
+    if (!hasPath || !runtime.available) {
+      setConfig(null)
+      setError(hasPath ? "" : "请先在「启动配置」中选择游戏主程序或目录。")
+      return
+    }
+    setLoading(true)
+    void (async () => {
+      try {
+        const result = await readRuntimeConfig(game)
+        if (!active) return
+        setConfig(result.config ?? {})
+        setPath(result.path)
+        setError("")
+      } catch (reason) {
+        if (active) setError(formatError(reason))
+      } finally {
+        if (active) setLoading(false)
+      }
+    })()
+    return () => {
+      active = false
+    }
+  }, [game, hasPath, runtime.available, reloadKey])
+
+  function patch(mutate: (draft: Record<string, any>) => void) {
+    setConfig((current) => {
+      const draft: Record<string, any> = JSON.parse(JSON.stringify(current ?? {}))
+      draft.asiLoader = draft.asiLoader ?? {}
+      draft.modloader = draft.modloader ?? {}
+      draft.modloader.plugins = draft.modloader.plugins ?? {}
+      if (!Array.isArray(draft.asiLoader.extraSearchPaths))
+        draft.asiLoader.extraSearchPaths = []
+      if (!Array.isArray(draft.modloader.ignoreMods))
+        draft.modloader.ignoreMods = []
+      if (!Array.isArray(draft.modloader.includeMods))
+        draft.modloader.includeMods = []
+      mutate(draft)
+      return draft
+    })
+  }
+
+  async function save() {
+    if (!config) {
+      return
+    }
+    setSaving(true)
+    try {
+      const result = await writeRuntimeConfig(game, config)
+      onNotify("success", "XBase 运行配置已保存", result.path)
+    } catch (reason) {
+      onNotify("error", "保存失败", formatError(reason))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const pluginKeys = ["std.asi", "std.data", "std.stream", "std.text", "std.txd"]
+  const plugins = (config?.modloader?.plugins ?? {}) as Record<string, boolean>
+  const listText = (value: unknown) =>
+    Array.isArray(value) ? value.join(", ") : String(value ?? "")
+  const parseList = (value: string) =>
+    value
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean)
+
+  return (
+    <section className="cb-panel cb-runtime-panel">
+      <header className="cb-panel-head">
+        <div>
+          <h2>XBase 运行时配置</h2>
+          <span>{path || "XBase/Library/config.json"} · 保存后下次启动生效。</span>
+        </div>
+        <div className="cb-prereq-head-actions">
+          <button
+            type="button"
+            className="cb-button cb-button-ghost"
+            onClick={() => setReloadKey((value) => value + 1)}
+            disabled={loading || !runtime.available}
+          >
+            重新读取
+          </button>
+          <button
+            type="button"
+            className="cb-button cb-button-primary"
+            onClick={() => void save()}
+            disabled={!config || saving}
+          >
+            {saving ? "保存中…" : "保存"}
+          </button>
+        </div>
+      </header>
+
+      {!runtime.available ? (
+        <p className="cb-panel-note">
+          浏览器预览模式无法读写 XBase 配置，请在 Windows 宿主中操作。
+        </p>
+      ) : error ? (
+        <p className="cb-form-error" role="alert">
+          {error}
+        </p>
+      ) : loading && !config ? (
+        <p className="cb-panel-note">
+          <LoaderCircle className="spin" size={14} /> 正在读取配置…
+        </p>
+      ) : config ? (
+        <div className="cb-runtime-form">
+          <label className="cb-switch">
+            <input
+              type="checkbox"
+              checked={Boolean(config.modloader?.enabled)}
+              onChange={(event) =>
+                patch((draft) => {
+                  draft.modloader.enabled = event.currentTarget.checked
+                })
+              }
+            />
+            <span>启用 ModLoader</span>
+          </label>
+          <label className="cb-switch">
+            <input
+              type="checkbox"
+              checked={Boolean(config.asiLoader?.loadLibraryAsis)}
+              onChange={(event) =>
+                patch((draft) => {
+                  draft.asiLoader.loadLibraryAsis = event.currentTarget.checked
+                })
+              }
+            />
+            <span>加载 Library 内 ASI</span>
+          </label>
+          {pluginKeys.map((key) => (
+            <label key={key} className="cb-switch">
+              <input
+                type="checkbox"
+                checked={Boolean(plugins[key])}
+                onChange={(event) =>
+                  patch((draft) => {
+                    draft.modloader.plugins[key] = event.currentTarget.checked
+                  })
+                }
+              />
+              <span>插件 {key}</span>
+            </label>
+          ))}
+          <label className="cb-runtime-field">
+            <span>优先级上限</span>
+            <input
+              type="number"
+              value={Number(config.modloader?.priorityLimit ?? 100)}
+              onChange={(event) =>
+                patch((draft) => {
+                  draft.modloader.priorityLimit = Number(event.currentTarget.value)
+                })
+              }
+            />
+          </label>
+          <label className="cb-runtime-field">
+            <span>Profile</span>
+            <input
+              type="text"
+              value={String(config.modloader?.profile ?? "Default")}
+              onChange={(event) =>
+                patch((draft) => {
+                  draft.modloader.profile = event.currentTarget.value
+                })
+              }
+            />
+          </label>
+          <label className="cb-runtime-field">
+            <span>额外 ASI 搜索路径（逗号分隔）</span>
+            <input
+              type="text"
+              value={listText(config.asiLoader?.extraSearchPaths)}
+              onChange={(event) =>
+                patch((draft) => {
+                  draft.asiLoader.extraSearchPaths = parseList(
+                    event.currentTarget.value,
+                  )
+                })
+              }
+            />
+          </label>
+          <label className="cb-runtime-field">
+            <span>忽略 MOD（逗号分隔）</span>
+            <input
+              type="text"
+              value={listText(config.modloader?.ignoreMods)}
+              onChange={(event) =>
+                patch((draft) => {
+                  draft.modloader.ignoreMods = parseList(event.currentTarget.value)
+                })
+              }
+            />
+          </label>
+          <label className="cb-runtime-field">
+            <span>仅包含 MOD（逗号分隔）</span>
+            <input
+              type="text"
+              value={listText(config.modloader?.includeMods)}
+              onChange={(event) =>
+                patch((draft) => {
+                  draft.modloader.includeMods = parseList(event.currentTarget.value)
+                })
+              }
+            />
+          </label>
+        </div>
+      ) : null}
+    </section>
   )
 }
 
@@ -549,11 +797,21 @@ function FilesPanel({
     }
   }, [game, hasPath, runtime.available, reloadKey])
 
-  async function openFolder(path: string) {
+  async function openOrCreate(path: string) {
     try {
+      await ensureDirectory(path)
       await revealPath(path)
     } catch (reason) {
       onNotify("error", "无法打开目录", formatError(reason))
+    }
+  }
+
+  async function copyPath(path: string) {
+    try {
+      await navigator.clipboard.writeText(path)
+      onNotify("success", "已复制路径", path)
+    } catch {
+      onNotify("error", "复制失败", "当前环境不支持剪贴板。")
     }
   }
 
@@ -573,6 +831,10 @@ function FilesPanel({
     : isUnrealDefinitiveType(game.type)
       ? "最终版的 Paks/~mods、LogicMods、Binaries/Win64 与 UE4SS 位置。"
       : "ModLoader、Ultimate ASI Loader、CLEO 与 XBase 的安装位置。"
+  const legacyFiles =
+    !isGta5Type(game.type) &&
+    !isGta6Type(game.type) &&
+    !isUnrealDefinitiveType(game.type)
 
   const rows = [
     { label: "游戏类型", value: meta.label },
@@ -616,6 +878,115 @@ function FilesPanel({
           </div>
         ))}
       </dl>
+
+      {snapshot?.prerequisites && snapshot.prerequisites.length ? (
+        <div className="cb-files-prereq">
+          <div className="cb-files-mods-head">
+            <div>
+              <h3>前置组件位置</h3>
+              <span>按当前检测到的前置展示其安装位置；缺失项显示应放置目录。</span>
+            </div>
+          </div>
+          <ul className="cb-files-moddirs">
+            {snapshot.prerequisites.map((item) => {
+              const shortPath = item.detectedPath
+                ? item.detectedPath.split(/[\\/]/).slice(-2).join("\\")
+                : ""
+              const expected =
+                item.scanScope === "scriptsPlugins"
+                  ? "scripts / plugins"
+                  : "游戏根目录"
+              return (
+                <li
+                  key={item.key}
+                  className="cb-files-moddir"
+                  data-exists={item.detected ? "true" : "false"}
+                >
+                  <div className="cb-files-moddir-main">
+                    <strong>{item.label}</strong>
+                    <small>
+                      {item.hint ||
+                        (item.detected ? "已检测到" : `缺失，应放在 ${expected}`)}
+                    </small>
+                    <code title={item.detectedPath ?? undefined}>
+                      {item.detected ? shortPath || "已检测到" : expected}
+                    </code>
+                  </div>
+                  <span className="cb-files-modstate">
+                    {item.detected ? "已检测" : "缺失"}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      ) : null}
+
+      {legacyFiles ? (
+        <div className="cb-files-prereq">
+          <div className="cb-files-mods-head">
+            <div>
+              <h3>传统 / XBase 前置放置</h3>
+              <span>传统前置与 XBase 前置的落地位置参考；装错位置会导致不加载。</span>
+            </div>
+          </div>
+          <div className="cb-files-prereq-group">
+            <h4>传统前置</h4>
+            <ul>
+              <li>
+                <strong>ASI Loader</strong>
+                <code>dinput8.dll / d3d8.dll</code>
+                <small>放在游戏根目录（代理 DLL）</small>
+              </li>
+              <li>
+                <strong>ModLoader</strong>
+                <code>modloader.asi → scripts\ 或根目录；资源 → modloader\</code>
+                <small>thelink ModLoader，按 modloader\ 目录加载资源</small>
+              </li>
+              <li>
+                <strong>CLEO</strong>
+                <code>III.CLEO.asi / VC.CLEO.asi / CLEO.asi</code>
+                <small>放在游戏根目录</small>
+              </li>
+              <li>
+                <strong>SilentPatch</strong>
+                <code>SilentPatchIII/VC/SA.asi</code>
+                <small>放在 scripts\</small>
+              </li>
+              <li>
+                <strong>D3D8to9</strong>
+                <code>d3d8.dll</code>
+                <small>放在游戏根目录</small>
+              </li>
+            </ul>
+          </div>
+          <div className="cb-files-prereq-group">
+            <h4>XBase 前置</h4>
+            <ul>
+              <li>
+                <strong>XBase 加载桩</strong>
+                <code>dinput8.dll / vorbisFile.dll</code>
+                <small>放在游戏根目录，负责注入 XBase.dll</small>
+              </li>
+              <li>
+                <strong>共享运行时</strong>
+                <code>XBase.dll</code>
+                <small>放在游戏根目录</small>
+              </li>
+              <li>
+                <strong>内置 ModLoader</strong>
+                <code>XBase\Asis\XBaseModLoader.asi</code>
+                <small>随 XBase 提供，负责加载 XBase\Mods</small>
+              </li>
+              <li>
+                <strong>MOD 与数据</strong>
+                <code>XBase\Mods\&lt;模组&gt;\</code>
+                <small>MOD 载荷、配置与日志</small>
+              </li>
+            </ul>
+          </div>
+        </div>
+      ) : null}
 
       <div className="cb-files-mods">
         <div className="cb-files-mods-head">
@@ -671,12 +1042,18 @@ function FilesPanel({
                 <button
                   type="button"
                   className="cb-icon-button"
-                  title={
-                    directory.exists ? "在资源管理器中打开" : "目录尚未创建"
-                  }
-                  aria-label={`打开 ${directory.label}`}
-                  disabled={!directory.exists}
-                  onClick={() => void openFolder(directory.path)}
+                  title="复制路径"
+                  aria-label={`复制 ${directory.label} 路径`}
+                  onClick={() => void copyPath(directory.path)}
+                >
+                  <Copy size={14} strokeWidth={1.8} />
+                </button>
+                <button
+                  type="button"
+                  className="cb-icon-button"
+                  title={directory.exists ? "在资源管理器中打开" : "创建并打开"}
+                  aria-label={`${directory.exists ? "打开" : "创建并打开"} ${directory.label}`}
+                  onClick={() => void openOrCreate(directory.path)}
                 >
                   <FolderOpen size={14} strokeWidth={1.8} />
                 </button>
@@ -773,6 +1150,7 @@ export function GameView(props: GameViewProps) {
             ["config", "启动配置"],
             ["mods", "MOD 管理"],
             ["files", "文件位置"],
+            ["runtime", "运行时配置"],
           ] as Array<[DetailTab, string]>
         ).map(([id, label]) => (
           <button
@@ -832,6 +1210,14 @@ export function GameView(props: GameViewProps) {
 
       {tab === "files" ? (
         <FilesPanel
+          game={game}
+          runtime={props.runtime}
+          onNotify={props.onNotify}
+        />
+      ) : null}
+
+      {tab === "runtime" ? (
+        <RuntimeConfigPanel
           game={game}
           runtime={props.runtime}
           onNotify={props.onNotify}

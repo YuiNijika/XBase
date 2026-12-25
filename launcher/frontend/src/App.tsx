@@ -42,6 +42,9 @@ import {
   getPendingDeepLink,
   getRuntimeInfo,
   inspectGame,
+  gameProcessInfo,
+  terminateGame,
+  collectCrashLog,
   isKasumiRuntime,
   launchGameProfile,
   loadMenu,
@@ -116,6 +119,8 @@ export default function App() {
   const [launching, setLaunching] = useState(false)
   const [lastLaunchPid, setLastLaunchPid] = useState<number | null>(null)
   const [lastLaunchGameId, setLastLaunchGameId] = useState<string | null>(null)
+  const [runningPid, setRunningPid] = useState<number | null>(null)
+  const launchWatchRef = useRef<number | null>(null)
   const [menuLoading, setMenuLoading] = useState(false)
   const [menuLoadedPid, setMenuLoadedPid] = useState<number | null>(null)
   const [notice, setNotice] = useState<AppNotice | null>(null)
@@ -547,6 +552,8 @@ export default function App() {
       const result = await launchGameProfile(current)
       setLastLaunchPid(result.pid)
       setLastLaunchGameId(current.id)
+      setRunningPid(result.pid)
+      startLaunchWatch(result.pid, current)
       setMenuLoadedPid(null)
       if (isGta6Type(current.type)) {
         const runtimeConfig = current.gta6
@@ -572,6 +579,84 @@ export default function App() {
       setLaunching(false)
     }
   }
+
+  function startLaunchWatch(pid: number, target: GameProfile) {
+    if (launchWatchRef.current) {
+      window.clearInterval(launchWatchRef.current)
+      launchWatchRef.current = null
+    }
+    let unknownTicks = 0
+    launchWatchRef.current = window.setInterval(() => {
+      void (async () => {
+        try {
+          const info = await gameProcessInfo(pid)
+          if (info.alive) {
+            unknownTicks = 0
+            return
+          }
+          if (!info.known) {
+            // 进程已不存在且拿不到退出码：给几次容错后按退出处理
+            unknownTicks += 1
+            if (unknownTicks < 3) {
+              return
+            }
+          }
+          if (launchWatchRef.current) {
+            window.clearInterval(launchWatchRef.current)
+            launchWatchRef.current = null
+          }
+          setRunningPid((current) => (current === pid ? null : current))
+          if (info.crashed) {
+            try {
+              const crash = await collectCrashLog(target, pid)
+              pushNotice(
+                "error",
+                `${target.name} 崩溃退出`,
+                `退出码 ${info.exitCode} · 崩溃日志：${crash.path}`,
+              )
+            } catch (error) {
+              pushNotice(
+                "error",
+                `${target.name} 异常退出`,
+                `退出码 ${info.exitCode}（崩溃日志收集失败：${formatError(error)}）`,
+              )
+            }
+          } else {
+            pushNotice("info", `${target.name} 已退出`, "游戏正常退出。")
+          }
+        } catch {
+          // 轮询期间目标可能已关闭，忽略瞬时错误
+        }
+      })()
+    }, 3000)
+  }
+
+  async function handleTerminateGame() {
+    if (!runningPid) {
+      return
+    }
+    try {
+      await terminateGame(runningPid)
+      pushNotice("success", "已结束游戏进程", `PID ${runningPid}`)
+    } catch (error) {
+      pushNotice("error", "结束进程失败", formatError(error))
+    } finally {
+      if (launchWatchRef.current) {
+        window.clearInterval(launchWatchRef.current)
+        launchWatchRef.current = null
+      }
+      setRunningPid(null)
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (launchWatchRef.current) {
+        window.clearInterval(launchWatchRef.current)
+        launchWatchRef.current = null
+      }
+    }
+  }, [])
 
   async function handleLoadMenu() {
     if (!activeGame || !isGta6Type(activeGame.type)) {
@@ -760,6 +845,8 @@ export default function App() {
                     launching={launching}
                     menuLoading={menuLoading}
                     menuLoadedPid={menuLoadedPid}
+                    runningPid={runningPid}
+                    onTerminateGame={() => void handleTerminateGame()}
                     onBack={() => setPage("library")}
                     onLaunch={() => void handleLaunch()}
                     onLoadMenu={() => void handleLoadMenu()}

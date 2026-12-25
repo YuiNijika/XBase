@@ -16,6 +16,13 @@ import type {
   ModManifestWriteResult,
   ModPackageResult,
   ModSourceScan,
+  PrerequisiteInstallResult,
+  GameProcessInfo,
+  TerminateGameResult,
+  CrashLogResult,
+  EnsureDirectoryResult,
+  RuntimeConfigResult,
+  WriteRuntimeConfigResult,
   RuntimeInfo,
   XBaseGameDetection,
   XBaseImageResult,
@@ -29,6 +36,109 @@ import type {
 const XBASE_CONTRACT: KSMExtensionContract = {
   id: "xbase",
   commands: [
+    {
+      name: "app.xbase.gameProcessInfo",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: { pid: { type: "integer" } },
+        required: ["pid"],
+        additionalProperties: false,
+      },
+      result: { type: "object", additionalProperties: true },
+    },
+    {
+      name: "app.xbase.terminateGame",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: { pid: { type: "integer" } },
+        required: ["pid"],
+        additionalProperties: false,
+      },
+      result: { type: "object", additionalProperties: true },
+    },
+    {
+      name: "app.xbase.collectCrashLog",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          gamePath: { type: "string" },
+          workingDirectory: { type: "string" },
+          gameType: { type: "string" },
+          pid: { type: "integer" },
+        },
+        required: ["gamePath", "pid"],
+        additionalProperties: false,
+      },
+      result: { type: "object", additionalProperties: true },
+    },
+    {
+      name: "app.xbase.ensureDirectory",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: { path: { type: "string" } },
+        required: ["path"],
+        additionalProperties: false,
+      },
+      result: { type: "object", additionalProperties: true },
+    },
+    {
+      name: "app.xbase.readRuntimeConfig",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          gamePath: { type: "string" },
+          workingDirectory: { type: "string" },
+          gameType: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+      result: { type: "object", additionalProperties: true },
+    },
+    {
+      name: "app.xbase.writeRuntimeConfig",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          gamePath: { type: "string" },
+          workingDirectory: { type: "string" },
+          gameType: { type: "string" },
+          config: { type: "object" },
+        },
+        required: ["config"],
+        additionalProperties: false,
+      },
+      result: { type: "object", additionalProperties: true },
+    },
+    {
+      name: "app.xbase.installPrerequisites",
+      platforms: ["windows"],
+      permissions: ["app.xbase"],
+      args: {
+        type: "object",
+        properties: {
+          gamePath: { type: "string" },
+          workingDirectory: { type: "string" },
+          gameType: { type: "string" },
+          mode: { type: "string" },
+          keys: { type: "array", items: { type: "string" } },
+        },
+        required: ["gamePath", "keys"],
+        additionalProperties: false,
+      },
+      result: { type: "object", additionalProperties: true },
+    },
     {
       name: "app.xbase.inspectGta6",
       platforms: ["windows"],
@@ -629,6 +739,96 @@ export async function listGameMods(
       ? { workingDirectory: game.workingDirectory.trim() }
       : {}),
     gameType: game.type,
+  })
+}
+
+export async function installPrerequisites(
+  game: GameProfile,
+  mode: "xbase" | "custom",
+  keys: string[],
+): Promise<PrerequisiteInstallResult> {
+  return invokeXBase<PrerequisiteInstallResult>(
+    "app.xbase.installPrerequisites",
+    {
+      ...(game.gamePath.trim() ? { gamePath: game.gamePath.trim() } : {}),
+      ...(game.workingDirectory.trim()
+        ? { workingDirectory: game.workingDirectory.trim() }
+        : {}),
+      gameType: game.type,
+      mode,
+      keys,
+    },
+    120000,
+  )
+}
+
+export async function gameProcessInfo(pid: number): Promise<GameProcessInfo> {
+  return invokeXBase<GameProcessInfo>(
+    "app.xbase.gameProcessInfo",
+    { pid },
+    15000,
+  )
+}
+
+export async function terminateGame(pid: number): Promise<TerminateGameResult> {
+  return invokeXBase<TerminateGameResult>(
+    "app.xbase.terminateGame",
+    { pid },
+    15000,
+  )
+}
+
+export async function collectCrashLog(
+  game: GameProfile,
+  pid: number,
+): Promise<CrashLogResult> {
+  return invokeXBase<CrashLogResult>(
+    "app.xbase.collectCrashLog",
+    {
+      ...(game.gamePath.trim() ? { gamePath: game.gamePath.trim() } : {}),
+      ...(game.workingDirectory.trim()
+        ? { workingDirectory: game.workingDirectory.trim() }
+        : {}),
+      gameType: game.type,
+      pid,
+    },
+    30000,
+  )
+}
+
+export async function ensureDirectory(
+  path: string,
+): Promise<EnsureDirectoryResult> {
+  return invokeXBase<EnsureDirectoryResult>(
+    "app.xbase.ensureDirectory",
+    { path },
+    15000,
+  )
+}
+
+export async function readRuntimeConfig(
+  game: GameProfile,
+): Promise<RuntimeConfigResult> {
+  return invokeXBase<RuntimeConfigResult>("app.xbase.readRuntimeConfig", {
+    ...(game.gamePath.trim() ? { gamePath: game.gamePath.trim() } : {}),
+    ...(game.workingDirectory.trim()
+      ? { workingDirectory: game.workingDirectory.trim() }
+      : {}),
+    gameType: game.type,
+  })
+}
+
+export async function writeRuntimeConfig(
+  game: GameProfile,
+  config: Record<string, unknown>,
+): Promise<WriteRuntimeConfigResult> {
+  return invokeXBase<WriteRuntimeConfigResult>("app.xbase.writeRuntimeConfig", {
+    ...(game.gamePath.trim() ? { gamePath: game.gamePath.trim() } : {}),
+    ...(game.workingDirectory.trim()
+      ? { workingDirectory: game.workingDirectory.trim() }
+      : {}),
+    gameType: game.type,
+    config,
   })
 }
 
